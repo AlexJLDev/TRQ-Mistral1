@@ -1716,6 +1716,28 @@ if ($p === 'dashboard') {
       </section>
     </div>
 
+    <div class="grid lg:grid-cols-2 gap-6">
+      <div class="card">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">TSS hebdomadaire différencié</h3>
+          <p class="text-xs text-muted-foreground">Répartition de la charge par sport (12 dernières semaines)</p>
+        </header>
+        <section class="p-4">
+          <div class="h-64"><canvas id="weekly"></canvas></div>
+        </section>
+      </div>
+
+      <div class="card">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Temps par zone de puissance (Vélo)</h3>
+          <p class="text-xs text-muted-foreground">Distribution aérobie / anaérobie Coggan (42 derniers jours)</p>
+        </header>
+        <section class="p-4">
+          <div class="h-64"><canvas id="zones"></canvas></div>
+        </section>
+      </div>
+    </div>
+
     <?php $dashAlerts = progress_alerts(); if ($dashAlerts): ?>
 
     <div class="card" id="alertsCard">
