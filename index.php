@@ -3854,6 +3854,22 @@ if ($p === 'activity') {
         }
     });
 
+    /* Lissage des courbes : mémorisé, appliqué au graphe unique et aux panneaux empilés
+       (déclaré AVANT le premier appel applySmoothing() ci-dessous — let = pas de hoisting) */
+    let smoothOn = (() => { try { const sv = localStorage.getItem('trq_smooth'); if (sv !== null) return sv === '1'; } catch (e) {} return true; })();
+    function applySmoothing() {
+        [chartInstance, ...stackedCharts].forEach(c => {
+            if (!c || !c.data) return;
+            c.data.datasets.forEach(ds => { ds.tension = smoothOn ? 0.35 : 0; });
+            c.update('none');
+        });
+    }
+    function setSmoothing(on) {
+        smoothOn = !!on;
+        try { localStorage.setItem('trq_smooth', smoothOn ? '1' : '0'); } catch (e) {}
+        applySmoothing();
+    }
+
     attachSelection(chartInstance);
     setTourMode(tourMode);
     applySmoothing();
@@ -3868,21 +3884,6 @@ if ($p === 'activity') {
                 if (pan) pan.classList.toggle('hidden', !visible);
             }
         }
-    }
-
-    /* Lissage des courbes : mémorisé, appliqué au graphe unique et aux panneaux empilés */
-    let smoothOn = (() => { try { const sv = localStorage.getItem('trq_smooth'); if (sv !== null) return sv === '1'; } catch (e) {} return true; })();
-    function applySmoothing() {
-        [chartInstance, ...stackedCharts].forEach(c => {
-            if (!c || !c.data) return;
-            c.data.datasets.forEach(ds => { ds.tension = smoothOn ? 0.35 : 0; });
-            c.update('none');
-        });
-    }
-    function setSmoothing(on) {
-        smoothOn = !!on;
-        try { localStorage.setItem('trq_smooth', smoothOn ? '1' : '0'); } catch (e) {}
-        applySmoothing();
     }
 
     // -------------------------------------------------------------
