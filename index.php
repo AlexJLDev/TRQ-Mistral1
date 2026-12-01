@@ -1698,7 +1698,8 @@ if ($p === 'dashboard') {
         if ($tss < 350) return 'bg-emerald-500/70';
         return 'bg-emerald-500';
     }; ?>
-    <div class="card" id="heatCard">
+    <div class="grid gap-6 items-start lg:grid-cols-5">
+    <div class="card lg:col-span-3" id="heatCard">
       <header class="p-4 border-b">
         <h3 class="text-base font-semibold">Assiduité — 12 derniers mois</h3>
         <p class="text-xs text-muted-foreground">Une case par jour, intensité selon le TSS (tous sports) · série en cours : <?= (int)$heat['streak'] ?> jour(s) · record : <?= (int)$heat['longest'] ?> jours</p>
@@ -1730,8 +1731,7 @@ if ($p === 'dashboard') {
       </section>
     </div>
 
-    <div class="grid gap-6 items-start lg:grid-cols-2">
-      <div class="card">
+      <div class="card lg:col-span-2">
         <header class="p-4 border-b">
           <h3 class="text-base font-semibold">Profil de puissance (90j)</h3>
           <p class="text-xs text-muted-foreground">Records de puissance MMP par durée</p>
@@ -1779,7 +1779,7 @@ if ($p === 'dashboard') {
       </div>
     </div>
 
-    <div class="<?= !empty($races) ? 'grid gap-6 items-start lg:grid-cols-2' : 'grid' ?>">
+    <div class="<?= !empty($races) ? 'grid gap-6 items-start lg:grid-cols-5' : 'grid' ?>">
     <?php /* Prochaines courses/objectifs — les 10 à venir, avec compte à rebours J-N sur la prochaine */
     $races = [];
     try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
@@ -1794,7 +1794,7 @@ if ($p === 'dashboard') {
         $rNext = $races[0]; $rNextJ = $rJ($rNext['date']);
     ?>
 
-    <div class="card" id="racesCard">
+    <div class="card lg:col-span-3" id="racesCard">
       <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-3 min-w-0">
           <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg">🏁</span>
@@ -1834,7 +1834,7 @@ if ($p === 'dashboard') {
     </div>
     <?php endif; ?>
 
-      <div class="card">
+      <div class="card lg:col-span-2">
         <header class="p-4 border-b flex items-center justify-between">
           <div>
             <h3 class="text-base font-semibold">Séances récentes</h3>
