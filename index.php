@@ -7793,6 +7793,7 @@ if ($p === 'settings') {
             <h2 class="text-lg font-semibold tracking-tight">Connexions</h2>
             <p class="text-xs text-muted-foreground">Un service par carte : séances, données de santé, envoi des entraînements structurés</p>
           </div>
+        <div class="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
         <div id="connexion-icu" class="card p-6 space-y-4 scroll-mt-20">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
@@ -7843,7 +7844,7 @@ if ($p === 'settings') {
         </div>
         <?php endif; ?>
 
-        <div id="connexion-garmin" class="card p-6 space-y-4 scroll-mt-20">
+        <div id="connexion-garmin" class="card p-6 space-y-4 scroll-mt-20 md:col-span-2 xl:col-span-3">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-[#007cc3]/15 text-[#007cc3] dark:text-[#4db2ff]"><svg viewBox="0 0 24 24" class="size-6" fill="currentColor"><path d="M12 3.2 21.8 20.8H2.2Z"/></svg></span>
@@ -7938,6 +7939,73 @@ if ($p === 'settings') {
             <?php endif; ?>
           </div>
         </div>
+        <?php /* Futures connexions — cartes indicatives, à activer au fil des intégrations */ ?>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-orange-500/15 text-sm font-black text-orange-500" aria-hidden="true">S</span>
+              <div>
+                <h3 class="text-sm font-semibold">Strava</h3>
+                <p class="text-xs text-muted-foreground">Import des séances &amp; segments</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-red-500/15 text-sm font-black text-red-500" aria-hidden="true">Su</span>
+              <div>
+                <h3 class="text-sm font-semibold">Suunto</h3>
+                <p class="text-xs text-muted-foreground">Montres &amp; Suunto App</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-rose-600/15 text-sm font-black text-rose-600" aria-hidden="true">P</span>
+              <div>
+                <h3 class="text-sm font-semibold">Polar</h3>
+                <p class="text-xs text-muted-foreground">Montres &amp; Polar Flow</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-slate-500/15 text-sm font-black text-slate-600 dark:text-slate-300" aria-hidden="true">C</span>
+              <div>
+                <h3 class="text-sm font-semibold">Coros</h3>
+                <p class="text-xs text-muted-foreground">Montres PACE, APEX, VERTIX…</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-amber-500/15 text-sm font-black text-amber-600 dark:text-amber-400" aria-hidden="true">Z</span>
+              <div>
+                <h3 class="text-sm font-semibold">Zwift</h3>
+                <p class="text-xs text-muted-foreground">Séances indoor vélo &amp; course</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        </div><!-- /.grid connexions -->
         <script>
         (function () {
           function gmMsg(id, txt, err) {
