@@ -207,6 +207,14 @@ try {
         cfg_set('week_goals', json_encode($out));
         echo json_encode(['ok' => true, 'goals' => $out]);
 
+    } elseif ($action === 'act_note') {
+        $id = trim((string)($_POST['id'] ?? ''));
+        $note = trim((string)($_POST['note'] ?? ''));
+        if ($id === '') throw new RuntimeException('Séance manquante.');
+        if (mb_strlen($note) > 5000) throw new RuntimeException('Note trop longue (5000 caractères maximum).');
+        db()->prepare('UPDATE activities SET notes=? WHERE id=?')->execute([$note !== '' ? $note : null, $id]);
+        echo json_encode(['ok' => true]);
+
     } elseif ($action === 'lap_delete') {
         $laps = custom_lap_delete((string)$_POST['id'], (int)$_POST['lap']);
         echo json_encode(['ok' => true, 'count' => count($laps)]);

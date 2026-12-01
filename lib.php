@@ -77,7 +77,7 @@ function db(): PDO {
             avg_w REAL, np REAL, if_ REAL, tss REAL, tss_type TEXT DEFAULT 'power',
             vi REAL, ef REAL, decoupling REAL, kj REAL, cadence REAL,
             icu_load REAL, mmp TEXT, zones TEXT, hr_zones TEXT, intervals TEXT,
-            wko_metrics TEXT, laps TEXT, custom_laps TEXT, streams BLOB, synced INTEGER DEFAULT 0
+            wko_metrics TEXT, laps TEXT, custom_laps TEXT, notes TEXT, streams BLOB, synced INTEGER DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_act_date ON activities(date);
         CREATE INDEX IF NOT EXISTS idx_act_sport ON activities(sport);
@@ -175,6 +175,7 @@ function db(): PDO {
         if (!in_array('rpe', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN rpe INTEGER");
         if (!in_array('feel', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN feel TEXT");
         if (!in_array('name_custom', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN name_custom INTEGER DEFAULT 0");
+        if (!in_array('notes', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN notes TEXT");
         $pcols = array_column($pdo->query("PRAGMA table_info(planned_workouts)")->fetchAll(), 'name');
         foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT'] as $c => $t)
             if (!in_array($c, $pcols, true)) $pdo->exec("ALTER TABLE planned_workouts ADD COLUMN $c $t");

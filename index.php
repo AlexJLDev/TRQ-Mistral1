@@ -2779,6 +2779,30 @@ if ($p === 'activity') {
         </section>
       </div>
 
+      <div class="card" id="privateNoteCard">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">🔒 Note privée</h3>
+          <p class="text-xs text-muted-foreground">Visible uniquement par toi — non synchronisée vers intervals.icu, invisible des coaches</p>
+        </header>
+        <section class="p-4 space-y-3">
+          <textarea id="actNote" rows="4" class="input w-full text-sm" placeholder="Ressenti, météo, matériel, sensations…"><?= h((string)($a['notes'] ?? '')) ?></textarea>
+          <div class="flex items-center gap-3">
+            <button type="button" class="btn" data-size="sm" onclick="saveActNote()">Enregistrer la note</button>
+            <span id="actNoteMsg" class="text-xs text-muted-foreground"></span>
+          </div>
+        </section>
+      </div>
+
+      <script>
+      async function saveActNote() {
+        const msg = document.getElementById('actNoteMsg');
+        try {
+          await call('act_note', {id: <?= json_encode((string)$a['id']) ?>, note: document.getElementById('actNote').value});
+          msg.textContent = '\u2713 Enregistr\u00e9e \u00e0 ' + new Date().toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'});
+        } catch (e) { msg.textContent = '\u2717 ' + e.message; }
+      }
+      </script>
+
       <!-- Nutrition (statement UCI 2026) -->
       <?php $nutPlan = nutrition_session_plan($a, nutrition_weight(), (float)$ftp); $nob = $nutPlan['onbike']; $nutPost = $nutPlan['post']; ?>
       <div class="card" id="nutritionCard">
