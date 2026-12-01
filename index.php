@@ -6627,6 +6627,7 @@ if ($p === 'coach_athlete') {
             'name' => (string)$wo['name'], 'sport' => (string)$wo['sport'], 'mode' => (string)$wo['mode'], 'unit' => (string)$wo['unit'],
             'duration' => (int)$wo['duration'], 'tss' => (float)$wo['tss'],
             'structure' => (string)$wo['structure'], 'profile' => (string)$wo['profile'],
+            'category' => trim((string)($wo['category'] ?? '')),
             'svg' => $prof ? workout_mini_svg($prof, ($wo['mode'] ?? '') === 'hr' ? 'hr' : 'power') : '',
         ];
     }
@@ -6680,10 +6681,17 @@ if ($p === 'coach_athlete') {
         <input type="hidden" name="mode" id="woMode" value="power">
         <?php if ($libJs): ?>
         <label class="text-xs font-medium space-y-1 col-span-2 md:col-span-4"><span>📚 <?= t('Depuis ta bibliothèque de séances structurées') ?></span>
+          <?php $libGroups = [];
+          foreach ($libJs as $woIdL => $woL) $libGroups[$woL['category']][] = $woIdL;
+          uksort($libGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   /* « sans rubrique » en dernier */ ?>
           <select class="input" id="woLib">
             <option value="">— <?= t('Séance simple') ?> —</option>
-            <?php foreach ($libJs as $woIdL => $woL): ?>
-              <option value="<?= (int)$woIdL ?>"><?= h($woL['name']) ?> · <?= $woL['duration'] > 0 ? h(fmt_dur($woL['duration'])) . ' · ' : '' ?><?= $woL['tss'] > 0 ? h(n($woL['tss'], 0) . ' TSS') : '' ?></option>
+            <?php foreach ($libGroups as $lgName => $lgIds): ?>
+              <?php if ($lgName !== ''): ?><optgroup label="📁 <?= h($lgName) ?>"><?php endif; ?>
+              <?php foreach ($lgIds as $woIdL): $woL = $libJs[$woIdL]; ?>
+                <option value="<?= (int)$woIdL ?>"><?= h($woL['name']) ?> · <?= $woL['duration'] > 0 ? h(fmt_dur($woL['duration'])) . ' · ' : '' ?><?= $woL['tss'] > 0 ? h(n($woL['tss'], 0) . ' TSS') : '' ?></option>
+              <?php endforeach; ?>
+              <?php if ($lgName !== ''): ?></optgroup><?php endif; ?>
             <?php endforeach; ?>
           </select></label>
         <div class="col-span-2 md:col-span-4 flex items-center gap-3">

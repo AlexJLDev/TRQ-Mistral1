@@ -544,7 +544,7 @@ function coach_comments_current(string $activityId): array {
 /** Bibliothèque de séances structurées du coach (sa propre base) — légende + structures pour le select de planification. */
 function coach_library(int $coachId, int $limit = 50): array {
     try {
-        return db()->query('SELECT id, name, sport, mode, unit, duration, tss, structure, profile FROM workouts ORDER BY updated_at DESC LIMIT ' . max(1, min(200, $limit)))
+        return db()->query('SELECT id, name, sport, mode, unit, duration, tss, structure, profile, category FROM workouts ORDER BY updated_at DESC LIMIT ' . max(1, min(200, $limit)))
             ->fetchAll();
     } catch (\Throwable $e) { return []; }
 }
