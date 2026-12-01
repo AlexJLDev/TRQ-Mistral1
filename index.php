@@ -1369,6 +1369,143 @@ if ($p === 'dashboard') {
     </div>-->
     <?php endif; ?>
 
+    <?php /* Mon prochain entraînement (style TrainingPeaks) — une séance déjà réalisée (rattachée à une sortie, lien manuel ou appariement du jour) est sautée */
+    $nextPlan = null;
+    try {
+        $npCands = $pdo->query("SELECT * FROM planned_workouts WHERE completed=0 AND substr(date,1,10) >= date('now','-7 days') ORDER BY substr(date,1,10), id")->fetchAll();
+        if ($npCands) {
+            $npReserved = plan_reserved_ids();
+            $npManual = [];
+            foreach ($pdo->query("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL AND activity_id <> ''")->fetchAll(PDO::FETCH_COLUMN) as $mid) {
+                $ms = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE id=?'); $ms->execute([$mid]); if ($mr = $ms->fetch()) $npManual[$mid] = $mr;
+            }
+            $npToday = date('Y-m-d');
+            $npByDay = [];
+            foreach ($npCands as $npc) $npByDay[substr((string)$npc['date'], 0, 10)][] = $npc;
+            foreach ($npByDay as $nd => $nps) {
+                $ns = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE substr(date,1,10) = ?');
+                $ns->execute([$nd]);
+                $npPairs = plan_pair_day($nps, $ns->fetchAll(), $npManual, $npReserved);
+                foreach ($nps as $npc) {
+                    if (isset($npPairs[$npc['id']])) continue;                      /* déjà réalisée — appariée à une sortie */
+                    if (substr((string)$npc['date'], 0, 10) < $npToday) continue;   /* passée non réalisée — ignorée */
+                    $nextPlan = $npc;
+                    break 2;
+                }
+            }
+        }
+    } catch (Throwable $e) {}
+    if ($nextPlan):
+        $npDay  = substr((string)$nextPlan['date'], 0, 10);
+        $npDays = (int)floor((strtotime($npDay) - strtotime(date('Y-m-d'))) / 86400);
+        $npWhen = $npDays <= 0 ? ucfirst(t('aujourd\'hui')) : ($npDays === 1 ? ucfirst(t('demain')) : sprintf(t('dans %d jours'), $npDays));
+        $npStruct = $nextPlan['structure'] ? (json_decode((string)$nextPlan['structure'], true) ?: []) : [];
+        $npText = '';
+        if ($npStruct) {
+            $npText = trim((string)($nextPlan['icu_text'] ?? ''));
+            if ($npText === '') $npText = coach_plan_text((string)$nextPlan['structure'], ($nextPlan['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power');
+        }
+        /* profil visuel de la séance : aplatissement du JSON structure en segments (réps × steps développés) */
+        $npSegs = [];
+        $npTotal = 0;
+        $npKindLbl = ['warmup' => 'Échauffement', 'work' => 'Effort', 'rest' => 'Récupération', 'cooldown' => 'Retour au calme', 'steady' => 'Palier'];
+        $npUnit = ($nextPlan['tss_type'] ?? '') === 'hrtss' ? '% LTHR' : '% FTP';
+        if ($npStruct) {
+            $npFlat = null;
+            $npFlat = function (array $blocks) use (&$npFlat, &$npSegs, &$npTotal): void {
+                foreach ($blocks as $b) {
+                    $b = (array)$b;
+                    if (isset($b['steps']) && is_array($b['steps'])) {
+                        for ($i = 0; $i < max(1, (int)($b['reps'] ?? 1)); $i++) $npFlat(array_map(fn($s) => (array)$s, $b['steps']));
+                        continue;
+                    }
+                    $dur = max(1, (int)($b['dur'] ?? 60));
+                    $lo = (float)($b['lo'] ?? 100);
+                    $hi = (float)($b['hi'] ?? $lo);
+                    /* rampe : subdivision en tranches interpolées → la pente se voit (escalier fin) */
+                    if (!empty($b['ramp']) && abs($hi - $lo) > 0.5 && $dur >= 8) {
+                        $nSlices = min(14, max(4, (int)round($dur / 30)));
+                        for ($r = 0; $r < $nSlices; $r++) {
+                            $lo2 = $lo + ($hi - $lo) * ($r / $nSlices);
+                            $hi2 = $lo + ($hi - $lo) * (($r + 1) / $nSlices);
+                            $npSegs[] = ['dur' => $dur / $nSlices, 'lo' => $lo2, 'hi' => $hi2, 'kind' => (string)($b['kind'] ?? 'work'), 'ramp' => true];
+                        }
+                        $npTotal += $dur;
+                        continue;
+                    }
+                    $npSegs[] = ['dur' => $dur, 'lo' => min($lo, $hi), 'hi' => max($lo, $hi), 'kind' => (string)($b['kind'] ?? 'work')];
+                    $npTotal += $dur;
+                }
+            };
+            $npFlat($npStruct);
+        }
+        $npCol = fn(float $p): string => $p < 55 ? '#64748b' : ($p < 75 ? '#10b981' : ($p < 90 ? '#0ea5e9' : ($p < 105 ? '#f59e0b' : '#ef4444')));
+    ?>
+    <div class="card" id="nextPlanCard">
+      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-lg">⏭️</span>
+          <div class="min-w-0">
+            <h3 class="truncate text-base font-semibold leading-tight"><?= $npStruct ? '🧩 ' : '📝 ' ?><?= h((string)$nextPlan['title']) ?></h3>
+            <p class="text-xs text-muted-foreground">Mon prochain entraînement · <?= $npWhen ?> · <?= h(date('d/m', strtotime($npDay))) ?></p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <?php if ($nextPlan['tss'] !== null && (float)$nextPlan['tss'] > 0): ?><span class="badge"><?= n((float)$nextPlan['tss']) ?> TSS</span><?php endif; ?>
+          <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir au calendrier</a>
+        </div>
+      </header>
+      <section class="p-4 space-y-3">
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+          <?= sport_badge((string)$nextPlan['sport']) ?>
+          <?php if (!empty($nextPlan['duration'])): ?><span class="tabular-nums">⏱️ <?= fmt_dur((int)$nextPlan['duration']) ?></span><?php endif; ?>
+          <?php if (!empty($nextPlan['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$nextPlan['distance'] / 1000) ?> km</span><?php endif; ?>
+          <?php if ($npStruct): ?><span class="text-muted-foreground"><?= ($nextPlan['tss_type'] ?? '') === 'hrtss' ? 'cibles en % LTHR' : 'cibles en % FTP' ?></span><?php endif; ?>
+        </div>
+        <?php if ($npStruct && $npTotal > 0): ?>
+        <div class="space-y-2">
+          <div class="flex items-end gap-[2px] h-28 sm:h-36 w-full rounded-lg border bg-muted/30 p-2">
+            <?php foreach ($npSegs as $s): $npC1 = $npCol($s['lo']); $npC2 = $npCol($s['hi']); ?>
+            <div class="min-w-[3px] rounded-t-[3px]"
+                 style="width:<?= round($s['dur'] / $npTotal * 100, 3) ?>%;height:<?= max(10, min(100, $s['hi'])) ?>%;background:linear-gradient(to top, <?= $npC1 ?>, <?= $npC2 ?>)"
+                 title="<?= h(($npKindLbl[$s['kind']] ?? $s['kind']) . ' — ' . fmt_dur((int)$s['dur']) . ' @ ' . (!empty($s['ramp']) ? round($s['lo']) . '→' . round($s['hi']) : (abs($s['hi'] - $s['lo']) < 0.5 ? round($s['lo']) : round($s['lo']) . '–' . round($s['hi']))) . ' ' . $npUnit) ?>"></div>
+            <?php endforeach; ?>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#64748b"></span>&lt; 55 <?= $npUnit ?> — récup.</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#10b981"></span>55–75 — endurance</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#0ea5e9"></span>75–90 — tempo</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#f59e0b"></span>90–105 — seuil</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#ef4444"></span>&gt; 105 — PMA</span>
+          </div>
+        </div>
+        <details class="rounded-lg border p-3">
+          <summary class="cursor-pointer text-sm font-medium">🧩 Séance structurée — <?= count($npStruct) ?> bloc(s) · détail des intervalles</summary>
+          <pre class="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"><?= h($npText) ?></pre>
+          <a class="btn mt-3" data-variant="outline" data-size="sm" href="?p=workouts&plan=<?= (int)$nextPlan['id'] ?>">Ouvrir dans le builder</a>
+        </details>
+        <?php endif; ?>
+        <?php if (trim((string)($nextPlan['notes'] ?? '')) !== ''): ?>
+        <p class="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💬 <?= h((string)$nextPlan['notes']) ?></p>
+        <?php endif; ?>
+      </section>
+    </div>
+    <?php endif; ?>
+
+    <?php $form = form_narrative($sport); if ($form): ?>
+    <div class="card" id="formCard">
+      <section class="p-5">
+        <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"></span>
+          Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?>
+        </div>
+        <p class="mt-1.5 text-base font-medium leading-snug"><?= h($form['main']) ?></p>
+        <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($form['simple']) ?></p>
+        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
+      </section>
+    </div>
+    <?php endif; ?>
+
     <?php $gs = progress_goal_status(); ?>
     <?php if ($gs['goals_set']): ?>
     <div class="card" id="goalsCard">
@@ -1981,6 +2118,14 @@ if ($p === 'activities') {
 /* ========================================================
    DÉTAIL ACTIVITÉ & ANALYSE COMPLETE WKO5 / TRAININGPEAKS
    ======================================================== */
+/* ---------- Post : adopter une FTP estimée depuis une séance ---------- */
+if ($p === 'activity' && $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('ftp_adopt', $_POST)) {
+    $v = (int)($_POST['ftp_val'] ?? 0);
+    if ($v >= 50 && $v <= 1000) cfg_set('ftp', (string)$v);
+    header('Location: ?p=activity&id=' . urlencode(trim((string)($_POST['act_id'] ?? ''))) . '&ftpadopt=1');
+    exit;
+}
+
 if ($p === 'activity') {
     $st = $pdo->prepare('SELECT * FROM activities WHERE id=?');
     $st->execute([$_GET['id'] ?? '']);
@@ -2098,8 +2243,34 @@ if ($p === 'activity') {
         }
     }
     $workoutMmp = $a['mmp'] ? json_decode($a['mmp'], true) : [];
+
+    /* FTP estimée par les meilleurs efforts de la séance : 100 % du meilleur 60 min, sinon 95 % du meilleur 20 min (classique) */
+    $ftpEst = null; $ftpSrc = ''; $best20 = 0.0;
+    if ($a['sport'] === 'ride' && $rawWatts) {
+        $best20 = (float)($workoutMmp[1200] ?? 0);
+        if ($best20 <= 0) $best20 = pr_best_mean($rawWatts, 1200);
+        $best60 = (float)($workoutMmp[3600] ?? 0);
+        if ($best60 <= 0) $best60 = pr_best_mean($rawWatts, 3600);
+        if ($best60 > 0) { $ftpEst = round($best60); $ftpSrc = '60'; }
+        elseif ($best20 > 0) { $ftpEst = round($best20 * 0.95); $ftpSrc = '20'; }
+    }
+    $curFtp = (float)cfg('ftp', 0);
+    /* nouveau record 20 min ? — meilleur 20 min des 90 jours SANS cette séance */
+    $prevBest20 = 0.0;
+    if ($a['sport'] === 'ride' && $best20 > 0) {
+        $qpb = $pdo->prepare("SELECT mmp FROM activities WHERE sport='ride' AND mmp IS NOT NULL AND id <> ? AND date >= date('now','-90 days')");
+        $qpb->execute([$a['id']]);
+        foreach ($qpb as $r) foreach (json_decode($r['mmp'], true) ?: [] as $d => $v) if ((int)$d === 1200) $prevBest20 = max($prevBest20, (float)$v);
+    }
+    $newRec20 = $prevBest20 > 0 && $best20 > $prevBest20 + 0.5;
+    /* carte affichée seulement si l'estimation est crédible (≥ 95 % de la FTP actuelle, ou pas de FTP définie) */
+    $ftpUseful = $ftpEst !== null && ($curFtp <= 0 || $ftpEst >= $curFtp * 0.95);
+    $ftpSuggest = $ftpEst !== null && ($curFtp <= 0 || $ftpEst >= ceil($curFtp * 1.02));
     ?>
     <div class="space-y-6">
+      <?php if (isset($_GET['ftpadopt'])): ?>
+        <div class="alert"><h2><?= t('FTP mise à jour') ?> : <?= n((float)cfg('ftp', 0), 0) ?> W</h2><p class="text-xs text-muted-foreground"><?= t('Tes zones, TSS et diagnostics utilisent désormais cette valeur.') ?></p></div>
+      <?php endif; ?>
       <div class="flex items-center justify-between">
         <a class="text-xs text-muted-foreground hover:underline flex items-center gap-1" href="?p=activities">
           ← Retour aux activités
@@ -2644,6 +2815,19 @@ if ($p === 'activity') {
         </div>
       <?php endif; ?>
 
+      <!-- Commentaires de tes coaches -->
+      <?php $myCmts = coach_comments_current((string)$a['id']); ?>
+      <?php if ($myCmts): ?>
+        <div class="card">
+          <section class="p-4 space-y-2">
+            <h3 class="text-sm font-semibold">💬 <?= t('Ton coach') ?></h3>
+            <?php foreach ($myCmts as $mc): ?>
+              <p class="border-l-2 border-primary/40 pl-3 text-sm leading-relaxed"><b><?= h($mc['coach_name']) ?></b> · <span class="text-xs text-muted-foreground"><?= date('d/m/Y H:i', (int)$mc['ts']) ?></span><br><?= h($mc['body']) ?></p>
+            <?php endforeach; ?>
+          </section>
+        </div>
+      <?php endif; ?>
+
       <!-- Prévu vs réalisé -->
       <?php $lvCol = ['good' => '#10b981', 'warn' => '#f59e0b', 'bad' => '#ef4444', 'info' => 'var(--primary)']; ?>
       <?php if (!empty($planCmp)): $pc = $planCmp; $pp = $planPair; $lc = $lvCol[$pc['level']] ?? 'var(--primary)';
@@ -2783,7 +2967,7 @@ if ($p === 'activity') {
       <div id="sec-telemetrie" class="space-y-6 scroll-mt-24">
 
       <!-- Graphique Multi-Flux Télémétrique Moderne avec sélecteur de flux & Switcher Empilé / Unique -->
-      <div class="card">
+      <div class="card" id="telemetryCard">
         <header class="p-4 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 class="text-base font-semibold">Télémétrie 1 Hz & Profil de l'effort</h3>
@@ -3246,7 +3430,7 @@ if ($p === 'activity') {
       ?>
       <div class="grid lg:grid-cols-2 gap-6" id="pfcAnalyticsSection">
         <!-- 1. Puissance / FC dans le temps -->
-        <div class="card">
+        <div class="card" id="pfcCard">
           <header class="p-4 border-b">
             <h3 class="text-base font-semibold">Puissance/FC</h3>
             <div class="mt-1.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -3267,12 +3451,13 @@ if ($p === 'activity') {
             <?php endif; ?>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('pfcCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
             <div class="h-64"><canvas id="chartPowerHrTime"></canvas></div>
           </section>
         </div>
 
         <!-- 2. Dérive puissance-FC (Premier vs Deuxième Moitié) -->
-        <div class="card">
+        <div class="card" id="driftCard">
           <header class="p-4 border-b text-center">
             <h3 class="text-base font-semibold text-left">Dérive puissance-FC</h3>
             <p class="mt-1 text-xs font-semibold">
@@ -3282,6 +3467,7 @@ if ($p === 'activity') {
             </p>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('driftCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
             <div class="h-64"><canvas id="chartPowerHrDrift"></canvas></div>
           </section>
         </div>
@@ -3453,20 +3639,50 @@ if ($p === 'activity') {
 
       <div id="sec-distributions" class="space-y-6 scroll-mt-24">
 
+      <!-- FTP estimée par la séance -->
+      <?php if ($ftpUseful): ?>
+      <div class="card">
+        <section class="p-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold">🎯 <?= t('FTP estimée') ?> : <span class="text-primary"><?= n($ftpEst) ?> W</span>
+              <?php if ($newRec20): ?><span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ml-1"><?= t('Nouveau record 20 min') ?></span><?php endif; ?>
+            </h3>
+            <p class="text-xs text-muted-foreground">
+              <?= $ftpSrc === '60' ? t('meilleure puissance 60 min') . ' : ' . n(round((float)($workoutMmp[3600] ?? pr_best_mean($rawWatts, 3600)))) . ' W' : t('meilleure puissance 20 min') . ' : ' . n(round((float)($workoutMmp[1200] ?? $best20))) . ' W × 95 %' ?>
+              · <?= t('FTP actuelle') ?> : <?= $curFtp > 0 ? n($curFtp, 0) . ' W' : t('non configurée') ?>
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <?php if ($ftpSuggest): ?>
+              <form method="post" action="?p=activity">
+                <input type="hidden" name="ftp_adopt" value="1">
+                <input type="hidden" name="ftp_val" value="<?= $ftpEst ?>">
+                <input type="hidden" name="act_id" value="<?= h((string)$a['id']) ?>">
+                <button class="btn" data-size="sm" type="submit"><?= t('Adopter cette FTP') ?></button>
+              </form>
+            <?php elseif ($curFtp > 0): ?>
+              <span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">✓ <?= t('cohérente avec ta FTP actuelle') ?></span>
+            <?php endif; ?>
+          </div>
+        </section>
+      </div>
+      <?php endif; ?>
+
       <!-- Graphique PDC de la séance vs Meilleure PDC 90j de la saison -->
       <div class="grid lg:grid-cols-2 gap-6">
-        <div class="card">
+        <div class="card" id="mmpCard">
           <header class="p-4 border-b">
             <h3 class="text-base font-semibold">MMP de la séance vs Record 90 jours</h3>
             <p class="text-xs text-muted-foreground">Comparaison de vos meilleurs efforts de la séance face à votre enveloppe de saison</p>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('mmpCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
             <div class="h-64"><canvas id="mmpCompare"></canvas></div>
           </section>
         </div>
 
         <!-- Zones de puissance & Polarisation -->
-        <div class="card">
+        <div class="card" id="zonesCard">
           <header class="p-4 border-b flex items-center justify-between">
             <div>
               <h3 class="text-base font-semibold">Distribution temporelle des zones (Coggan)</h3>
@@ -3479,6 +3695,7 @@ if ($p === 'activity') {
             <?php endif; ?>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('zonesCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
             <div class="h-64"><canvas id="zonesChart"></canvas></div>
           </section>
         </div>
@@ -3613,6 +3830,48 @@ if ($p === 'activity') {
 
     const baseSeries = [powerData, hrData, spdData, altData, cadData].find(s => s.length) || [];
     const labels = baseSeries.map((_, i) => (i * step / 60).toFixed(0) + ' min');
+
+    /* ---------- Bandes de zone (traits colorés sous les courbes) ----------
+       Affichées uniquement si les seuils existent dans Paramètres :
+       Puissance -> 7 zones Coggan en % de FTP (même couleur que zoneColor),
+       FC -> 5 zones en % de LTHR (0.81 / 0.89 / 0.93 / 0.99 — identique à hr_zones()). */
+    const ZCOLS = ['#94a3b8', '#0ea5e9', '#10b981', '#f59e0b', '#f97316', '#f43f5e', '#a855f7'];
+    const ZHRCOLS = ['#94a3b8', '#0ea5e9', '#10b981', '#f59e0b', '#f43f5e'];
+    const lthrValue = <?= (float)cfg('lthr', 172) ?>;
+    const zoneOfW = w => { if (!(w > 0) || !(ftpValue > 0)) return 0; const r = w / ftpValue; return r > 1.5 ? 7 : r > 1.2 ? 6 : r > 1.05 ? 5 : r > 0.9 ? 4 : r > 0.75 ? 3 : r > 0.55 ? 2 : 1; };
+    const zoneOfHr = h => { if (!(h > 0) || !(lthrValue > 0)) return 0; const r = h / lthrValue; return r > 0.99 ? 5 : r > 0.93 ? 4 : r > 0.89 ? 3 : r > 0.81 ? 2 : 1; };
+    const zoneBandPlugin = {
+        id: 'zoneBands',
+        afterDatasetsDraw(chart) {
+            const zc = chart.options.plugins && chart.options.plugins.zoneBands;
+            if (!zc || !zc.bands || !zc.bands.length) return;
+            const {ctx, chartArea, scales} = chart;
+            if (!chartArea || !scales || !scales.x) return;
+            const xs = scales.x, px = v => xs.getPixelForValue(v);
+            const bH = 5, gap = 2, bands = zc.bands;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(chartArea.left - 1, chartArea.top - 1, chartArea.width + 2, chartArea.height + 2);
+            ctx.clip();
+            bands.forEach((b, bi) => {
+                const n = b.vals.length; if (!n) return;
+                const ty = chartArea.bottom - (bands.length - bi) * (bH + gap);
+                for (let i = 0; i < n; i++) {
+                    const z = b.vals[i]; if (!z) continue;
+                    const xc = px(i);
+                    let w = 4;
+                    if (n > 1) w = Math.abs((i + 1 < n ? px(i + 1) : xc - (xc - px(i - 1))) - xc);
+                    if (!w) continue;
+                    ctx.fillStyle = b.cols[z - 1];
+                    ctx.fillRect(xc - w / 2, ty, w, bH);
+                }
+            });
+            ctx.restore();
+        }
+    };
+    const zoneBandsPower = (powerData.length && ftpValue > 0) ? [{cols: ZCOLS, vals: powerData.map(zoneOfW)}] : [];
+    const zoneBandsHr = (hrData.length && lthrValue > 0) ? [{cols: ZHRCOLS, vals: hrData.map(zoneOfHr)}] : [];
+    const zoneBandsTelemetry = [...zoneBandsPower, ...zoneBandsHr];
 
     const datasets = [
         { label: 'Puissance (W)', data: powerData, borderColor: '#06b6d4', borderWidth: 1.2, pointRadius: 0, yAxisID: 'y', metric: 'power' },
@@ -3774,6 +4033,72 @@ if ($p === 'activity') {
             stats.innerHTML = out.join('');
         } catch (e) { stats.innerHTML = ''; msg.textContent = e.message; }
     }
+    /* ---------- Tactile : affichage continu de l'info sous le doigt ---------- */
+    function showTip(chart, ev) {
+        try {
+            const els = chart.getElementsAtEventForMode(ev, 'index', { intersect: false }, false);
+            if (!els.length) return;
+            chart.tooltip.setActiveElements(els.map(e => ({datasetIndex: e.datasetIndex, index: e.index})), {x: ev.clientX, y: ev.clientY});
+            chart.draw();
+        } catch (e) {}
+    }
+    let SEL_TOUCH = false;
+    function toggleSelMode() {
+        SEL_TOUCH = !SEL_TOUCH;
+        const b = document.getElementById('selModeBtn');
+        if (b) { b.classList.toggle('bg-primary/15', SEL_TOUCH); b.classList.toggle('font-semibold', SEL_TOUCH); }
+    }
+    if (window.matchMedia && matchMedia('(pointer:coarse)').matches) {
+        const sb = document.getElementById('selModeBtn'); if (sb) sb.classList.remove('hidden');
+    }
+
+    /* ---------- Plein écran des graphes : overlay fixe (PC = plein écran natif) ; sur téléphone en portrait, l'overlay pivote (lecture en horizontal) ---------- */
+    let trqFsState = null;
+    function trqFsFit() {
+        if (!trqFsState) return;
+        const {card, rot} = trqFsState;
+        const hh = rot.clientHeight || window.innerHeight;
+        const cvs = Array.from(card.querySelectorAll('canvas')).filter(cv => cv.offsetParent !== null);
+        if (!cvs.length) return;
+        const per = cvs.length > 1 ? Math.max(150, Math.round((hh - 140) / cvs.length)) : Math.max(200, Math.round(hh - 150));
+        cvs.forEach(cv => { const p = cv.parentElement; if (!p) return; if (p.dataset.prevH === undefined) p.dataset.prevH = p.style.height || ''; p.style.height = per + 'px'; });
+        window.dispatchEvent(new Event('resize'));
+    }
+    function trqFsToggle(cardId) {
+        const card = document.getElementById(cardId);
+        if (!card) return;
+        if (trqFsState) { trqFsExit(); return; }
+        const parent = card.parentElement, next = card.nextSibling;
+        const rot = document.createElement('div');
+        rot.className = 'trq-fs-rot';
+        parent.insertBefore(rot, card);
+        rot.appendChild(card);
+        document.body.appendChild(rot);
+        document.body.classList.add('trq-no-scroll');
+        trqFsState = {card, parent, next, rot};
+        trqFsFit();
+        try { if (card.requestFullscreen) card.requestFullscreen().catch(() => {}); } catch (e) {}
+        try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {}); } catch (e) {}
+        trqFsState.on = () => trqFsFit();
+        window.addEventListener('resize', trqFsState.on);
+        window.addEventListener('orientationchange', trqFsState.on);
+    }
+    function trqFsExit() {
+        if (!trqFsState) return;
+        const {card, parent, next, rot} = trqFsState;
+        window.removeEventListener('resize', trqFsState.on);
+        window.removeEventListener('orientationchange', trqFsState.on);
+        card.querySelectorAll('canvas').forEach(cv => { const p = cv.parentElement; if (p && p.dataset.prevH !== undefined) { p.style.height = p.dataset.prevH; delete p.dataset.prevH; } });
+        parent.insertBefore(card, next);
+        rot.remove();
+        document.body.classList.remove('trq-no-scroll');
+        try { if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {}); } catch (e) {}
+        try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) {}
+        window.dispatchEvent(new Event('resize'));
+        trqFsState = null;
+    }
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && trqFsState) trqFsExit(); });
+
     function attachSelection(chart) {
         chart.$sel = true; selCharts.push(chart);
         chart.$link = true; linkedCharts.push(chart);
@@ -3833,11 +4158,13 @@ if ($p === 'activity') {
 
     const chartInstance = new Chart('fullTelemetry', {
         type: 'line',
+        plugins: [zoneBandPlugin],
         data: { labels: labels, datasets: datasets },
         options: {
             maintainAspectRatio: false,
             animation: false,
             interaction: { mode: 'index', intersect: false },
+            plugins: { zoneBands: { bands: zoneBandsTelemetry } },
             scales: {
                 x: { ticks: { maxTicksLimit: 12 } },
                 y: { title: { display: true, text: 'Watts' }, position: 'left' },
@@ -3942,9 +4269,11 @@ if ($p === 'activity') {
             }
             stackedCharts.push(new Chart(elPwr, {
                 type: 'line',
+                plugins: [zoneBandPlugin],
                 data: { labels: labels, datasets: pwrDatasets },
                 options: {
                     ...commonOptions,
+                    plugins: { ...(commonOptions.plugins || {}), zoneBands: { bands: zoneBandsPower } },
                     scales: {
                         x: { display: false },
                         y: { title: { display: true, text: 'Watts' }, min: 0 }
@@ -3981,9 +4310,11 @@ if ($p === 'activity') {
             }
             stackedCharts.push(new Chart(elHr, {
                 type: 'line',
+                plugins: [zoneBandPlugin],
                 data: { labels: labels, datasets: hrDatasets },
                 options: {
                     ...commonOptions,
+                    plugins: { ...(commonOptions.plugins || {}), zoneBands: { bands: zoneBandsHr } },
                     scales: {
                         x: { display: false },
                         y: { title: { display: true, text: 'bpm' }, min: 60 }

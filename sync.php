@@ -30,7 +30,8 @@ try {
             (id,date,type,sport,name,duration,distance,elev,avg_hr,max_hr,avg_speed,avg_w,icu_load)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
-                name=excluded.name, duration=excluded.duration, distance=excluded.distance, elev=excluded.elev,
+                name=CASE WHEN activities.name_custom=1 THEN activities.name ELSE excluded.name END,
+                duration=excluded.duration, distance=excluded.distance, elev=excluded.elev,
                 avg_hr=excluded.avg_hr, max_hr=excluded.max_hr, avg_speed=excluded.avg_speed,
                 avg_w=excluded.avg_w, icu_load=excluded.icu_load,
                 tss=CASE WHEN activities.tss_type=\'load\' THEN excluded.icu_load ELSE activities.tss END');
@@ -41,6 +42,24 @@ try {
         $pdo->beginTransaction();
         foreach ($list as $a) {
             if (empty($a['start_date_local']) || empty($a['id'])) continue;
+            /* Anti-doublon Garmin : même sortie déjà arrivée par push Garmin (id g-…) →
+               on fusionne en renommant l'id Garmin vers l'id ICU ; l'upsert ci-dessous
+               complète alors la ligne (streams, TSS, FC…) sans créer de doublon. */
+            $icuId = (string)$a['id'];
+            if (!isset($known[$icuId])) {
+                $gd = (int)($a['moving_time'] ?? $a['elapsed_time'] ?? 0);
+                $chk = $pdo->prepare("SELECT id, duration FROM activities WHERE id LIKE 'g-%' AND substr(date,1,10) = substr(?,1,10) AND sport = ?");
+                $chk->execute([(string)$a['start_date_local'], sport_of((string)($a['type'] ?? ''))]);
+                foreach ($chk->fetchAll() as $ex) {
+                    $ed = (int)$ex['duration'];
+                    if ($ed > 0 && $gd > 0 && abs($ed - $gd) <= max(120, (int)round(0.2 * max($ed, $gd)))) {
+                        $pdo->prepare('UPDATE activities SET id = ? WHERE id = ?')->execute([$icuId, $ex['id']]);
+                        $pdo->prepare("UPDATE planned_workouts SET activity_id = ? WHERE activity_id = ?")->execute([$icuId, $ex['id']]);   // répare les liens prévu/réalisé
+                        $known[$icuId] = true;   // pas comptée comme nouvelle ; l'upsert mettra à jour les champs
+                        break;
+                    }
+                }
+            }
             $ins->execute([
                 (string)$a['id'],
                 $a['start_date_local'],
@@ -63,6 +82,7 @@ try {
         $rem = (int)$pdo->query('SELECT COUNT(*) FROM activities WHERE synced=0')->fetchColumn();
         if ($created > 0) notif_add('sync', 'sync-' . uniqid(), t('Nouvelles séances synchronisées'),
             sprintf(t('%d nouvelle(s) séance(s) importée(s) depuis intervals.icu.'), $created), '?p=activities', 'good');
+        if ($created > 0) { try { coach_snapshot_refresh(current_uid()); } catch (Throwable $e) {} }   // module coach : rafraîchit le snapshot vu par le coach
         echo json_encode(['ok' => true, 'found' => $n, 'created' => $created, 'remaining' => $rem]);
 
     } elseif ($action === 'process') {
@@ -73,6 +93,7 @@ try {
             catch (Throwable $e) { error_log('process_activity: ' . $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine()); }
         }
         $rem = (int)$pdo->query('SELECT COUNT(*) FROM activities WHERE synced=0')->fetchColumn();
+        if ($rem === 0) { try { coach_snapshot_refresh(current_uid()); } catch (Throwable $e) {} }   // module coach : flux terminés, snapshot à jour
         echo json_encode(['ok' => true, 'remaining' => $rem]);
 
     } elseif ($action === 'recompute') {
@@ -144,7 +165,7 @@ try {
         $rid = (string)($_POST['id'] ?? '');
         $rname = trim((string)($_POST['name'] ?? ''));
         if ($rid === '' || $rname === '' || mb_strlen($rname) > 120) throw new RuntimeException('Nom invalide.');
-        db()->prepare('UPDATE activities SET name=? WHERE id=?')->execute([$rname, $rid]);
+        db()->prepare('UPDATE activities SET name=?, name_custom=1 WHERE id=?')->execute([$rname, $rid]);
         echo json_encode(['ok' => true, 'name' => $rname]);
 
     } elseif ($action === 'activity_feel') {
@@ -225,28 +246,47 @@ try {
         echo json_encode(['ok' => true, 'id' => push_planned_to_icu((int)$_POST['id'])]);
 
     } elseif ($action === 'plan_delete') {
+        /* Retire d'abord du calendrier/bibliothèque Garmin si déjà envoyée (best effort) */
+        try { garmin_delete_workout((int)$_POST['id']); } catch (Throwable $ge) { }
         db()->prepare('DELETE FROM planned_workouts WHERE id=?')->execute([(int)$_POST['id']]);
         echo json_encode(['ok' => true]);
 
     } elseif ($action === 'plan_move') {
-        /* déplace une séance planifiée vers un autre jour (glisser-déposer du calendrier) */
-        $date = (string)($_POST['date'] ?? '');
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) throw new RuntimeException(t('Date invalide.'));
-        db()->prepare('UPDATE planned_workouts SET date=? WHERE id=?')->execute([$date, (int)($_POST['id'] ?? 0)]);
+        /* drag & drop : déplace une séance planifiée vers un autre jour */
+        $id = (int)($_POST['id'] ?? 0);
+        $d = trim((string)($_POST['date'] ?? ''));
+        if ($id <= 0 || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) throw new RuntimeException('Coordonnées de déplacement invalides.');
+        $has = db()->prepare('SELECT id, icu_event_id, structure FROM planned_workouts WHERE id=?'); $has->execute([$id]);
+        $mv = $has->fetch();
+        if (!$mv) throw new RuntimeException('Séance planifiée introuvable.');
+        db()->prepare('UPDATE planned_workouts SET date=? WHERE id=?')->execute([$d, $id]);
+        /* Séance déjà poussée vers intervals.icu : met l'événement à jour (upsert par uid, pas de doublon). Garmin : pas de re-push (leur API ne met pas à jour — évite les doublons dans le calendrier Garmin). */
+        if ((string)($mv['icu_event_id'] ?? '') !== '' && trim((string)$mv['structure']) !== '') {
+            try { push_planned_to_icu($id); } catch (Throwable $me) { }
+        }
+        /* Garmin : re-planifie au nouveau jour si déjà envoyée (PUT schedule existant, pas de doublon) */
+        if (trim((string)$mv['structure']) !== '') {
+            try { garmin_reschedule_workout($id, $d); } catch (Throwable $ge) { }
+        }
         echo json_encode(['ok' => true]);
 
     } elseif ($action === 'plan_from_workout') {
-        /* glisser une séance de la banque sur un jour : crée la séance planifiée depuis la bibliothèque */
-        $st = db()->prepare('SELECT * FROM workouts WHERE id=?'); $st->execute([(int)($_POST['workout_id'] ?? 0)]);
-        $w = $st->fetch();
-        if (!$w) throw new RuntimeException(t('Séance introuvable.'));
-        $date = (string)($_POST['date'] ?? '');
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) throw new RuntimeException(t('Date invalide.'));
-        db()->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, tss_type, notes, structure, profile, workout_id) VALUES (?,?,?,?,0,?,?,?,?,?,?)')
-            ->execute([$date, (string)$w['sport'], (string)$w['name'], (int)$w['duration'], (float)$w['tss'],
-                       ($w['mode'] ?? '') === 'hr' ? 'hrtss' : 'power', (string)$w['notes'],
-                       $w['structure'], $w['profile'], (int)$w['id']]);
-        echo json_encode(['ok' => true]);
+        /* drag & drop depuis la banque : planifie une séance structurée sur un jour (copie structure + profile + icu_text) */
+        $wid = (int)($_POST['workout_id'] ?? 0);
+        $d = trim((string)($_POST['date'] ?? ''));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) throw new RuntimeException('Date invalide.');
+        $wq = db()->prepare('SELECT * FROM workouts WHERE id=?'); $wq->execute([$wid]);
+        $w = $wq->fetch();
+        if (!$w) throw new RuntimeException('Séance structurée introuvable dans la banque.');
+        $structure = (string)$w['structure'];
+        $mode = ($w['mode'] ?? '') === 'hr' ? 'hr' : 'power';
+        $icuText = $structure !== '' ? coach_plan_text($structure, $mode) : '';
+        db()->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, tss_type, notes, structure, profile, workout_id, icu_text) VALUES (?,?,?,?,0,?,?,?,?,?,?,?)')
+            ->execute([$d, $w['sport'], $w['name'], $w['duration'], $w['tss'], $mode === 'hr' ? 'hrtss' : 'power', $w['notes'], $structure, $w['profile'], $wid, mb_substr($icuText, 0, 20000)]);
+        $pid = (int)db()->lastInsertId();
+        /* Envoi direct vers intervals.icu + Garmin Connect dès la planification (silencieux si non reliés) */
+        $push = $structure !== '' ? auto_push_planned($pid) : [];
+        echo json_encode(['ok' => true, 'push' => $push]);
 
     } elseif ($action === 'wo_cat_add') {
         wo_cat_add((string)($_POST['name'] ?? ''));
@@ -289,6 +329,14 @@ try {
         else auth_delete_user($id);
         echo json_encode(['ok' => true]);
 
+    } elseif ($action === 'admin_resetpw') {
+        if (!auth_enabled() || !is_admin()) throw new RuntimeException(t('Accès réservé aux administrateurs.'));
+        $id = (int)($_POST['id'] ?? 0);
+        if ($id === current_uid()) throw new RuntimeException('Pour votre propre compte, utilisez le changement de mot de passe des Paramètres.');
+        $r = auth_admin_reset_link($id);
+        if (!$r['ok']) throw new RuntimeException($r['error']);
+        echo json_encode(['ok' => true, 'link' => $r['link'], 'mail' => $r['mail']]);
+
     } elseif ($action === 'notif_list') {
         echo json_encode(['ok' => true, 'items' => notif_latest(40), 'unread' => notif_unread()]);
 
@@ -303,6 +351,36 @@ try {
     } elseif ($action === 'icu_test') {
         $a = icu_get('/athlete/' . athlete_id());
         echo json_encode(['ok' => true, 'name' => (string)($a['name'] ?? ($a['firstname'] ?? 'athlète')), 'ssl_verify' => cfg('ssl_verify', '1') !== '0']);
+
+    } elseif ($action === 'garmin_test') {
+        /* Vérifie les permissions consenties + récupère le userId Garmin + sonde les chemins Training API (diagnostic RouteFailed). */
+        if (!garmin_status()['configured']) throw new RuntimeException("Garmin : renseignez d'abord client_id et client_secret dans les Paramètres.");
+        $p = garmin_permissions();
+        try { $probe = garmin_probe_training(); } catch (Throwable $pe) { $probe = ['erreur' => $pe->getMessage()]; }
+        echo json_encode(['ok' => true, 'user_id' => $p['user_id'], 'permissions' => $p['permissions'], 'probe' => $probe]);
+
+    } elseif ($action === 'garmin_push') {
+        /* Pousse les séances planifiées STRUCTURÉES vers Garmin Connect (Training API v2).
+           days = fenêtre (0 = aujourd'hui seulement, défaut 7) ; force = repousser même déjà envoyées. */
+        $gdays = max(0, (int)($_POST['days'] ?? 7));
+        $gforce = (string)($_POST['force'] ?? '') === '1';
+        $gLimit = $gdays > 0 ? date('Y-m-d', strtotime("+$gdays days")) : date('Y-m-d');
+        $gRes = [];
+        $gPlans = $pdo->prepare("SELECT id, date, title, sport, tss_type FROM planned_workouts WHERE completed=0 AND (activity_id IS NULL OR activity_id='') AND structure IS NOT NULL AND structure <> '' AND substr(date,1,10) <= ? ORDER BY substr(date,1,10), id");
+        $gPlans->execute([$gLimit]);
+        $gPushed = json_decode((string)cfg('garmin_pushed', '{}'), true) ?: [];
+        foreach ($gPlans->fetchAll() as $gp) {
+            $gpid = (int)$gp['id'];
+            if (!$gforce && isset($gPushed[$gpid]) && ($gPushed[$gpid]['date'] ?? '') === substr((string)$gp['date'], 0, 10)) continue;  // déjà poussée à cette date
+            try {
+                $r = garmin_push_workout($gpid);
+                $gRes[] = ['id' => $gpid, 'name' => $r['name'], 'date' => $r['date'], 'gid' => $r['gid'], 'ok' => true];
+            } catch (Throwable $ge) {
+                $gRes[] = ['id' => $gpid, 'name' => (string)$gp['title'], 'date' => (string)$gp['date'], 'ok' => false, 'error' => $ge->getMessage()];
+            }
+        }
+        echo json_encode(['ok' => true, 'pushed' => count(array_filter($gRes, fn ($x) => $x['ok'])), 'results' => $gRes,
+            'window' => $gdays === 0 ? "aujourd'hui" : "$gdays jours"]);
 
     } elseif ($action === 'fetch_gps') {
         echo json_encode(['ok' => true, 'gps' => gps_for_activity((string)($_POST['id'] ?? ''))]);

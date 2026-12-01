@@ -5,6 +5,8 @@ require_once __DIR__ . '/diagnostic.php';
 require_once __DIR__ . '/plan_compare.php';
 require_once __DIR__ . '/nutrition_lib.php';
 require_once __DIR__ . '/progress_lib.php';
+require_once __DIR__ . '/coach_lib.php';
+require_once __DIR__ . '/garmin_lib.php';
 
 const DB_FILE = __DIR__ . '/data/app.sqlite';
 const MMP_DURS = [1, 5, 10, 15, 30, 60, 120, 180, 300, 600, 1200, 1800, 3600, 5400, 7200];
@@ -110,6 +112,16 @@ function db(): PDO {
         );
         CREATE INDEX IF NOT EXISTS idx_plan_date ON planned_workouts(date);
 
+        CREATE TABLE IF NOT EXISTS calendar_notes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            start_date TEXT,
+            end_date TEXT,
+            type TEXT,
+            label TEXT,
+            notes TEXT,
+            created_at INTEGER
+        );
+
         CREATE TABLE IF NOT EXISTS workouts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT, sport TEXT DEFAULT 'ride', mode TEXT DEFAULT 'power', unit TEXT DEFAULT 'pct',
@@ -149,6 +161,7 @@ function db(): PDO {
         if (!in_array('custom_laps', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN custom_laps TEXT");
         if (!in_array('rpe', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN rpe INTEGER");
         if (!in_array('feel', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN feel TEXT");
+        if (!in_array('name_custom', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN name_custom INTEGER DEFAULT 0");
         $pcols = array_column($pdo->query("PRAGMA table_info(planned_workouts)")->fetchAll(), 'name');
         foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT'] as $c => $t)
             if (!in_array($c, $pcols, true)) $pdo->exec("ALTER TABLE planned_workouts ADD COLUMN $c $t");
@@ -184,12 +197,12 @@ function cfg(string $k, $default = null) {
     $st = db()->prepare('SELECT v FROM settings WHERE k=?');
     $st->execute([$k]);
     $v = $st->fetchColumn();
-    if ($k === 'api_key' && is_string($v)) $v = dec_secret($v);
+    if (is_string($v) && in_array($k, ['api_key', 'garmin_client_secret', 'garmin_access_token', 'garmin_refresh_token'], true)) $v = dec_secret($v);
     return ($v === false || $v === '') ? $default : $v;
 }
 
 function cfg_set(string $k, string $v): void {
-    if ($k === 'api_key') $v = enc_secret($v);
+    if (in_array($k, ['api_key', 'garmin_client_secret', 'garmin_access_token', 'garmin_refresh_token'], true)) $v = enc_secret($v);
     db()->prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v')->execute([$k, $v]);
 }
 
@@ -1266,14 +1279,43 @@ function workout_save(array $d): int {
 function push_planned_to_icu(int $planId): string {
     $st = db()->prepare('SELECT * FROM planned_workouts WHERE id=?'); $st->execute([$planId]); $p = $st->fetch();
     if (!$p) throw new RuntimeException('Séance planifiée introuvable.');
-    if (trim((string)($p['icu_text'] ?? '')) === '') throw new RuntimeException("Cette séance n'a pas de description structurée à envoyer (créée hors du builder).");
-    $ev = icu_send('POST', '/athlete/' . athlete_id() . '/events', [
-        'category' => 'WORKOUT', 'start_date_local' => $p['date'] . 'T00:00:00', 'type' => $p['sport'] === 'run' ? 'Run' : 'Ride',
-        'name' => $p['title'], 'description' => (string)$p['icu_text'], 'moving_time' => (int)$p['duration'], 'uid' => 'cyclolab-plan-' . $planId,
-    ], ['upsertOnUid' => 'true']);
+    if (trim((string)($p['icu_text'] ?? '')) === '' && trim((string)($p['structure'] ?? '')) === '') throw new RuntimeException("Cette séance n'a pas de description structurée à envoyer (créée hors du builder).");
+    /* Format natif intervals.icu (affichage structuré avec graphe) généré depuis la structure TRQ ; repli : le texte existant. */
+    $native = coach_icu_native_text((string)($p['structure'] ?? ''), ($p['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power');
+    $desc = trim($native) !== '' ? $native : (string)$p['icu_text'];
+    $body = [
+        'category' => 'WORKOUT', 'start_date_local' => $p['date'] . 'T00:00:00',
+        'type' => $p['sport'] === 'run' ? 'Run' : (($p['sport'] ?? '') === 'swim' ? 'Swim' : 'Ride'),
+        'name' => $p['title'], 'description' => $desc, 'moving_time' => (int)$p['duration'], 'uid' => 'cyclolab-plan-' . $planId,
+    ];
+    if (($p['tss_type'] ?? '') === 'power') $body['target'] = 'POWER';
+    if ((int)$p['tss'] > 0) $body['icu_training_load'] = (int)$p['tss'];
+    $ev = icu_send('POST', '/athlete/' . athlete_id() . '/events', $body, ['upsertOnUid' => 'true']);
     $eid = (string)($ev['id'] ?? '');
     db()->prepare('UPDATE planned_workouts SET icu_event_id=? WHERE id=?')->execute([$eid !== '' ? $eid : 'ok', $planId]);
     return $eid;
+}
+
+/**
+ * Envoi AUTOMATIQUE d'une séance planifiée structurée vers intervals.icu + Garmin Connect.
+ * Non bloquant (chaque cible attrape ses erreurs) et silencieux si la cible n'est pas connectée.
+ * intervals.icu : upsert par uid → aucun doublon même en renvoyant.
+ * Garmin : première séance du même jour déjà poussée → ignorée (garde garmin_pushed).
+ * Renvoie une liste [{ok, target, error?}].
+ */
+function auto_push_planned(int $planId): array {
+    $out = [];
+    /* intervals.icu — seulement si la clé API est en place */
+    if (trim((string)cfg('api_key', '')) !== '') {
+        try { push_planned_to_icu($planId); $out[] = ['ok' => true, 'target' => 'intervals.icu']; }
+        catch (Throwable $e) { $out[] = ['ok' => false, 'target' => 'intervals.icu', 'error' => $e->getMessage()]; }
+    }
+    /* Garmin Connect — seulement si le compte est relié */
+    if (function_exists('garmin_status') && garmin_status()['connected']) {
+        try { garmin_push_workout($planId); $out[] = ['ok' => true, 'target' => 'Garmin']; }
+        catch (Throwable $e) { $out[] = ['ok' => false, 'target' => 'Garmin', 'error' => $e->getMessage()]; }
+    }
+    return $out;
 }
 
 /** Planifie au calendrier ; envoie aussi à intervals.icu si demandé (l'échec de l'envoi n'annule pas la planification). */
@@ -1283,12 +1325,8 @@ function workout_plan(array $d): array {
     db()->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, tss_type, notes, structure, profile, workout_id, icu_text) VALUES (?,?,?,?,0,?,?,?,?,?,?,?)')
         ->execute([$date, $w['sport'], $w['name'], $w['duration'], $w['tss'], $w['mode'] === 'hr' ? 'hrtss' : 'power', $w['notes'], $w['structure'], $w['profile'], (int)($d['workout_id'] ?? 0) ?: null, mb_substr((string)($d['text'] ?? ''), 0, 20000)]);
     $planId = (int)db()->lastInsertId();
-    $res = ['planned_id' => $planId, 'icu' => null];
-    if (!empty($d['push'])) {
-        try { $res['icu'] = ['ok' => true, 'id' => push_planned_to_icu($planId)]; }
-        catch (Throwable $e) { $res['icu'] = ['ok' => false, 'error' => $e->getMessage()]; }
-    }
-    return $res;
+    /* Envoi automatique vers intervals.icu + Garmin (auparavant : case à cocher, ICU seulement) */
+    return ['planned_id' => $planId, 'icu' => null, 'push' => auto_push_planned($planId)];
 }
 
 /* ---------- Rubriques de la bibliothèque (banque d'entraînement) ---------- */
