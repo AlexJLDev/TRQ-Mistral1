@@ -1399,36 +1399,50 @@ if ($p === 'dashboard') {
 
 
     
-    <div class="table-container">
-<table class="table">
-    
-  <tbody>
-    <tr>
-      <td class="font-medium">7 derniers jours</td>
-      <td><?php echo n($w7['t']) ?> TSS</td>
-    </tr>
-    <tr>
-      <td class="font-medium">FTP réglé</td>
-      <td><?php echo n($ftp) ?> W</td>
-    </tr>
-    <tr>
-      <?php 
-      if ($todayWell) {
-         
-        echo  '<td class="font-medium">Wellness & HRV</td>';
-       echo  '<td>'.(!empty($todayWell['hrv']) ? round($todayWell['hrv']) . ' ms' : '–'). '<span style="margin-left:10px" >'.readiness_badge($todayWell['readiness'] ?? null).' </span></td>';
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4">
+      <div class="card p-3 sm:p-4">
+        <p class="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">7 derniers jours</p>
+        <p class="mt-0.5 text-lg sm:text-xl font-bold tabular-nums"><?= n($w7['t']) ?> <span class="text-xs font-medium text-muted-foreground">TSS</span></p>
+        <p class="text-[11px] text-muted-foreground tabular-nums"><?= fmt_dur((int)$w7['d']) ?> · <?= n($w7['km'] / 1000) ?> km</p>
+      </div>
+      <div class="card p-3 sm:p-4">
+        <p class="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">FTP réglé</p>
+        <p class="mt-0.5 text-lg sm:text-xl font-bold tabular-nums"><?= n($ftp) ?> <span class="text-xs font-medium text-muted-foreground">W</span></p>
+        <p class="text-[11px] text-muted-foreground tabular-nums"><?= $weight ? n($ftp / $weight, 2) . ' W/kg' : 'Poids non défini' ?></p>
+      </div>
+      <div class="card p-3 sm:p-4">
+        <?php if ($todayWell): ?>
+        <p class="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Wellness &amp; HRV</p>
+        <p class="mt-0.5 text-lg sm:text-xl font-bold tabular-nums"><?= !empty($todayWell['hrv']) ? round($todayWell['hrv']) . ' <span class="text-xs font-medium text-muted-foreground">ms</span>' : '–' ?></p>
+        <p class="text-[11px] text-muted-foreground"><?= readiness_badge($todayWell['readiness'] ?? null) ?></p>
+        <?php else: ?>
+        <p class="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Wellness</p>
+        <p class="mt-0.5 text-lg sm:text-xl font-bold tabular-nums">–</p>
+        <p class="text-[11px] text-muted-foreground"><button onclick="openWellnessModal()" class="underline text-xs">Enregistrer</button></p>
+        <?php endif; ?>
+      </div>
+    </div>
 
-      } else {
-         
-       echo '<td class="font-medium">Wellness</td>';
-     echo  '<td> - <button onclick="openWellnessModal()" class="underline text-xs">Enregistrer</button></span></td>';
-        
-      }
-      ?>
-    </tr>
-  </tbody>
-</table>
-</div>
+    <?php $form = form_narrative($sport); if ($form): ?>
+    <div class="card" id="formCard">
+      <section class="p-4">
+        <details>
+          <summary class="cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
+            <span class="flex items-start gap-2.5">
+              <span class="mt-1.5 inline-block size-2 shrink-0 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"></span>
+              <span class="min-w-0 flex-1">
+                <span class="block text-xs font-medium text-muted-foreground">Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?></span>
+                <span class="block text-sm font-medium leading-snug"><?= h($form['main']) ?></span>
+              </span>
+              <svg class="lucide lucide-chevron-down mt-0.5 size-4 shrink-0 text-muted-foreground" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </span>
+          </summary>
+          <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($form['simple']) ?></p>
+          <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
+        </details>
+      </section>
+    </div>
+    <?php endif; ?>
 
     <?php /* Séance du jour — séance(s) réalisée(s) ce jour ; si une séance structurée planifiée est appariée, son graphe est affiché comme au calendrier */
     $todayActs = [];
@@ -1437,6 +1451,36 @@ if ($p === 'dashboard') {
         $tq->execute($sport ? [$sport] : []);
         $todayActs = $tq->fetchAll();
     } catch (Throwable $e) {}
+    ?>
+    <?php /* Mon prochain entraînement (style TrainingPeaks) — une séance déjà réalisée (rattachée à une sortie, lien manuel ou appariement du jour) est sautée */
+    $nextPlan = null;
+    try {
+        $npCands = $pdo->query("SELECT * FROM planned_workouts WHERE completed=0 AND substr(date,1,10) >= date('now','-7 days') ORDER BY substr(date,1,10), id")->fetchAll();
+        if ($npCands) {
+            $npReserved = plan_reserved_ids();
+            $npManual = [];
+            foreach ($pdo->query("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL AND activity_id <> ''")->fetchAll(PDO::FETCH_COLUMN) as $mid) {
+                $ms = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE id=?'); $ms->execute([$mid]); if ($mr = $ms->fetch()) $npManual[$mid] = $mr;
+            }
+            $npToday = date('Y-m-d');
+            $npByDay = [];
+            foreach ($npCands as $npc) $npByDay[substr((string)$npc['date'], 0, 10)][] = $npc;
+            foreach ($npByDay as $nd => $nps) {
+                $ns = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE substr(date,1,10) = ?');
+                $ns->execute([$nd]);
+                $npPairs = plan_pair_day($nps, $ns->fetchAll(), $npManual, $npReserved);
+                foreach ($nps as $npc) {
+                    if (isset($npPairs[$npc['id']])) continue;                      /* déjà réalisée — appariée à une sortie */
+                    if (substr((string)$npc['date'], 0, 10) < $npToday) continue;   /* passée non réalisée — ignorée */
+                    $nextPlan = $npc;
+                    break 2;
+                }
+            }
+        }
+    } catch (Throwable $e) {}
+    ?>
+    <div class="<?= (!empty($todayActs) || !empty($nextPlan)) ? 'grid gap-4 items-start lg:grid-cols-2' : 'hidden' ?>">
+    <?php
     if ($todayActs):
     ?>
     <div class="card" id="todaySessionCard">
@@ -1475,125 +1519,7 @@ if ($p === 'dashboard') {
       </section>
     </div>
     <?php endif; ?>
-
-    <?php /* Prochaines courses/objectifs — les 10 à venir, avec compte à rebours J-N sur la prochaine */
-    $races = [];
-    try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
-    if ($races):
-        $rIco = fn($s) => ['ride' => '🚴', 'run' => '🏃', 'swim' => '🏊', 'triathlon' => '🏋️', 'other' => '⚡'][(string)$s] ?? '⚡';
-        $rPrioCls = fn($p) => ['A' => 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
-                               'B' => 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
-                               'C' => 'bg-muted text-muted-foreground border-border'][(string)$p] ?? 'bg-muted text-muted-foreground border-border';
-        $rJ = fn(string $d): int => (int)floor((strtotime($d . ' 00:00:00') - strtotime(date('Y-m-d 00:00:00'))) / 86400);
-        $rJLbl = fn(int $j) => $j <= 0 ? 'Aujourd’hui' : ($j === 1 ? 'Demain' : 'J-' . $j);
-        $rJCls = fn(int $j) => $j <= 0 ? 'bg-red-500 text-white' : ($j <= 7 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-muted text-muted-foreground');
-        $rNext = $races[0]; $rNextJ = $rJ($rNext['date']);
-    ?>
-    <div class="card" id="racesCard">
-      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-3 min-w-0">
-          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg">🏁</span>
-          <div class="min-w-0">
-            <h3 class="text-base font-semibold leading-tight">Prochaines courses</h3>
-            <p class="text-xs text-muted-foreground"><?= count($races) === 1 ? '1 course à venir' : count($races) . ' courses à venir' ?></p>
-          </div>
-        </div>
-        <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir le calendrier</a>
-      </header>
-      <section class="p-4 space-y-2">
-        <?php foreach ($races as $ri => $rr): $rj = $rJ($rr['date']); $isNext = $ri === 0; ?>
-        <div class="flex flex-col gap-2 rounded-lg border p-3 <?= $isNext ? 'border-primary/30 bg-primary/5 sm:flex-row sm:items-center sm:justify-between' : 'sm:flex-row sm:items-center sm:justify-between' ?>">
-          <div class="flex items-center gap-3 min-w-0">
-            <?php if ($isNext): ?>
-            <span class="grid size-14 shrink-0 place-items-center rounded-xl <?= $rJCls($rNextJ) ?> leading-none">
-              <span class="text-[9px] font-bold uppercase tracking-wider"><?= $rNextJ <= 1 ? '🏁' : 'J' ?></span>
-              <span class="text-base font-black tabular-nums"><?= $rNextJ <= 1 ? '' : '-' . $rNextJ ?></span>
-            </span>
-            <?php endif; ?>
-            <div class="min-w-0">
-              <h4 class="truncate text-sm font-semibold"><?= $rIco($rr['sport']) ?> <?= h((string)$rr['name']) ?></h4>
-              <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                <span class="tabular-nums"><?= h(date('d/m/Y', strtotime((string)$rr['date']))) ?><?= $isNext ? ' · ' . h($rJLbl($rNextJ)) : '' ?></span>
-                <?php if (!empty($rr['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$rr['distance'], 1) ?> km</span><?php endif; ?>
-                <?php if (trim((string)($rr['notes'] ?? '')) !== ''): ?><span class="truncate max-w-40" title="<?= h((string)$rr['notes']) ?>">📝 <?= h(mb_substr((string)$rr['notes'], 0, 40)) ?></span><?php endif; ?>
-              </div>
-            </div>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <span class="rounded-full border px-2 py-0.5 text-[11px] font-black <?= $rPrioCls($rr['priority']) ?>" title="<?= $rr['priority'] === 'A' ? 'Objectif principal' : ($rr['priority'] === 'B' ? 'Important' : 'Préparation') ?>"><?= h($rr['priority']) ?></span>
-            <?php if (!$isNext): ?><span class="rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums <?= $rJCls($rj) ?>"><?= $rj <= 0 ? 'aujourd’hui' : 'J-' . $rj ?></span><?php endif; ?>
-          </div>
-        </div>
-        <?php endforeach; ?>
-      </section>
-    </div>
-    <?php endif; ?>
-
-  <!--  <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
-      <?php
-      stat_card('7 derniers jours', n($w7['t']) . ' TSS', fmt_dur((int)$w7['d']) . ' · ' . n($w7['km'] / 1000) . ' km');
-      stat_card('FTP réglé', n($ftp) . ' W', $weight ? n($ftp / $weight, 2) . ' W/kg' : 'Poids non défini');
-      if ($todayWell) {
-          stat_card('Wellness & HRV', (!empty($todayWell['hrv']) ? round($todayWell['hrv']) . ' ms' : '–'), readiness_badge($todayWell['readiness'] ?? null));
-      } else {
-          stat_card('Wellness', '–', '<button onclick="openWellnessModal()" class="underline text-xs">Enregistrer</button>');
-      }
-      ?>
-    </div>-->
-
-    <?php $form = form_narrative($sport); if ($form): ?>
-      
-      <section class="accordion">
-  <details >
-    <summary style="padding:10px">
-      
-        <p class="mt-1.5 text-base font-medium leading-snug"> <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"> </span>  <span class="text-xs font-medium text-muted-foreground"  >Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?> </span><br><?= h($form['main']) ?></p>
-      <svg class="lucide lucide-chevron-down" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
-    </summary>
-    <section><p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($form['simple']) ?></p>
-        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p></section>
-  </details>
-
-</section>
-    <!--   <div class="card" id="formCard">
-      <section class="p-5">
-        <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"></span>
-          Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?>
-        </div>
-        <p class="mt-1.5 text-base font-medium leading-snug"><?= h($form['main']) ?></p>
-        <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($form['simple']) ?></p>
-        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
-      </section>
-    </div>-->
-    <?php endif; ?>
-
-    <?php /* Mon prochain entraînement (style TrainingPeaks) — une séance déjà réalisée (rattachée à une sortie, lien manuel ou appariement du jour) est sautée */
-    $nextPlan = null;
-    try {
-        $npCands = $pdo->query("SELECT * FROM planned_workouts WHERE completed=0 AND substr(date,1,10) >= date('now','-7 days') ORDER BY substr(date,1,10), id")->fetchAll();
-        if ($npCands) {
-            $npReserved = plan_reserved_ids();
-            $npManual = [];
-            foreach ($pdo->query("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL AND activity_id <> ''")->fetchAll(PDO::FETCH_COLUMN) as $mid) {
-                $ms = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE id=?'); $ms->execute([$mid]); if ($mr = $ms->fetch()) $npManual[$mid] = $mr;
-            }
-            $npToday = date('Y-m-d');
-            $npByDay = [];
-            foreach ($npCands as $npc) $npByDay[substr((string)$npc['date'], 0, 10)][] = $npc;
-            foreach ($npByDay as $nd => $nps) {
-                $ns = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE substr(date,1,10) = ?');
-                $ns->execute([$nd]);
-                $npPairs = plan_pair_day($nps, $ns->fetchAll(), $npManual, $npReserved);
-                foreach ($nps as $npc) {
-                    if (isset($npPairs[$npc['id']])) continue;                      /* déjà réalisée — appariée à une sortie */
-                    if (substr((string)$npc['date'], 0, 10) < $npToday) continue;   /* passée non réalisée — ignorée */
-                    $nextPlan = $npc;
-                    break 2;
-                }
-            }
-        }
-    } catch (Throwable $e) {}
+    <?php
     if ($nextPlan):
         $npDay  = substr((string)$nextPlan['date'], 0, 10);
         $npDays = (int)floor((strtotime($npDay) - strtotime(date('Y-m-d'))) / 86400);
@@ -1690,8 +1616,64 @@ if ($p === 'dashboard') {
       </section>
     </div>
     <?php endif; ?>
+    </div>
 
+    <?php /* Prochaines courses/objectifs — les 10 à venir, avec compte à rebours J-N sur la prochaine */
+    $races = [];
+    try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
+    ?>
     <?php $gs = progress_goal_status(); ?>
+    <div class="<?= (!empty($races) || !empty($gs['goals_set'])) ? 'grid gap-4 items-start lg:grid-cols-2' : 'hidden' ?>">
+    <?php
+    if ($races):
+        $rIco = fn($s) => ['ride' => '🚴', 'run' => '🏃', 'swim' => '🏊', 'triathlon' => '🏋️', 'other' => '⚡'][(string)$s] ?? '⚡';
+        $rPrioCls = fn($p) => ['A' => 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
+                               'B' => 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+                               'C' => 'bg-muted text-muted-foreground border-border'][(string)$p] ?? 'bg-muted text-muted-foreground border-border';
+        $rJ = fn(string $d): int => (int)floor((strtotime($d . ' 00:00:00') - strtotime(date('Y-m-d 00:00:00'))) / 86400);
+        $rJLbl = fn(int $j) => $j <= 0 ? 'Aujourd’hui' : ($j === 1 ? 'Demain' : 'J-' . $j);
+        $rJCls = fn(int $j) => $j <= 0 ? 'bg-red-500 text-white' : ($j <= 7 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-muted text-muted-foreground');
+        $rNext = $races[0]; $rNextJ = $rJ($rNext['date']);
+    ?>
+    <div class="card" id="racesCard">
+      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg">🏁</span>
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold leading-tight">Prochaines courses</h3>
+            <p class="text-xs text-muted-foreground"><?= count($races) === 1 ? '1 course à venir' : count($races) . ' courses à venir' ?></p>
+          </div>
+        </div>
+        <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir le calendrier</a>
+      </header>
+      <section class="p-4 space-y-2">
+        <?php foreach ($races as $ri => $rr): $rj = $rJ($rr['date']); $isNext = $ri === 0; ?>
+        <div class="flex flex-col gap-2 rounded-lg border p-3 <?= $isNext ? 'border-primary/30 bg-primary/5 sm:flex-row sm:items-center sm:justify-between' : 'sm:flex-row sm:items-center sm:justify-between' ?>">
+          <div class="flex items-center gap-3 min-w-0">
+            <?php if ($isNext): ?>
+            <span class="grid size-14 shrink-0 place-items-center rounded-xl <?= $rJCls($rNextJ) ?> leading-none">
+              <span class="text-[9px] font-bold uppercase tracking-wider"><?= $rNextJ <= 1 ? '🏁' : 'J' ?></span>
+              <span class="text-base font-black tabular-nums"><?= $rNextJ <= 1 ? '' : '-' . $rNextJ ?></span>
+            </span>
+            <?php endif; ?>
+            <div class="min-w-0">
+              <h4 class="truncate text-sm font-semibold"><?= $rIco($rr['sport']) ?> <?= h((string)$rr['name']) ?></h4>
+              <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                <span class="tabular-nums"><?= h(date('d/m/Y', strtotime((string)$rr['date']))) ?><?= $isNext ? ' · ' . h($rJLbl($rNextJ)) : '' ?></span>
+                <?php if (!empty($rr['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$rr['distance'], 1) ?> km</span><?php endif; ?>
+                <?php if (trim((string)($rr['notes'] ?? '')) !== ''): ?><span class="truncate max-w-40" title="<?= h((string)$rr['notes']) ?>">📝 <?= h(mb_substr((string)$rr['notes'], 0, 40)) ?></span><?php endif; ?>
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="rounded-full border px-2 py-0.5 text-[11px] font-black <?= $rPrioCls($rr['priority']) ?>" title="<?= $rr['priority'] === 'A' ? 'Objectif principal' : ($rr['priority'] === 'B' ? 'Important' : 'Préparation') ?>"><?= h($rr['priority']) ?></span>
+            <?php if (!$isNext): ?><span class="rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums <?= $rJCls($rj) ?>"><?= $rj <= 0 ? 'aujourd’hui' : 'J-' . $rj ?></span><?php endif; ?>
+          </div>
+        </div>
+        <?php endforeach; ?>
+      </section>
+    </div>
+    <?php endif; ?>
     <?php if ($gs['goals_set']): ?>
     <div class="card" id="goalsCard">
       <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1706,9 +1688,7 @@ if ($p === 'dashboard') {
       </section>
     </div>
     <?php endif; ?>
-
-
-    
+    </div>
 
     <!-- PMC Chart -->
     <div class="card" id="pmcCard">
@@ -1737,6 +1717,7 @@ if ($p === 'dashboard') {
     </div>
 
     <?php $dashAlerts = progress_alerts(); if ($dashAlerts): ?>
+
     <div class="card" id="alertsCard">
       <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
@@ -1755,7 +1736,6 @@ if ($p === 'dashboard') {
       </section>
     </div>
     <?php endif; ?>
-
     <?php $heat = progress_heatmap(); $heatLvl = function (float $tss): string {
         if ($tss <= 0) return 'bg-muted';
         if ($tss < 100) return 'bg-emerald-500/25';
@@ -1795,30 +1775,8 @@ if ($p === 'dashboard') {
       </section>
     </div>
 
-    <div class="grid lg:grid-cols-2 gap-6">
+    <div class="grid lg:grid-cols-2 gap-6 items-start">
       <div class="card">
-        <header class="p-4 border-b">
-          <h3 class="text-base font-semibold">TSS hebdomadaire différencié</h3>
-          <p class="text-xs text-muted-foreground">Répartition de la charge par sport (12 dernières semaines)</p>
-        </header>
-        <section class="p-4">
-          <div class="h-64"><canvas id="weekly"></canvas></div>
-        </section>
-      </div>
-
-      <div class="card">
-        <header class="p-4 border-b">
-          <h3 class="text-base font-semibold">Temps par zone de puissance (Vélo)</h3>
-          <p class="text-xs text-muted-foreground">Distribution aérobie / anaérobie Coggan (42 derniers jours)</p>
-        </header>
-        <section class="p-4">
-          <div class="h-64"><canvas id="zones"></canvas></div>
-        </section>
-      </div>
-    </div>
-
-    <div class="grid lg:grid-cols-3 gap-6">
-      <div class="card lg:col-span-1">
         <header class="p-4 border-b">
           <h3 class="text-base font-semibold">Profil de puissance (90j)</h3>
           <p class="text-xs text-muted-foreground">Records de puissance MMP par durée</p>
@@ -1843,7 +1801,7 @@ if ($p === 'dashboard') {
         </section>
       </div>
 
-      <div class="card lg:col-span-2">
+      <div class="card">
         <header class="p-4 border-b flex items-center justify-between">
           <div>
             <h3 class="text-base font-semibold">Séances récentes</h3>
