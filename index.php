@@ -3041,10 +3041,14 @@ if ($p === 'activity') {
                 📑 Empilé par métrique
               </button>
             </div>
-                <label class="flex items-center justify-between gap-2 py-1">
-                  <span>Lissage des courbes</span>
-                  <input type="checkbox" id="chkSmooth" class="accent-[#0f3ab2]" checked onchange="setSmoothing(this.checked)">
-                </label>
+                <div class="py-1 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span>Lissage des courbes</span>
+                    <span id="smoothVal" class="tabular-nums text-muted-foreground">58 %</span>
+                  </div>
+                  <input type="range" id="rngSmooth" min="0" max="100" step="5" value="58" class="w-full accent-[#0f3ab2]" oninput="setSmoothingLvl(this.value)" aria-label="Niveau de lissage des courbes">
+                  <p class="text-[10px] text-muted-foreground">0 % = courbes brutes · 100 % = très lissées</p>
+                </div>
                 <label class="flex items-center justify-between gap-2 py-1">
                   <span>Mode « tour » <span class="text-muted-foreground">(glisser pour sélectionner une portion)</span></span>
                   <input type="checkbox" id="chkTour" class="accent-[#0f3ab2]" onchange="setTourMode(this.checked)">
@@ -3101,6 +3105,7 @@ if ($p === 'activity') {
             <span class="flex items-center gap-1 shrink-0">
               <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Zoom arrière (voir plus large)" onclick="zoomStep(1.4)">−</button>
               <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Zoom avant" onclick="zoomStep(1 / 1.4)">+</button>
+              <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Plein écran (tourner le téléphone pour lire)" onclick="trqFsToggle('telemetryCard')">⛶</button>
               <button type="button" id="zoomReset" class="hidden shrink-0 px-2 py-0.5 rounded-md border hover:bg-muted" onclick="zoomReset()">Réinitialiser le zoom</button>
             </span>
           </div>
@@ -4233,23 +4238,34 @@ if ($p === 'activity') {
 
     /* Lissage des courbes : mémorisé, appliqué au graphe unique et aux panneaux empilés
        (déclaré AVANT le premier appel applySmoothing() ci-dessous — let = pas de hoisting) */
-    let smoothOn = (() => { try { const sv = localStorage.getItem('trq_smooth'); if (sv !== null) return sv === '1'; } catch (e) {} return true; })();
+    let smoothLvl = (() => {
+        try {
+            const sv = localStorage.getItem('trq_smooth_lvl');
+            if (sv !== null) return Math.max(0, Math.min(100, parseInt(sv, 10) || 0));
+            if (localStorage.getItem('trq_smooth') === '0') return 0;   /* ancien réglage binaire (case décochée) */
+        } catch (e) {}
+        return 58;
+    })();
     function applySmoothing() {
+        const tension = smoothLvl > 0 ? (smoothLvl / 100) * 0.6 : 0;
         [chartInstance, ...stackedCharts].forEach(c => {
             if (!c || !c.data) return;
-            c.data.datasets.forEach(ds => { ds.tension = smoothOn ? 0.35 : 0; });
+            c.data.datasets.forEach(ds => { ds.tension = tension; });
             c.update('none');
         });
     }
-    function setSmoothing(on) {
-        smoothOn = !!on;
-        try { localStorage.setItem('trq_smooth', smoothOn ? '1' : '0'); } catch (e) {}
+    function setSmoothingLvl(v) {
+        smoothLvl = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
+        try { localStorage.setItem('trq_smooth_lvl', String(smoothLvl)); } catch (e) {}
+        const lb = document.getElementById('smoothVal'); if (lb) lb.textContent = smoothLvl + ' %';
         applySmoothing();
     }
 
     attachSelection(chartInstance);
     setTourMode(tourMode);
     applySmoothing();
+    const _rngS = document.getElementById('rngSmooth');
+    if (_rngS) { _rngS.value = smoothLvl; const _lbS = document.getElementById('smoothVal'); if (_lbS) _lbS.textContent = smoothLvl + ' %'; }
 
     function toggleDataset(index, visible) {
         if (chartInstance && chartInstance.data.datasets[index]) {
