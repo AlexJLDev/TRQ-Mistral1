@@ -1824,6 +1824,7 @@ if ($p === 'dashboard') {
           <button type="button" class="btn" data-size="sm" data-variant="outline" data-days="365">1 an</button>
           <button type="button" class="btn" data-size="sm" data-variant="outline" data-days="0">Tout</button>
           <button type="button" class="btn" data-size="sm" data-variant="outline" onclick="runSync(4000)" title="<?= h(t('Synchroniser tout l\'historique intervals.icu (long la première fois)')) ?>"><?= h(t('Historique complet')) ?></button>
+          <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Plein écran (tourner le téléphone pour lire)" onclick="trqFsToggle('pmcCard')"><?= ico('expand') ?></button>
         </div>
       </header>
       <section class="p-4">
@@ -5841,8 +5842,8 @@ if ($p === 'calendar') {
                 <span class="bank-count text-xs text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
                 <span class="flex-1"></span>
                 <?php if (!$isNone): ?>
-                <button type="button" class="bank-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>><?= ico('pen') ?></button>
-                <button type="button" class="bank-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">><?= ico('trash') ?></button>
+                <button type="button" class="bank-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>"><?= ico('pen') ?></button>
+                <button type="button" class="bank-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>"><?= ico('trash') ?></button>
                 <?php endif; ?>
               </summary>
               <div class="flex flex-wrap gap-2 px-2.5 pb-2.5">
@@ -5854,7 +5855,7 @@ if ($p === 'calendar') {
                   <div class="flex items-start gap-1">
                     <div class="min-w-0 flex-1 truncate font-semibold"><?= ico('grid') ?> <?= h((string)$cw['name']) ?></div>
                     <details class="wo-move relative shrink-0" data-movemenu>
-                      <summary class="cursor-pointer select-none list-none rounded px-1 leading-4 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>" onclick="event.stopPropagation()><?= ico('folder-open') ?></summary>
+                      <summary class="cursor-pointer select-none list-none rounded px-1 leading-4 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>" onclick="event.stopPropagation()"><?= ico('folder-open') ?></summary>
                       <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md" onclick="event.stopPropagation()">
                         <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
                         <?php foreach ($calGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
@@ -6273,7 +6274,7 @@ if ($p === 'workouts') {
         <button type="button" id="woSave" class="btn" data-size="sm"><?= ico('save') ?> Enregistrer</button>
         <button type="button" id="woPlanBtn" class="btn" data-variant="outline" data-size="sm"><?= ico('calendar') ?> Planifier</button>
         <button type="button" id="woExportBtn" class="btn" data-variant="outline" data-size="sm"><?= ico('download') ?> Exporter</button>
-        <button type="button" id="woImportBtn" class="btn" data-variant="outline" data-size="sm" title="Importer des séances au format JSON intervals.icu (plusieurs fichiers possibles)><?= ico('upload') ?> Importer JSON</button>
+        <button type="button" id="woImportBtn" class="btn" data-variant="outline" data-size="sm" title="Importer des séances au format JSON intervals.icu (plusieurs fichiers possibles)"><?= ico('upload') ?> Importer JSON</button>
         <input type="file" id="woImportFile" accept=".json,application/json" multiple class="hidden">
       </div>
     </div>
@@ -6364,8 +6365,8 @@ if ($p === 'workouts') {
             <span class="bank-count text-xs font-normal text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
             <span class="flex-1"></span>
             <?php if (!$isNone): ?>
-            <button type="button" class="lib-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>><?= ico('pen') ?></button>
-            <button type="button" class="lib-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">><?= ico('trash') ?></button>
+            <button type="button" class="lib-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>"><?= ico('pen') ?></button>
+            <button type="button" class="lib-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>"><?= ico('trash') ?></button>
             <?php endif; ?>
           </summary>
           <div class="grid gap-4 px-3 pb-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -6376,7 +6377,7 @@ if ($p === 'workouts') {
               <div class="flex items-start justify-between gap-2">
                 <a href="?p=workouts&id=<?= (int)$w['id'] ?>" class="min-w-0 flex-1 truncate font-semibold leading-tight hover:underline"><?= $w['sport'] === 'run' ? ico('run') : ico('bike') ?> <?= h($w['name']) ?></a>
                 <details class="wo-move relative shrink-0" data-movemenu>
-                  <summary class="cursor-pointer select-none list-none rounded px-1 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>><?= ico('folder-open') ?></summary>
+                  <summary class="cursor-pointer select-none list-none rounded px-1 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>"><?= ico('folder-open') ?></summary>
                   <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
                     <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
                     <?php foreach ($libGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
@@ -6395,7 +6396,7 @@ if ($p === 'workouts') {
                 <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>"><?= t('Ouvrir') ?></a>
                 <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>#plan"><?= ico('calendar') ?> <?= t('Planifier') ?></a>
                 <span class="flex-1"></span>
-                <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="<?= t('Supprimer') ?>" aria-label="<?= t('Supprimer') ?>" onclick="deleteWorkout(<?= (int)$w['id'] ?>)">><?= ico('trash') ?></button>
+                <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="<?= t('Supprimer') ?>" aria-label="<?= t('Supprimer') ?>" onclick="deleteWorkout(<?= (int)$w['id'] ?>)"><?= ico('trash') ?></button>
               </div>
             </div>
           <?php endforeach; ?>
@@ -6649,7 +6650,7 @@ if ($p === 'admin') {
             <?php if (!$self): ?>
               <button type="button" class="btn" data-size="sm" data-variant="outline" onclick="adminAct('admin_toggle', <?= (int)$u['id'] ?>)"><?= $u['active'] ? 'Désactiver' : 'Réactiver' ?></button>
               <button type="button" class="btn" data-size="sm" data-variant="outline" title="Générer un lien de réinitialisation de mot de passe (valable 24 h)" onclick="adminResetPw(<?= (int)$u['id'] ?>)"><?= ico('key') ?> Mot de passe</button>
-              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer le compte et ses données" aria-label="Supprimer" onclick="if (confirm('Supprimer ce compte et TOUTES ses données ?')) adminAct('admin_delete', <?= (int)$u['id'] ?>)">><?= ico('trash') ?></button>
+              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer le compte et ses données" aria-label="Supprimer" onclick="if (confirm('Supprimer ce compte et TOUTES ses données ?')) adminAct('admin_delete', <?= (int)$u['id'] ?>)"><?= ico('trash') ?></button>
             <?php endif; ?>
           </td>
         </tr>
