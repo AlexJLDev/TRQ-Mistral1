@@ -8216,6 +8216,10 @@ if ($p === 'nutrition') {
     $bf = ($bfRaw !== null && (float)$bfRaw > 0) ? (float)$bfRaw : null;
     $ffm = nutrition_ffm($kg, $bf);
     $review = nutrition_weekly_review($pdo, $kg);
+    $nutTot = $pdo->query('SELECT COUNT(*) c, MAX(substr(date,1,10)) d FROM activities')->fetch();
+    $nut7st = $pdo->prepare("SELECT COUNT(*) FROM activities WHERE substr(date,1,10) >= date('now','-6 days')");
+    $nut7st->execute();
+    $nut7 = (int)$nut7st->fetchColumn();
     $today = null;
     foreach ($review['days'] as $d) if ($d['date'] === date('Y-m-d')) $today = $d;
 
@@ -8281,6 +8285,11 @@ if ($p === 'nutrition') {
           <p class="text-xs text-muted-foreground">Volume réel, catégorie glucidique associée et dépense estimée</p>
         </header>
         <section class="p-4 pt-0 overflow-x-auto table-container mt-4">
+          <?php if (!$nutTot || (int)$nutTot['c'] === 0): ?>
+            <p class="text-sm text-amber-600 dark:text-amber-400 mb-3">Aucune séance dans la base : lance une synchro (intervals.icu ou Garmin) pour alimenter ce bilan.</p>
+          <?php elseif ($nut7 === 0): ?>
+            <p class="text-sm text-amber-600 dark:text-amber-400 mb-3"><?= (int)$nutTot['c'] ?> séance(s) dans la base, dernière le <?= h((string)($nutTot['d'] ?? '–')) ?> — aucune sur les 7 derniers jours glissants.</p>
+          <?php endif; ?>
           <table class="w-full text-sm">
             <thead><tr class="border-b text-left text-xs text-muted-foreground">
               <th class="py-2 px-3 font-medium">Date</th>
