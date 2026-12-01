@@ -6540,12 +6540,12 @@ if ($p === 'coach_athlete') {
       <span class="badge <?= $ALERT[$al][1] ?>"><?= $ALERT[$al][0] ?></span>
     </div>
 
-    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
-      <div class="card p-3"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">CTL · <?= t('forme') ?></p><p class="text-xl font-bold tabular-nums"><?= ($snap['ctl'] ?? null) !== null ? round((float)$snap['ctl']) : '–' ?></p></div>
-      <div class="card p-3"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">ATL · <?= t('fatigue') ?></p><p class="text-xl font-bold tabular-nums"><?= ($snap['atl'] ?? null) !== null ? round((float)$snap['atl']) : '–' ?></p></div>
+    <div class="grid grid-cols-3 sm:grid-cols-5 gap-3">
+      <div class="card p-3 border-t-2 border-t-[#0f3ab2] dark:border-t-[#6b8cf0]"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">CTL · <?= t('forme') ?></p><p class="text-xl font-bold tabular-nums text-[#0f3ab2] dark:text-[#6b8cf0]"><?= ($snap['ctl'] ?? null) !== null ? round((float)$snap['ctl']) : '–' ?></p></div>
+      <div class="card p-3 border-t-2 border-t-rose-500 dark:border-t-rose-400"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">ATL · <?= t('fatigue') ?></p><p class="text-xl font-bold tabular-nums text-rose-600 dark:text-rose-400"><?= ($snap['atl'] ?? null) !== null ? round((float)$snap['atl']) : '–' ?></p></div>
       <?php $tsb = ($snap['tsb'] ?? null) === null ? null : (float)$snap['tsb']; ?>
-      <div class="card p-3"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">TSB · <?= t('fraîcheur') ?></p><p class="text-xl font-bold tabular-nums <?= $tsb === null ? '' : ($tsb > 5 ? 'text-emerald-600 dark:text-emerald-400' : ($tsb < -10 ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')) ?>"><?= $tsb === null ? '–' : ($tsb > 0 ? '+' : '') . round($tsb) ?></p></div>
-      <div class="card p-3"><p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Charge 7 j') ?></p><p class="text-xl font-bold tabular-nums"><?= (int)($snap['tss_7j'] ?? 0) > 0 ? (int)$snap['tss_7j'] : '–' ?></p></div>
+      <div class="card p-3 border-t-2 border-t-amber-500 dark:border-t-amber-400"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">TSB · <?= t('fraîcheur') ?></p><p class="text-xl font-bold tabular-nums <?= $tsb === null ? '' : ($tsb > 5 ? 'text-emerald-600 dark:text-emerald-400' : ($tsb < -10 ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')) ?>"><?= $tsb === null ? '–' : ($tsb > 0 ? '+' : '') . round($tsb) ?></p></div>
+      <div class="card p-3 border-t-2 border-t-[#0f3ab2]/50 dark:border-t-[#6b8cf0]/50"><p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Charge 7 j') ?></p><p class="text-xl font-bold tabular-nums text-[#0f3ab2] dark:text-[#6b8cf0]"><?= (int)($snap['tss_7j'] ?? 0) > 0 ? (int)$snap['tss_7j'] : '–' ?></p></div>
       <div class="card p-3"><p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Séances (30 j)') ?></p><p class="text-xl font-bold tabular-nums"><?= $n30 ?></p></div>
     </div>
 
@@ -6556,7 +6556,8 @@ if ($p === 'coach_athlete') {
     </section></div>
 
     <div class="card">
-      <section class="p-4 pb-0"><h3 class="text-sm font-semibold"><?= t('Séances récentes') ?></h3></section>
+      <details class="group" open>
+      <summary class="cursor-pointer select-none list-none px-4 py-3 text-sm font-semibold flex items-center gap-2 [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span><?= t('Séances récentes') ?> <span class="ml-auto text-xs font-normal text-muted-foreground"><?= count($acts) ?></span></summary>
       <?php if (!$acts): ?><p class="p-4 text-sm text-muted-foreground"><?= t('Aucune séance enregistrée.') ?></p>
       <?php else: ?>
       <div class="table-container border-0"><table class="table">
@@ -6595,10 +6596,12 @@ if ($p === 'coach_athlete') {
         <?php endforeach; ?>
         </tbody></table></div>
       <?php endif; ?>
+      </details>
     </div>
 
     <div class="card">
-      <section class="p-4 pb-0"><h3 class="text-sm font-semibold"><?= t('Wellness (7 derniers jours)') ?></h3></section>
+      <details class="group" open>
+      <summary class="cursor-pointer select-none list-none px-4 py-3 text-sm font-semibold flex items-center gap-2 [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span><?= t('Wellness (7 derniers jours)') ?></summary>
       <?php if (!$wells): ?><p class="p-4 text-sm text-muted-foreground"><?= t('Aucune donnée wellness.') ?></p>
       <?php else: ?>
       <div class="table-container border-0"><table class="table">
@@ -6615,6 +6618,7 @@ if ($p === 'coach_athlete') {
         <?php endforeach; ?>
         </tbody></table></div>
       <?php endif; ?>
+      </details>
     </div>
 
     <?php
@@ -6641,8 +6645,9 @@ if ($p === 'coach_athlete') {
     <?php endif; ?>
 
     <div class="card">
-      <section class="p-4 pb-0"><h3 class="text-sm font-semibold"><?= t('Séances planifiées (à venir)') ?></h3>
-        <p class="text-xs text-muted-foreground"><?= t('Elles apparaissent dans le calendrier de ton athlète, avec les rappels habituels.') ?></p></section>
+      <details class="group" open>
+      <summary class="cursor-pointer select-none list-none px-4 py-3 text-sm font-semibold flex items-center gap-2 [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span><?= t('Séances planifiées (à venir)') ?> <span class="ml-auto text-xs font-normal text-muted-foreground"><?= count($plans) ?></span></summary>
+        <p class="px-4 pb-1 text-xs text-muted-foreground"><?= t('Elles apparaissent dans le calendrier de ton athlète, avec les rappels habituels.') ?></p>
       <?php if (!$plans): ?><p class="p-4 text-sm text-muted-foreground"><?= t('Aucune séance planifiée pour l’instant.') ?></p>
       <?php else: ?>
       <div class="table-container border-0"><table class="table">
@@ -6667,12 +6672,13 @@ if ($p === 'coach_athlete') {
         <?php endforeach; ?>
         </tbody></table></div>
       <?php endif; ?>
+      </details>
     </div>
 
     <div class="card">
       <section class="p-4 pb-0"><h3 class="text-sm font-semibold"><?= t('Planifier une séance') ?></h3>
         <p class="text-xs text-muted-foreground"><?= t('Elle sera visible par l’athlète dès l’enregistrement.') ?></p></section>
-      <form method="post" action="?p=coach_athlete" class="p-4 grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
+      <form method="post" action="?p=coach_athlete" id="coachPlanForm" class="p-4 grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
         <input type="hidden" name="coach_plan_act" value="add">
         <input type="hidden" name="athlete_id" value="<?= $aid ?>">
         <input type="hidden" name="wo_id" value="0">
@@ -6680,20 +6686,44 @@ if ($p === 'coach_athlete') {
         <input type="hidden" name="profile" id="woProfile" value="">
         <input type="hidden" name="mode" id="woMode" value="power">
         <?php if ($libJs): ?>
-        <label class="text-xs font-medium space-y-1 col-span-2 md:col-span-4"><span>📚 <?= t('Depuis ta bibliothèque de séances structurées') ?></span>
-          <?php $libGroups = [];
-          foreach ($libJs as $woIdL => $woL) $libGroups[$woL['category']][] = $woIdL;
-          uksort($libGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   /* « sans rubrique » en dernier */ ?>
-          <select class="input" id="woLib">
-            <option value="">— <?= t('Séance simple') ?> —</option>
-            <?php foreach ($libGroups as $lgName => $lgIds): ?>
-              <?php if ($lgName !== ''): ?><optgroup label="📁 <?= h($lgName) ?>"><?php endif; ?>
-              <?php foreach ($lgIds as $woIdL): $woL = $libJs[$woIdL]; ?>
-                <option value="<?= (int)$woIdL ?>"><?= h($woL['name']) ?> · <?= $woL['duration'] > 0 ? h(fmt_dur($woL['duration'])) . ' · ' : '' ?><?= $woL['tss'] > 0 ? h(n($woL['tss'], 0) . ' TSS') : '' ?></option>
+        <div class="col-span-2 md:col-span-4 space-y-1">
+          <details class="rounded-lg border bg-muted/30 group" open>
+            <summary class="cursor-pointer select-none list-none px-3 py-2 text-xs font-bold uppercase tracking-wider text-muted-foreground [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span> 📚 <?= t('Bibliothèque de séances structurées') ?> <span class="text-primary"><?= count($libJs) ?></span> — <?= t('touche une séance pour remplir le formulaire') ?></summary>
+            <div class="px-3 pb-3 space-y-2">
+              <input type="search" id="coachLibSearch" class="input h-8 w-full text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
+              <div id="coachLibTree" class="space-y-1.5">
+              <?php $libGroups = [];
+              foreach ($libJs as $woIdL => $woL) $libGroups[$woL['category']][] = $woIdL;
+              uksort($libGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   /* « sans rubrique » en dernier */
+              foreach ($libGroups as $lgName => $lgIds): $lgNone = $lgName === ''; ?>
+                <details class="coach-lib-folder group rounded-lg border bg-background" data-cat="<?= h($lgName) ?>" open>
+                  <summary class="cursor-pointer select-none list-none px-2.5 py-1.5 text-sm font-medium flex items-center gap-2 [&::-webkit-details-marker]:hidden">
+                    <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
+                    <span class="min-w-0 truncate"><?= $lgNone ? '📂' : '📁' ?> <?= $lgNone ? t('Sans rubrique') : h($lgName) ?></span>
+                    <span class="coach-lib-count text-xs text-muted-foreground tabular-nums">(<?= count($lgIds) ?>)</span>
+                  </summary>
+                  <div class="flex flex-wrap gap-2 px-2.5 pb-2.5">
+                  <?php foreach ($lgIds as $woIdL): $woL = $libJs[$woIdL]; ?>
+                    <button type="button" class="coach-lib-chip max-w-56 rounded-lg border bg-background p-2 text-left text-xs shadow-2xs transition hover:border-foreground/30" data-wo-id="<?= (int)$woIdL ?>"
+                            data-search="<?= h(mb_strtolower((string)$woL['name'])) ?> <?= h(mb_strtolower($lgName)) ?>"
+                            onclick="coachPick(<?= (int)$woIdL ?>)" title="<?= h(t('Remplit le formulaire ci-dessous')) ?>">
+                      <?php if ($woL['svg']): ?><div class="mb-1"><?= $woL['svg'] ?></div><?php endif; ?>
+                      <div class="truncate font-semibold"><?= h($woL['name']) ?></div>
+                      <div class="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                        <span>⏱ <?= $woL['duration'] > 0 ? h(fmt_dur($woL['duration'])) : '–' ?></span>
+                        <span class="font-bold text-foreground"><?= $woL['tss'] > 0 ? h(n($woL['tss'], 0)) . ' TSS' : '' ?></span>
+                      </div>
+                    </button>
+                  <?php endforeach; ?>
+                  </div>
+                </details>
               <?php endforeach; ?>
-              <?php if ($lgName !== ''): ?></optgroup><?php endif; ?>
-            <?php endforeach; ?>
-          </select></label>
+              <p id="coachLibEmpty" class="hidden py-2 text-center text-sm text-muted-foreground"><?= t('Aucune séance ne correspond.') ?></p>
+              </div>
+            </div>
+          </details>
+          <p class="text-[11px] text-muted-foreground"><?= t('Astuce : organise tes séances en rubriques depuis la page Entraînements (bouton ＋, renommage ✏, glisser-déposer).') ?></p>
+        </div>
         <div class="col-span-2 md:col-span-4 flex items-center gap-3">
           <div id="woSvg" class="w-40 shrink-0"></div>
           <p id="woAbsWarn" class="hidden text-xs text-amber-600 dark:text-amber-400"><?= t('Séance en valeurs absolues — vérifie qu’elle correspond au niveau de ton athlète.') ?></p>
@@ -6726,29 +6756,62 @@ if ($p === 'coach_athlete') {
     <script>
     (function () {
       const WOLIB = <?= json_encode($libJs, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP) ?>;
-      const sel = document.getElementById('woLib');
-      if (!sel) return;
-      sel.addEventListener('change', () => {
-        const w = WOLIB[sel.value];
-        const f = sel.closest('form');
-        f.wo_id.value = w ? sel.value : '0';
+      const f = document.getElementById('coachPlanForm');
+      if (!f) return;
+      let cur = null;
+      const svgBox = document.getElementById('woSvg'), warnBox = document.getElementById('woAbsWarn');
+      function clearSel() {
+        cur = null;
+        f.wo_id.value = '0';
         document.getElementById('woStructure').value = '';
         document.getElementById('woProfile').value = '';
         document.getElementById('woMode').value = 'power';
-        document.getElementById('woSvg').innerHTML = '';
-        document.getElementById('woAbsWarn').classList.add('hidden');
-        if (w) {
-          f.title.value = w.name;
-          f.duration_min.value = w.duration > 0 ? Math.round(w.duration / 60) : '';
-          f.tss.value = w.tss > 0 ? Math.round(w.tss) : '';
-          if (f.sport.querySelector('option[value="' + w.sport + '"]')) f.sport.value = w.sport;
-          f.distance_km.value = '';
-          document.getElementById('woStructure').value = w.structure || '';
-          document.getElementById('woProfile').value = w.profile || '';
-          document.getElementById('woMode').value = w.mode || 'power';
-          document.getElementById('woSvg').innerHTML = w.svg || '';
-          document.getElementById('woAbsWarn').classList.toggle('hidden', w.unit !== 'abs');
-        }
+        if (svgBox) svgBox.innerHTML = '';
+        if (warnBox) warnBox.classList.add('hidden');
+        document.querySelectorAll('.coach-lib-chip').forEach(c => { c.classList.remove('ring-2'); c.classList.remove('ring-primary'); });
+      }
+      window.coachPick = function (id) {
+        const w = WOLIB[id];
+        if (!w) return;
+        if (cur === String(id)) { clearSel(); return; }        /* re-clic = désélection */
+        cur = String(id);
+        document.querySelectorAll('.coach-lib-chip').forEach(c => {
+          const on = c.dataset.woId === cur;
+          c.classList.toggle('ring-2', on); c.classList.toggle('ring-primary', on);
+        });
+        f.wo_id.value = id;
+        f.title.value = w.name;
+        f.duration_min.value = w.duration > 0 ? Math.round(w.duration / 60) : '';
+        f.tss.value = w.tss > 0 ? Math.round(w.tss) : '';
+        if (f.sport.querySelector('option[value="' + w.sport + '"]')) f.sport.value = w.sport;
+        f.distance_km.value = '';
+        document.getElementById('woStructure').value = w.structure || '';
+        document.getElementById('woProfile').value = w.profile || '';
+        document.getElementById('woMode').value = w.mode || 'power';
+        if (svgBox) svgBox.innerHTML = w.svg || '';
+        if (warnBox) warnBox.classList.toggle('hidden', w.unit !== 'abs');
+        f.title.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+      /* recherche live : filtre les chips puis les dossiers */
+      const inp = document.getElementById('coachLibSearch');
+      inp && inp.addEventListener('input', () => {
+        const q = inp.value.trim().toLowerCase();
+        let anyVisible = false;
+        document.querySelectorAll('#coachLibTree .coach-lib-folder').forEach(fo => {
+          let vis = 0;
+          fo.querySelectorAll('.coach-lib-chip').forEach(it => {
+            const hit = !q || (it.dataset.search || '').indexOf(q) !== -1;
+            it.classList.toggle('hidden', !hit);
+            if (hit) vis++;
+          });
+          if (q !== '') fo.open = vis > 0;
+          fo.classList.toggle('hidden', vis === 0);
+          if (vis > 0) anyVisible = true;
+          const cnt = fo.querySelector('.coach-lib-count');
+          if (cnt && q !== '') cnt.textContent = '(' + vis + ')';
+        });
+        const empty = document.getElementById('coachLibEmpty');
+        if (empty) empty.classList.toggle('hidden', anyVisible);
       });
     })();
     </script>
