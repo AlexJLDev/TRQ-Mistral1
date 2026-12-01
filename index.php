@@ -7674,7 +7674,7 @@ if ($p === 'settings') {
     $f = fn($k, $d = '') => h(cfg($k, $d));
     $gs = garmin_status();
     ?>
-    <div class="space-y-6 max-w-3xl">
+    <div class="space-y-6">
       <div>
         <h1 class="text-2xl font-bold tracking-tight">Paramètres</h1>
         <p class="text-sm text-muted-foreground">Compte, connexions, seuils d'entraînement et module coach — tout se règle ici</p>
@@ -7712,7 +7712,7 @@ if ($p === 'settings') {
       <?php endif; ?>
 
       <?php if (auth_enabled()): $cu = current_user(); ?>
-      <div id="compte" class="card p-6 space-y-4 scroll-mt-20 sgroup-params">
+      <div id="compte" class="card p-6 space-y-4 scroll-mt-20 sgroup-params max-w-3xl">
         <header class="flex items-start justify-between gap-3">
           <div><h3 class="text-base font-semibold">Mon compte</h3>
             <p class="text-xs text-muted-foreground"><?= h($cu['name']) ?> · <?= h($cu['email']) ?> · <?= $cu['role'] === 'admin' ? 'administrateur' : ($cu['role'] === 'coach' ? 'coach' : 'utilisateur') ?></p></div>
@@ -7793,7 +7793,7 @@ if ($p === 'settings') {
             <h2 class="text-lg font-semibold tracking-tight">Connexions</h2>
             <p class="text-xs text-muted-foreground">Un service par carte : séances, données de santé, envoi des entraînements structurés</p>
           </div>
-        <div class="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         <div id="connexion-icu" class="card p-6 space-y-4 scroll-mt-20">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
@@ -7940,7 +7940,7 @@ if ($p === 'settings') {
           </div>
         </div>
         <?php /* Futures connexions — cartes indicatives, à activer au fil des intégrations */ ?>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-orange-500/15 text-sm font-black text-orange-500" aria-hidden="true">S</span>
@@ -7951,9 +7951,9 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-red-500/15 text-sm font-black text-red-500" aria-hidden="true">Su</span>
@@ -7964,9 +7964,9 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-rose-600/15 text-sm font-black text-rose-600" aria-hidden="true">P</span>
@@ -7977,9 +7977,9 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-slate-500/15 text-sm font-black text-slate-600 dark:text-slate-300" aria-hidden="true">C</span>
@@ -7990,9 +7990,9 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-amber-500/15 text-sm font-black text-amber-600 dark:text-amber-400" aria-hidden="true">Z</span>
@@ -8003,9 +8003,9 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-emerald-500/15 text-sm font-black text-emerald-600 dark:text-emerald-400" aria-hidden="true">W</span>
@@ -8016,9 +8016,9 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-sky-500/15 text-sm font-black text-sky-600 dark:text-sky-400" aria-hidden="true">Wa</span>
@@ -8029,9 +8029,9 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
-        <div class="card p-5 space-y-3 border-dashed opacity-90">
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-neutral-500/15 text-sm font-black text-neutral-700 dark:text-neutral-300" aria-hidden="true">♥</span>
@@ -8042,7 +8042,7 @@ if ($p === 'settings') {
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
           </div>
-          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
         </div>
         </div><!-- /.grid connexions -->
         <script>
@@ -8090,7 +8090,7 @@ if ($p === 'settings') {
         </script>
         </div><!-- /#connexions -->
 
-        <div class="sgroup-params space-y-6">
+        <div class="sgroup-params space-y-6 max-w-3xl">
         <div id="entrainement" class="card p-6 space-y-4 scroll-mt-20">
           <header>
             <h3 class="text-base font-semibold">Profil athlète</h3>
@@ -8174,7 +8174,7 @@ if ($p === 'settings') {
         </div><!-- /.sgroup-params (entraînement + seuils) -->
       </form>
 
-        <div class="sgroup-params space-y-6">
+        <div class="sgroup-params space-y-6 max-w-3xl">
         <?php if (auth_enabled()): ?>
         <?php $cuC = current_user(); $isCoach = coach_is_coach();
               $myCoaches = coach_coached_by((int)$me['id']);
