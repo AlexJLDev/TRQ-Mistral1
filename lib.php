@@ -1301,7 +1301,7 @@ function process_activity(array $row): void {
        $blob et $S restent vides et l'UPDATE écrase la séance avec des valeurs nulles. */
     $blob = null;
     try {
-        $types = ['time', 'watts', 'heartrate', 'velocity_smooth', 'cadence', 'altitude', 'distance', 'grade_smooth', 'temp', 'latlng'];
+        $types = ['time', 'watts', 'heartrate', 'velocity_smooth', 'cadence', 'altitude', 'distance', 'grade_smooth', 'temp', 'torque', 'latlng'];
         $raw = null;
         $tries = 0;
         while ($types && $tries++ < 6) {
