@@ -1289,6 +1289,119 @@ function workout_save(array $d): int {
     return (int)db()->lastInsertId();
 }
 
+/**
+ * Importe une séance au format JSON intervals.icu (steps imbriqués, power.units = %ftp | power_zone | watts,
+ * répétitions via reps + steps) — ou déjà natif TRQ (tableau de blocs kind/dur/lo/hi).
+ * Convertit en structure TRQ + profile [[durée_s, début_%, fin_%], …], estime durée/TSS/IF, puis enregistre en banque.
+ * Retourne l'id créé. Lève une exception si le fichier est illisible ou vide d'étapes.
+ */
+function workout_import_icu(string $name, string $raw): int {
+    $j = json_decode($raw, true);
+    if (!is_array($j)) throw new RuntimeException('JSON invalide (fichier illisible).');
+
+    /* Déjà au format TRQ (export TRQ ou structure brute) → enregistrement direct. */
+    if (!isset($j['steps']) && !isset($j[0]) === false && isset($j[0]['dur'])) {
+        $structure = $j;
+        $profile = [];
+        foreach ($structure as $b) {
+            $rep = isset($b['steps']) ? max(1, (int)($b['reps'] ?? 1)) : 1;
+            $steps = isset($b['steps']) && is_array($b['steps']) ? $b['steps'] : [$b];
+            for ($r = 0; $r < $rep; $r++) foreach ($steps as $st) {
+                $profile[] = [(int)($st['dur'] ?? 0), (float)($st['lo'] ?? 100), (float)($st['hi'] ?? ($st['lo'] ?? 100))];
+            }
+        }
+        $total = array_sum(array_map(fn($p) => (int)$p[0], $profile));
+        return workout_save(['name' => $name, 'sport' => 'ride', 'mode' => 'power', 'unit' => 'pct',
+                             'structure' => $structure, 'profile' => $profile, 'duration' => $total]);
+    }
+
+    $ftp = (float)($j['sportSettings']['ftp'] ?? ($j['ftp'] ?? 0));
+    if ($ftp <= 0) $ftp = (float)cfg('ftp', 0);
+    if ($ftp <= 0) $ftp = 250.0;
+
+    /* Sport : les types ICU commençant par "Run" → run, sinon ride. */
+    $sport = 'ride';
+    foreach ((array)($j['sportSettings']['types'] ?? []) as $t) {
+        if (stripos((string)$t, 'run') === 0) { $sport = 'run'; break; }
+    }
+
+    /* Mode : cible POWER (défaut) ou HR ; unités ICU %lthr gérées telles quelles. */
+    $mode = in_array(strtolower((string)($j['target'] ?? 'power')), ['hr', 'heartrate'], true) ? 'hr' : 'power';
+    $zones = $j['sportSettings']['power_zones'] ?? null;      /* max % de chaque zone : [55,75,90,105,120,150,999] */
+    $zonesOk = is_array($zones) && count($zones) >= 2;
+
+    $step = function (array $s, bool $inRep, bool $first, bool $last) use ($ftp, $zones, $zonesOk): array {
+        $dur = max(1, (int)round((float)($s['duration'] ?? 0)));
+        $p = is_array($s['power'] ?? null) ? $s['power'] : [];
+        $units = strtolower((string)($p['units'] ?? '%ftp'));
+        if ($units === 'power_zone') {
+            $z1 = max(1, (int)round((float)($p['start'] ?? 2)));
+            $z2 = max($z1, (int)round((float)($p['end'] ?? $z1)));
+            $abs = is_array($s['_power'] ?? null) ? $s['_power'] : [];
+            if (isset($abs['start'], $abs['end']) && $ftp > 0) {
+                $lo = (float)$abs['start'] / $ftp * 100.0; $hi = (float)$abs['end'] / $ftp * 100.0;
+            } elseif ($zonesOk && $ftp > 0) {
+                $lo = $z1 > 1 ? (float)$zones[min(count($zones) - 1, $z1 - 2)] : 40.0;
+                $hi = (float)$zones[min(count($zones) - 1, $z2 - 1)];
+            } else { $lo = 45.0; $hi = 75.0; }
+        } elseif ($units === 'watts' || $units === 'power') {
+            $lo = (float)($p['start'] ?? 0) / max(1.0, $ftp) * 100.0;
+            $hi = (float)($p['end'] ?? ($p['start'] ?? 0)) / max(1.0, $ftp) * 100.0;
+        } else {                                                /* %ftp, %lthr, … : valeurs déjà en % */
+            $lo = (float)($p['start'] ?? 60); $hi = (float)($p['end'] ?? ($p['start'] ?? 60));
+        }
+        $lo = round(max(1.0, $lo), 1); $hi = round(max($lo, $hi), 1);
+        $avg = ($lo + $hi) / 2.0;
+        if ($inRep) $kind = $avg >= 60 ? 'work' : 'rest';
+        elseif ($first && $avg < 60) $kind = 'warmup';
+        elseif ($last && $avg < 60) $kind = 'cooldown';
+        elseif ($avg < 60) $kind = 'steady';
+        else $kind = 'work';
+        return ['kind' => $kind, 'dur' => $dur, 'lo' => $lo, 'hi' => $hi, 'ramp' => ($hi - $lo) > 8.0];
+    };
+
+    $top = array_values((array)($j['steps'] ?? []));
+    if (!$top) throw new RuntimeException('Aucune étape dans ce fichier.');
+    $singles = 0;
+    foreach ($top as $s) if (!isset($s['steps'])) $singles++;
+    $si = 0; $blocks = [];
+    foreach ($top as $s) {
+        if (isset($s['steps']) && is_array($s['steps'])) {
+            $inner = [];
+            $n = count($s['steps']);
+            foreach (array_values($s['steps']) as $i => $c) {
+                $inner[] = $step((array)$c, true, $i === 0, $i === $n - 1);
+            }
+            $blocks[] = ['reps' => max(1, (int)($s['reps'] ?? 1)), 'steps' => $inner];
+        } else {
+            /* premier/dernier palier isolé quand il y a plusieurs blocs : échauffement / retour au calme */
+            $blocks[] = $step((array)$s, false, $si === 0 && count($top) > 1, $si === count($top) - 1 && count($top) > 1);
+            $si++;
+        }
+    }
+
+    /* Profile aplati (répétitions déroulées) + durée + TSS/IF estimés (modèle : TSS = h × IF² × 100). */
+    $profile = []; $total = 0; $wsum = 0.0;
+    foreach ($blocks as $b) {
+        $rep = isset($b['steps']) ? max(1, (int)$b['reps']) : 1;
+        $steps = isset($b['steps']) && is_array($b['steps']) ? $b['steps'] : [$b];
+        for ($r = 0; $r < $rep; $r++) foreach ($steps as $st) {
+            $profile[] = [(int)$st['dur'], (float)$st['lo'], (float)$st['hi']];
+            $total += (int)$st['dur'];
+            $wsum += (int)$st['dur'] * ((float)$st['lo'] + (float)$st['hi']) / 2.0;
+        }
+    }
+    $ifv = $total > 0 ? round(($wsum / $total) / 100.0, 3) : null;
+    $tss = ($total > 0 && $ifv !== null) ? round($total / 3600.0 * $ifv * $ifv * 100.0, 1) : 0.0;
+
+    $desc = trim((string)($j['description'] ?? ''));
+    $wname = $desc !== '' ? $desc : (trim($name) !== '' ? trim($name) : 'Séance importée');
+    $notes = 'Importé depuis intervals.icu (JSON)' . ($mode === 'hr' ? ' — cible FC, TSS indicatif' : ' — TSS estimé (IF² × durée)') . ' ; ajustable dans le builder.';
+    return workout_save(['name' => $wname, 'sport' => $sport, 'mode' => $mode, 'unit' => 'pct',
+                         'structure' => $blocks, 'profile' => $profile, 'duration' => $total,
+                         'tss' => $tss, 'if' => $ifv, 'notes' => $notes]);
+}
+
 /** Envoie (ou met à jour) une séance planifiée dans le calendrier intervals.icu. Lève une exception en cas d'échec. */
 function push_planned_to_icu(int $planId): string {
     $st = db()->prepare('SELECT * FROM planned_workouts WHERE id=?'); $st->execute([$planId]); $p = $st->fetch();

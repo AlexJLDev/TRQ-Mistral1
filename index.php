@@ -6151,10 +6151,13 @@ if ($p === 'workouts') {
         <button type="button" id="woSave" class="btn" data-size="sm">💾 Enregistrer</button>
         <button type="button" id="woPlanBtn" class="btn" data-variant="outline" data-size="sm">📅 Planifier</button>
         <button type="button" id="woExportBtn" class="btn" data-variant="outline" data-size="sm">⬇ Exporter</button>
+        <button type="button" id="woImportBtn" class="btn" data-variant="outline" data-size="sm" title="Importer des séances au format JSON intervals.icu (plusieurs fichiers possibles)">⬆ Importer JSON</button>
+        <input type="file" id="woImportFile" accept=".json,application/json" multiple class="hidden">
       </div>
     </div>
 
     <?php if (isset($_GET['saved'])): ?><div class="alert"><h2>Séance enregistrée dans la bibliothèque</h2></div><?php endif; ?>
+    <?php if (isset($_GET['imported'])): ?><div class="alert"><h2><?= (int)$_GET['imported'] ?> séance(s) importée(s) dans la bibliothèque</h2><p class="text-xs text-muted-foreground">Vérifiez durée, TSS et zones dans le builder — valeurs estimées à l'import.</p></div><?php endif; ?>
     <?php if ($notice): ?><div class="alert"><h2><?= h($notice) ?></h2></div><?php endif; ?>
 
     <div class="grid gap-6 lg:grid-cols-5">
@@ -6346,6 +6349,29 @@ if ($p === 'workouts') {
       }
       try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e) { alert(e.message); }
     }
+    /* Import JSON (format intervals.icu ou export TRQ) : création directe dans la banque. */
+    (function () {
+      const btn = document.getElementById('woImportBtn'), file = document.getElementById('woImportFile');
+      if (!btn || !file) return;
+      btn.addEventListener('click', () => file.click());
+      file.addEventListener('change', async () => {
+        const files = Array.from(file.files || []);
+        if (!files.length) return;
+        btn.disabled = true;
+        const okN = [], errs = [];
+        for (const f of files) {
+          try {
+            const txt = await f.text();
+            const r = await call('wo_import_json', { name: f.name, json: txt });
+            okN.push(r.id);
+          } catch (e) { errs.push(f.name + ' — ' + e.message); }
+        }
+        btn.disabled = false;
+        file.value = '';
+        if (errs.length) alert('Importés : ' + okN.length + '\nÉchecs :\n' + errs.join('\n'));
+        if (okN.length) location.href = '?p=workouts&imported=' + okN.length + (errs.length ? '&failed=' + errs.length : '');
+      });
+    })();
     (function () {
       const newBtn = document.getElementById('libNewCat');
       newBtn && newBtn.addEventListener('click', async () => {

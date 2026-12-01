@@ -237,6 +237,14 @@ try {
         if (!is_array($d)) throw new RuntimeException(t('Données invalides.'));
         echo json_encode(['ok' => true] + workout_plan($d));
 
+    } elseif ($action === 'wo_import_json') {
+        $raw = (string)($_POST['json'] ?? '');
+        if (trim($raw) === '') throw new RuntimeException('Fichier vide.');
+        if (strlen($raw) > 500000) throw new RuntimeException('Fichier trop volumineux (max 500 Ko).');
+        $name = trim((string)($_POST['name'] ?? ''));
+        $name = preg_replace('/\.json$/i', '', $name);
+        echo json_encode(['ok' => true, 'id' => workout_import_icu($name, $raw)]);
+
     } elseif ($action === 'plan_link') {
         $pid = (int)($_POST['plan_id'] ?? 0); $aid = (string)($_POST['activity_id'] ?? '');
         $ok1 = db()->prepare('SELECT COUNT(*) FROM planned_workouts WHERE id=?'); $ok1->execute([$pid]);
