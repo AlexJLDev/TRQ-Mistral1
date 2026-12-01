@@ -237,6 +237,33 @@ try {
         if (!is_array($d)) throw new RuntimeException(t('Données invalides.'));
         echo json_encode(['ok' => true] + workout_plan($d));
 
+    } elseif ($action === 'push_key') {
+        /* Clé publique VAPID pour l'abonnement PushManager (générée au premier appel). */
+        try { echo json_encode(['ok' => true, 'pub' => push_vapid()['pub']]); }
+        catch (\Throwable $e) { throw new RuntimeException('Push indisponible : ' . $e->getMessage()); }
+
+    } elseif ($action === 'push_subscribe') {
+        $endpoint = trim((string)($_POST['endpoint'] ?? ''));
+        $keys = json_decode((string)($_POST['keys'] ?? ''), true) ?: [];
+        if ($endpoint === '' || empty($keys['p256dh']) || empty($keys['auth'])) throw new RuntimeException('Abonnement incomplet.');
+        if (!preg_match('#^https://#', $endpoint)) throw new RuntimeException('Endpoint invalide.');
+        db()->prepare('INSERT INTO push_subscriptions(endpoint, p256dh, auth, created_at) VALUES (?,?,?,?)
+            ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth')
+            ->execute([$endpoint, (string)$keys['p256dh'], (string)$keys['auth'], time()]);
+        echo json_encode(['ok' => true]);
+
+    } elseif ($action === 'push_unsubscribe') {
+        db()->prepare('DELETE FROM push_subscriptions WHERE endpoint = ?')->execute([trim((string)($_POST['endpoint'] ?? ''))]);
+        echo json_encode(['ok' => true]);
+
+    } elseif ($action === 'push_get') {
+        /* Appelé par le service worker à la réception d'un push : dernières non lues. */
+        $items = db()->query('SELECT id, title, body, link FROM notifications WHERE read_at IS NULL ORDER BY ts DESC, id DESC LIMIT 5')->fetchAll();
+        echo json_encode(['ok' => true, 'items' => array_map(fn($n) => [
+            'id' => (int)$n['id'], 'title' => (string)$n['title'],
+            'body' => (string)($n['body'] ?? ''), 'link' => (string)($n['link'] ?? ''),
+        ], $items)]);
+
     } elseif ($action === 'wo_import_json') {
         $raw = (string)($_POST['json'] ?? '');
         if (trim($raw) === '') throw new RuntimeException('Fichier vide.');

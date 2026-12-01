@@ -161,6 +161,10 @@ function db(): PDO {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_notif_ref ON notifications(type, ref);
         CREATE INDEX IF NOT EXISTS idx_notif_ts ON notifications(ts);
+
+        CREATE TABLE IF NOT EXISTS push_subscriptions(
+            endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEXT, created_at INTEGER
+        );
         ");
 
         // Assurer la présence des colonnes optionnelles si table préexistante
@@ -1997,9 +2001,91 @@ function fmt_label(int $s): string {
     return $s < 60 ? "{$s}s" : ($s < 3600 ? intdiv($s, 60) . 'min' : round($s / 3600, 1) . 'h');
 }
 
-/* ---------- Notifications in-app ---------- */
+/* ---------- Notifications in-app + push Web (PWA iOS ≥ 16.4 / navigateurs, Web Push VAPID sans payload) ---------- */
 
-/** Ajoute (ou restimule) une notification — dédoublonnée par (type, ref). */
+function push_b64url(string $b): string { return rtrim(strtr(base64_encode($b), '+/', '-_'), '='); }
+
+/** Paire de clés VAPID (EC P-256) — générée une fois, stockée globalement (auth.sqlite app_cfg) : privée = PEM, publique = point brut base64url. */
+function push_vapid(): array {
+    $pub = gcfg('vapid_pub'); $priv = gcfg('vapid_priv');
+    if ($pub && $priv) return ['pub' => $pub, 'priv' => $priv];
+    if (!function_exists('openssl_pkey_new')) throw new RuntimeException('Extension OpenSSL indisponible.');
+    $res = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]);
+    if (!$res) throw new RuntimeException('Génération des clés VAPID impossible.');
+    $d = openssl_pkey_get_details($res);
+    $ec = $d['ec'] ?? $d;                     /* PHP ≥ 8 : composants sous 'ec' ; anciennes versions : au premier niveau */
+    if (!($ec['x'] ?? false) || !($ec['y'] ?? false)) throw new RuntimeException('Clé VAPID illisible.');
+    $pem = '';
+    openssl_pkey_export($res, $pem);
+    $pub = push_b64url("\x04" . $ec['x'] . $ec['y']);
+    gcfg_set('vapid_pub', $pub);
+    gcfg_set('vapid_priv', $pem);
+    return ['pub' => $pub, 'priv' => $pem];
+}
+
+/** Signature ECDSA DER → r||s brut (64 octets) pour le JWT ES256. */
+function push_der_to_raw(string $der): string {
+    $len = ord($der[1]);
+    $i = $len & 0x80 ? 2 + ($len & 0x7f) : 2;
+    $rLen = ord($der[$i + 1]); $r = substr($der, $i + 2, $rLen);
+    $j = $i + 2 + $rLen;
+    $sLen = ord($der[$j + 1]); $s = substr($der, $j + 2, $sLen);
+    $r = ltrim($r, "\x00"); $s = ltrim($s, "\x00");
+    return str_pad($r, 32, "\x00", STR_PAD_LEFT) . str_pad($s, 32, "\x00", STR_PAD_LEFT);
+}
+
+/** JWT VAPID ES256 (aud = origine du endpoint, exp 12 h, sub = contact). */
+function push_jwt(string $aud, array $v): string {
+    $h = push_b64url(json_encode(['typ' => 'JWT', 'alg' => 'ES256']));
+    $p = push_b64url(json_encode(['aud' => $aud, 'exp' => time() + 43200,
+        'sub' => gcfg('vapid_sub', 'mailto:contact@trq-training-app.fr')]));
+    $pk = openssl_pkey_get_private($v['priv']);
+    openssl_sign($h . '.' . $p, $der, $pk, OPENSSL_ALGO_SHA256);
+    return $h . '.' . $p . '.' . push_b64url(push_der_to_raw($der));
+}
+
+/**
+ * Pousse une notification Web vers tous les appareils abonnés de la base donnée.
+ * Push SANS payload (RFC 8030 le permet) : le service worker va chercher le contenu via sync.php?action=push_get.
+ * Supprime les abonnements morts (404/410). Retourne le nombre d'envois acceptés.
+ */
+function push_send(PDO $pdo, string $title, string $body, string $link): int {
+    try {
+        $rows = $pdo->query('SELECT endpoint FROM push_subscriptions')->fetchAll();
+    } catch (\Throwable $e) { return 0; }              /* table absente : pas d'abonné */
+    if (!$rows) return 0;
+    try { $v = push_vapid(); } catch (\Throwable $e) { return 0; }
+    $sent = 0; $dead = [];
+    foreach ($rows as $r) {
+        $host = parse_url((string)$r['endpoint'], PHP_URL_HOST);
+        if (!$host) { $dead[] = (string)$r['endpoint']; continue; }
+        $scheme = parse_url((string)$r['endpoint'], PHP_URL_SCHEME) ?: 'https';
+        try {
+            $jwt = push_jwt($scheme . '://' . $host, $v);
+            $ch = curl_init((string)$r['endpoint']);
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true, CURLOPT_POSTFIELDS => '',
+                CURLOPT_HTTPHEADER => ["Authorization: vapid t=$jwt, k={$v['pub']}", 'TTL: 60', 'Urgency: normal', 'Content-Length: 0'],
+                CURLOPT_TIMEOUT => 5, CURLOPT_CONNECTTIMEOUT => 3, CURLOPT_RETURNTRANSFER => true,
+            ]);
+            curl_exec($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            curl_close($ch);
+            if ($code >= 200 && $code < 300) $sent++;
+            elseif ($code === 404 || $code === 410) $dead[] = (string)$r['endpoint'];
+        } catch (\Throwable $e) { /* endpoint suivant */ }
+    }
+    if ($dead) {
+        $st = $pdo->prepare('DELETE FROM push_subscriptions WHERE endpoint = ?');
+        foreach ($dead as $d) $st->execute([$d]);
+    }
+    return $sent;
+}
+
+/**
+ * Ajoute (ou restimule) une notification — dédoublonnée par (type, ref).
+ * Envoie aussi un push Web (1 seul par requête : le SW récupérera toutes les non lues).
+ */
 function notif_add(string $type, string $ref, string $title, string $body = '', string $link = '', string $level = 'info'): void {
     db()->prepare('INSERT INTO notifications(ts, type, ref, level, title, body, link, read_at)
         VALUES (?,?,?,?,?,?,?,NULL)
@@ -2007,6 +2093,11 @@ function notif_add(string $type, string $ref, string $title, string $body = '', 
             ts = excluded.ts, level = excluded.level, title = excluded.title,
             body = excluded.body, link = excluded.link, read_at = NULL')
         ->execute([time(), $type, $ref, $level, $title, $body, $link]);
+    static $queued = false;                            /* un push par requête suffit — le SW ramène tout */
+    if (!$queued) {
+        $queued = true;
+        try { push_send(db(), $title, $body, $link); } catch (\Throwable $e) { /* jamais bloquer la notif in-app */ }
+    }
 }
 
 function notif_latest(int $limit = 40): array {

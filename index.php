@@ -397,6 +397,9 @@ function head(string $title, string $active): void {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title><?= h($title) ?> · TRQ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f3ab2">
+<link rel="apple-touch-icon" href="assets/logo-192.png">
 <?= brand_head_tags() ?>
 <meta name="csrf-token" content="<?= h(csrf_token()) ?>">
 <script>
@@ -740,7 +743,10 @@ if (coach_enabled() && coach_is_coach()) $groups[t('Pilotage')] = ['coach'];   /
       <div id="notifPanel" class="hidden absolute right-0 top-full z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border bg-popover shadow-lg">
         <div class="flex items-center justify-between border-b px-3 py-2">
           <span class="text-sm font-semibold"><?= h(t('Notifications')) ?></span>
-          <button type="button" id="notifReadAll" class="text-xs text-muted-foreground hover:underline"><?= h(t('Tout marquer lu')) ?></button>
+          <span class="flex items-center gap-2">
+            <button type="button" id="pushToggle" class="text-xs text-muted-foreground hover:underline" title="Recevoir les notifications sur l’écran de verrouillage (PWA)">🔔 Push</button>
+            <button type="button" id="notifReadAll" class="text-xs text-muted-foreground hover:underline"><?= h(t('Tout marquer lu')) ?></button>
+          </span>
         </div>
         <div id="notifList" class="max-h-80 overflow-y-auto"></div>
       </div>
@@ -1222,6 +1228,68 @@ NOTIF_NS.render(NOTIF0 || []);
 { const top = (NOTIF0 || [])[0]; if (top) NOTIF_NS.maxSeen = top.id; }
 NOTIF_NS.refresh(false);                                   // recalcul immédiat du badge à l'ouverture
 setInterval(() => NOTIF_NS.refresh(true), 60000);
+
+/* ---------- Push Web (PWA) : abonnement, état, désabonnement ---------- */
+const PUSH_NS = {
+  b64ToU8(b64) {
+    const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+    const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  },
+  supported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; },
+  standalone() { return (matchMedia('(display-mode: standalone)').matches || navigator.standalone === true); },
+  async state() {
+    const b = document.getElementById('pushToggle');
+    if (!b) return;
+    if (!this.supported()) { b.textContent = '🔔 Push (non dispo)'; b.disabled = true; return; }
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      b.textContent = sub ? '🔔 Push activé' : '🔔 Push';
+    } catch (e) { b.textContent = '🔔 Push'; }
+  },
+  async enable() {
+    if (!this.supported()) { alert('Les notifications push ne sont pas prises en charge par ce navigateur.'); return; }
+    const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    if (iOS && !this.standalone()) {
+      alert('Sur iPhone/iPad, les notifications exigent que TRQ soit installé :\n1) bouton Partager → « Sur l\'écran d\'accueil »\n2) ouvrez TRQ depuis la nouvelle icône\n3) revenez ici et activez le push.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { alert(iOS ? 'Autorisation refusée — réactivez-la dans Réglages iOS → Notifications → TRQ.' : 'Autorisation de notification refusée.'); return; }
+    const reg = await navigator.serviceWorker.register('sw.js');
+    await navigator.serviceWorker.ready;
+    try {
+      const k = await call('push_key');
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: this.b64ToU8(k.pub) });
+      const j = sub.toJSON();
+      await call('push_subscribe', { endpoint: j.endpoint, keys: JSON.stringify(j.keys || {}) });
+    } catch (e) { alert('Abonnement push impossible : ' + e.message); }
+    this.state();
+  },
+  async disable() {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { try { await call('push_unsubscribe', { endpoint: sub.endpoint }); } catch (e) {} await sub.unsubscribe(); }
+    } catch (e) {}
+    this.state();
+  },
+  async toggle() {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) await this.disable(); else await this.enable();
+  }
+};
+const pushToggle = document.getElementById('pushToggle');
+if (pushToggle) pushToggle.addEventListener('click', (e) => { e.stopPropagation(); PUSH_NS.toggle(); });
+PUSH_NS.state();
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+}
 
 async function pushPlanned(id) {
   try { await call('plan_push', {id}); location.reload(); } catch (e) { alert(e.message); }
