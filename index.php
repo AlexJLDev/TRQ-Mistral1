@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/lib.php';
+require_once __DIR__ . '/coach_lib.php';     // module coach (liens athlète, snapshots, planification, commentaires)
 bootstrap_errors();
 $me = require_login();                       // redirige vers login.php si non connecté ; jeton CSRF exigé sur les POST
 ob_start('csrf_inject_cb');                  // ajoute le jeton CSRF à tous les <form method="post">
