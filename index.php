@@ -1764,31 +1764,29 @@ if ($p === 'dashboard') {
         </div>
         <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir le calendrier</a>
       </header>
-      <section class="p-4 space-y-2">
-        <?php foreach ($races as $ri => $rr): $rj = $rJ($rr['date']); $isNext = $ri === 0; ?>
-        <div class="flex flex-col gap-2 rounded-lg border p-3 <?= $isNext ? 'border-primary/30 bg-primary/5 sm:flex-row sm:items-center sm:justify-between' : 'sm:flex-row sm:items-center sm:justify-between' ?>">
-          <div class="flex items-center gap-3 min-w-0">
-            <?php if ($isNext): ?>
-            <span class="grid size-14 shrink-0 place-items-center rounded-xl <?= $rJCls($rNextJ) ?> leading-none">
-              <span class="text-[9px] font-bold uppercase tracking-wider"><?= $rNextJ <= 1 ? '🏁' : 'J' ?></span>
-              <span class="text-base font-black tabular-nums"><?= $rNextJ <= 1 ? '' : '-' . $rNextJ ?></span>
-            </span>
-            <?php endif; ?>
-            <div class="min-w-0">
-              <h4 class="truncate text-sm font-semibold"><?= $rIco($rr['sport']) ?> <?= h((string)$rr['name']) ?></h4>
-              <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                <span class="tabular-nums"><?= h(date('d/m/Y', strtotime((string)$rr['date']))) ?><?= $isNext ? ' · ' . h($rJLbl($rNextJ)) : '' ?></span>
-                <?php if (!empty($rr['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$rr['distance'], 1) ?> km</span><?php endif; ?>
-                <?php if (trim((string)($rr['notes'] ?? '')) !== ''): ?><span class="truncate max-w-40" title="<?= h((string)$rr['notes']) ?>">📝 <?= h(mb_substr((string)$rr['notes'], 0, 40)) ?></span><?php endif; ?>
-              </div>
-            </div>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <span class="rounded-full border px-2 py-0.5 text-[11px] font-black <?= $rPrioCls($rr['priority']) ?>" title="<?= $rr['priority'] === 'A' ? 'Objectif principal' : ($rr['priority'] === 'B' ? 'Important' : 'Préparation') ?>"><?= h($rr['priority']) ?></span>
-            <?php if (!$isNext): ?><span class="rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums <?= $rJCls($rj) ?>"><?= $rj <= 0 ? 'aujourd’hui' : 'J-' . $rj ?></span><?php endif; ?>
-          </div>
+      <section class="p-0">
+        <div class="table-container border-0 rounded-none">
+          <table class="table">
+            <thead>
+              <tr>
+                <th></th>
+                <th>Nom</th>
+                <th>Date</th>
+                <th>Objectif</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($races as $ri => $rr): $rj = $rJ($rr['date']); $isNext = $ri === 0; ?>
+              <tr>
+                <td class="font-medium"><?= $rj <= 1 ? '🏁' : 'J' ?><?= $rj <= 1 ? '' : '-' . $rj ?></td>
+                <td class="font-medium"><?= $rIco($rr['sport']) ?> <?= h((string)$rr['name']) ?></td>
+                <td><?= h(date('d/m/Y', strtotime((string)$rr['date']))) ?><?= $isNext ? ' · ' . h($rJLbl($rj)) : '' ?></td>
+                <td><span class="rounded-full border px-2 py-0.5 text-[11px] font-black <?= $rPrioCls($rr['priority']) ?>" title="<?= $rr['priority'] === 'A' ? 'Objectif principal' : ($rr['priority'] === 'B' ? 'Important' : 'Préparation') ?>"><?= h($rr['priority']) ?></span></td>
+              </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
         </div>
-        <?php endforeach; ?>
       </section>
     </div>
     <?php endif; ?>
