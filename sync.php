@@ -228,6 +228,38 @@ try {
         db()->prepare('DELETE FROM planned_workouts WHERE id=?')->execute([(int)$_POST['id']]);
         echo json_encode(['ok' => true]);
 
+    } elseif ($action === 'plan_move') {
+        /* déplace une séance planifiée vers un autre jour (glisser-déposer du calendrier) */
+        $date = (string)($_POST['date'] ?? '');
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) throw new RuntimeException(t('Date invalide.'));
+        db()->prepare('UPDATE planned_workouts SET date=? WHERE id=?')->execute([$date, (int)($_POST['id'] ?? 0)]);
+        echo json_encode(['ok' => true]);
+
+    } elseif ($action === 'plan_from_workout') {
+        /* glisser une séance de la banque sur un jour : crée la séance planifiée depuis la bibliothèque */
+        $st = db()->prepare('SELECT * FROM workouts WHERE id=?'); $st->execute([(int)($_POST['workout_id'] ?? 0)]);
+        $w = $st->fetch();
+        if (!$w) throw new RuntimeException(t('Séance introuvable.'));
+        $date = (string)($_POST['date'] ?? '');
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) throw new RuntimeException(t('Date invalide.'));
+        db()->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, tss_type, notes, structure, profile, workout_id) VALUES (?,?,?,?,0,?,?,?,?,?,?)')
+            ->execute([$date, (string)$w['sport'], (string)$w['name'], (int)$w['duration'], (float)$w['tss'],
+                       ($w['mode'] ?? '') === 'hr' ? 'hrtss' : 'power', (string)$w['notes'],
+                       $w['structure'], $w['profile'], (int)$w['id']]);
+        echo json_encode(['ok' => true]);
+
+    } elseif ($action === 'wo_cat_add') {
+        wo_cat_add((string)($_POST['name'] ?? ''));
+        echo json_encode(['ok' => true]);
+
+    } elseif ($action === 'wo_cat_del') {
+        wo_cat_del((string)($_POST['name'] ?? ''));
+        echo json_encode(['ok' => true]);
+
+    } elseif ($action === 'wo_cat_move') {
+        wo_cat_set((int)($_POST['id'] ?? 0), trim((string)($_POST['category'] ?? '')) !== '' ? (string)$_POST['category'] : null);
+        echo json_encode(['ok' => true]);
+
     } elseif ($action === 'account_password') {
         if (!auth_enabled()) throw new RuntimeException(t('Authentification désactivée.'));
         if ((string)($_POST['new'] ?? '') !== (string)($_POST['new2'] ?? '')) throw new RuntimeException('Les deux mots de passe ne correspondent pas.');

@@ -5029,7 +5029,11 @@ if ($p === 'calendar') {
     $pmAll = pmc(null);
     /* Banque de séances structurées (workouts) pour le drag & drop vers les jours */
     $calLib = [];
-    try { $calLib = $pdo->query('SELECT id, name, sport, mode, profile, duration, tss FROM workouts ORDER BY updated_at DESC LIMIT 60')->fetchAll(); } catch (Throwable $e) {}
+    $calCats = [];
+    try {
+        $calLib = $pdo->query('SELECT id, name, sport, mode, profile, duration, tss, category FROM workouts ORDER BY updated_at DESC LIMIT 300')->fetchAll();
+        $calCats = wo_cat_list();
+    } catch (Throwable $e) { $calLib = []; }
 
     /* Notes du calendrier : on charge tout ce qui chevauche min/max (mois, semaine) puis on expande jour par jour */
     $noteByDay = [];
@@ -5209,22 +5213,66 @@ if ($p === 'calendar') {
         <?php endif; ?>
       <?php endif; ?>
 
-      <?php if ($calLib): ?>
-      <details class="rounded-xl border bg-muted/30">
-        <summary class="cursor-pointer select-none px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">🏋️ Banque de séances structurées <span class="text-primary"><?= count($calLib) ?></span> — glisse une séance sur un jour pour la planifier</summary>
-        <div class="flex flex-wrap gap-2 px-3.5 pb-3">
-          <?php foreach ($calLib as $cw): $cwProfile = json_decode((string)$cw['profile'], true) ?: []; ?>
-          <div class="draggable-wo max-w-56 cursor-grab rounded-lg border bg-background p-2 text-xs shadow-2xs transition hover:border-foreground/30" data-wo-id="<?= (int)$cw['id'] ?>"
-               onclick="if (!window.__calJustDragged) location.href='?p=workouts&id=<?= (int)$cw['id'] ?>'"
-               title="Cliquer : ouvrir dans le builder · Glisser : planifier sur un jour">
-            <div class="truncate font-semibold">🧩 <?= h((string)$cw['name']) ?></div>
-            <?php if ($cwProfile): ?><div class="mt-1"><?= workout_mini_svg($cwProfile, ($cw['mode'] ?? '') === 'hr' ? 'hr' : 'power', 110, 20) ?></div><?php endif; ?>
-            <div class="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
-              <span>⏱ <?= fmt_dur((int)$cw['duration']) ?></span><span class="font-bold text-foreground"><?= n((float)$cw['tss']) ?> TSS</span>
-            </div>
-            <button type="button" class="mt-1.5 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] hover:bg-muted" onclick="event.stopPropagation(); calStartMove('wo', <?= (int)$cw['id'] ?>, <?= h(json_encode((string)$cw['name'], JSON_UNESCAPED_UNICODE)) ?>)">📅 Planifier un jour</button>
+      <?php
+      /* ===================== BANQUE DE SÉANCES (dropdown + arborescence repliable + recherche) ===================== */
+      $calGroups = [];
+      foreach ($calLib as $cw) {
+          $g = trim((string)($cw['category'] ?? ''));
+          $calGroups[$g][] = $cw;
+      }
+      foreach ($calCats as $cc) if (!isset($calGroups[(string)$cc['name']])) $calGroups[(string)$cc['name']] = [];   // rubriques vides visibles aussi
+      uksort($calGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   // « sans rubrique » en dernier
+      ?>
+      <details class="rounded-xl border bg-muted/30" id="woBank">
+        <summary class="cursor-pointer select-none px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">🏋️ Banque de séances <span class="text-primary"><?= count($calLib) ?></span> — glisse une séance sur un jour pour la planifier</summary>
+        <div class="px-3.5 pb-3 space-y-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="search" id="bankSearch" class="input h-8 min-w-44 flex-1 text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="bankNewCat" title="<?= h(t('Créer une nouvelle rubrique')) ?>">＋ <?= t('Rubrique') ?></button>
           </div>
+          <div id="bankTree" class="space-y-1.5">
+          <?php foreach ($calGroups as $gName => $items): $isNone = $gName === ''; ?>
+            <details class="bank-folder group rounded-lg border bg-background" data-cat="<?= h($gName) ?>" open>
+              <summary class="cursor-pointer select-none list-none px-2.5 py-1.5 text-sm font-medium flex items-center gap-2 [&::-webkit-details-marker]:hidden">
+                <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
+                <span class="min-w-0 truncate"><?= $isNone ? '📂' : '📁' ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
+                <span class="bank-count text-xs text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
+                <span class="flex-1"></span>
+                <?php if (!$isNone): ?>
+                <button type="button" class="bank-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">🗑</button>
+                <?php endif; ?>
+              </summary>
+              <div class="flex flex-wrap gap-2 px-2.5 pb-2.5">
+                <?php foreach ($items as $cw): $cwProfile = json_decode((string)$cw['profile'], true) ?: []; ?>
+                <div class="draggable-wo max-w-56 cursor-grab rounded-lg border bg-background p-2 text-xs shadow-2xs transition hover:border-foreground/30" data-wo-id="<?= (int)$cw['id'] ?>"
+                     data-search="<?= h(mb_strtolower((string)$cw['name'])) ?> <?= h(mb_strtolower($gName)) ?>"
+                     onclick="if (!window.__calJustDragged) location.href='?p=workouts&id=<?= (int)$cw['id'] ?>'"
+                     title="<?= h(t('Cliquer : ouvrir dans le builder · Glisser : planifier sur un jour')) ?>">
+                  <div class="flex items-start gap-1">
+                    <div class="min-w-0 flex-1 truncate font-semibold">🧩 <?= h((string)$cw['name']) ?></div>
+                    <details class="wo-move relative shrink-0" data-movemenu>
+                      <summary class="cursor-pointer select-none list-none rounded px-1 leading-4 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>" onclick="event.stopPropagation()">📁</summary>
+                      <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md" onclick="event.stopPropagation()">
+                        <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
+                        <?php foreach ($calGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
+                        <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="bankMove(<?= (int)$cw['id'] ?>, this)"><?= $mName === '' ? '📂 ' . t('Sans rubrique') : '📁 ' . h($mName) ?></button>
+                        <?php endforeach; ?>
+                        <button type="button" class="block w-full rounded px-2 py-1 text-left text-xs font-medium text-primary hover:bg-muted" data-cat="__new__" onclick="bankMove(<?= (int)$cw['id'] ?>, this)">＋ <?= t('Nouvelle rubrique…') ?></button>
+                      </div>
+                    </details>
+                  </div>
+                  <?php if ($cwProfile): ?><div class="mt-1"><?= workout_mini_svg($cwProfile, ($cw['mode'] ?? '') === 'hr' ? 'hr' : 'power', 110, 20) ?></div><?php endif; ?>
+                  <div class="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                    <span>⏱ <?= fmt_dur((int)$cw['duration']) ?></span><span class="font-bold text-foreground"><?= n((float)$cw['tss']) ?> TSS</span>
+                  </div>
+                  <button type="button" class="mt-1.5 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] hover:bg-muted" onclick="event.stopPropagation(); calStartMove('wo', <?= (int)$cw['id'] ?>, <?= h(json_encode((string)$cw['name'], JSON_UNESCAPED_UNICODE)) ?>)">📅 <?= t('Planifier un jour') ?></button>
+                </div>
+                <?php endforeach; ?>
+              </div>
+            </details>
           <?php endforeach; ?>
+          <p id="bankEmpty" class="hidden py-3 text-center text-sm text-muted-foreground"><?= t('Aucune séance ne correspond.') ?></p>
+          </div>
         </div>
       </details>
       <?php endif; ?>
@@ -5503,6 +5551,54 @@ if ($p === 'calendar') {
       document.addEventListener('keydown', e => { if (e.key === 'Escape' && st.el) end(true); });
     })();
     </script>
+    <script>
+    /* ===== Banque de séances : recherche live, rubriques (+/suppression/déplacement) ===== */
+    async function bankMove(id, btn) {
+      const dd = btn.closest('details[data-movemenu]'); if (dd) dd.open = false;
+      let cat = btn.dataset.cat || '';
+      if (cat === '__new__') {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); } catch (e) { alert(e.message); return; }
+        cat = name.trim();
+      }
+      try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e) { alert(e.message); }
+    }
+    (function () {
+      const newBtn = document.getElementById('bankNewCat');
+      newBtn && newBtn.addEventListener('click', async () => {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); location.reload(); } catch (e) { alert(e.message); }
+      });
+      document.querySelectorAll('.bank-delcat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        const cat = b.dataset.cat || '';
+        if (!confirm('Supprimer la rubrique « ' + cat + ' » ? Les séances redeviennent sans rubrique.')) return;
+        try { await call('wo_cat_del', { name: cat }); location.reload(); } catch (e2) { alert(e2.message); }
+      }));
+      const inp = document.getElementById('bankSearch');
+      inp && inp.addEventListener('input', () => {
+        const q = inp.value.trim().toLowerCase();
+        let anyVisible = false;
+        document.querySelectorAll('#bankTree .bank-folder').forEach(f => {
+          let vis = 0;
+          f.querySelectorAll('[data-search]').forEach(it => {
+            const hit = !q || (it.dataset.search || '').indexOf(q) !== -1;
+            it.classList.toggle('hidden', !hit);
+            if (hit) vis++;
+          });
+          if (q !== '') f.open = vis > 0;                 // recherche : dossiers ouverts automatiquement
+          f.classList.toggle('hidden', vis === 0);
+          if (vis > 0) anyVisible = true;
+          const cnt = f.querySelector('.bank-count');
+          if (cnt && q !== '') cnt.textContent = '(' + vis + ')';
+        });
+        const empty = document.getElementById('bankEmpty');
+        if (empty) empty.classList.toggle('hidden', anyVisible);
+      });
+    })();
+    </script>
     <?php foot(); exit;
 }
 
@@ -5525,7 +5621,8 @@ if ($p === 'workouts') {
             $planDate = $r['date']; $notice = 'Copie de la séance planifiée du ' . $r['date'] . ' : modifiez-la puis enregistrez-la ou planifiez-la à nouveau.';
         } else $notice = 'Cette séance planifiée n’a pas de structure (créée depuis le calendrier).';
     }
-    $lib = $pdo->query('SELECT id, name, sport, mode, profile, duration, tss, if_ FROM workouts ORDER BY updated_at DESC')->fetchAll();
+    $lib = $pdo->query('SELECT id, name, sport, mode, profile, duration, tss, if_, category FROM workouts ORDER BY updated_at DESC')->fetchAll();
+    $libCats = wo_cat_list();
     $woCfg = ['ftp' => (float)cfg('ftp', 250), 'hasFtp' => (bool)cfg('ftp'), 'lthr' => (float)cfg('lthr', 170), 'hasLthr' => (bool)cfg('lthr'),
               'rest' => (float)cfg('rest_hr', 55), 'today' => date('Y-m-d'), 'planDate' => $planDate, 'workout' => $woData];
     ?>
@@ -5600,33 +5697,77 @@ if ($p === 'workouts') {
       </div>
     </div>
 
-    <div class="space-y-3">
-      <h2 class="text-lg font-semibold">Bibliothèque <span class="text-sm font-normal text-muted-foreground">(<?= count($lib) ?>)</span></h2>
+    <?php
+    /* ===================== BIBLIOTHÈQUE (arborescence repliable + recherche + rubriques) ===================== */
+    $libGroups = [];
+    foreach ($lib as $w) {
+        $g = trim((string)($w['category'] ?? ''));
+        $libGroups[$g][] = $w;
+    }
+    foreach ($libCats as $lc) if (!isset($libGroups[(string)$lc['name']])) $libGroups[(string)$lc['name']] = [];   // rubriques vides visibles aussi
+    uksort($libGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   // « sans rubrique » en dernier
+    ?>
+    <div class="space-y-3" id="libSection">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="text-lg font-semibold">Bibliothèque <span class="text-sm font-normal text-muted-foreground">(<?= count($lib) ?>)</span></h2>
+        <input type="search" id="libSearch" class="input h-8 min-w-44 max-w-72 flex-1 text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
+        <button type="button" class="btn" data-size="sm" data-variant="outline" id="libNewCat" title="<?= h(t('Créer une nouvelle rubrique')) ?>">＋ <?= t('Rubrique') ?></button>
+      </div>
       <?php if (!$lib): ?>
         <p class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Aucune séance enregistrée pour l’instant.</p>
       <?php else: ?>
-      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <?php foreach ($lib as $w): ?>
-          <div class="card p-4 space-y-2 <?= (int)$w['id'] === $woId ? 'ring-2 ring-primary' : '' ?>">
-            <div class="flex items-start justify-between gap-2">
-              <a href="?p=workouts&id=<?= (int)$w['id'] ?>" class="font-semibold leading-tight hover:underline"><?= $w['sport'] === 'run' ? '🏃' : '🚴' ?> <?= h($w['name']) ?></a>
-              <span class="badge" data-variant="secondary"><?= $w['mode'] === 'hr' ? '❤️ FC' : '⚡ Watts' ?></span>
+      <div id="libTree" class="space-y-2">
+      <?php foreach ($libGroups as $gName => $items): $isNone = $gName === ''; ?>
+        <details class="lib-folder group rounded-xl border bg-background" data-cat="<?= h($gName) ?>" open>
+          <summary class="cursor-pointer select-none list-none px-3 py-2 text-sm font-semibold flex items-center gap-2 rounded-xl hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
+            <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
+            <span class="min-w-0 truncate"><?= $isNone ? '📂' : '📁' ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
+            <span class="bank-count text-xs font-normal text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
+            <span class="flex-1"></span>
+            <?php if (!$isNone): ?>
+            <button type="button" class="lib-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">🗑</button>
+            <?php endif; ?>
+          </summary>
+          <div class="grid gap-4 px-3 pb-3 sm:grid-cols-2 xl:grid-cols-3">
+          <?php foreach ($items as $w): ?>
+            <div class="lib-card card p-4 space-y-2 <?= (int)$w['id'] === $woId ? 'ring-2 ring-primary' : '' ?>"
+                 draggable="true" data-wo-id="<?= (int)$w['id'] ?>"
+                 data-search="<?= h(mb_strtolower((string)$w['name'])) ?> <?= h(mb_strtolower($gName)) ?>">
+              <div class="flex items-start justify-between gap-2">
+                <a href="?p=workouts&id=<?= (int)$w['id'] ?>" class="min-w-0 flex-1 truncate font-semibold leading-tight hover:underline"><?= $w['sport'] === 'run' ? '🏃' : '🚴' ?> <?= h($w['name']) ?></a>
+                <details class="wo-move relative shrink-0" data-movemenu>
+                  <summary class="cursor-pointer select-none list-none rounded px-1 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>">📁</summary>
+                  <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
+                    <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
+                    <?php foreach ($libGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
+                    <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="libMove(<?= (int)$w['id'] ?>, this)"><?= $mName === '' ? '📂 ' . t('Sans rubrique') : '📁 ' . h($mName) ?></button>
+                    <?php endforeach; ?>
+                    <button type="button" class="block w-full rounded px-2 py-1 text-left text-xs font-medium text-primary hover:bg-muted" data-cat="__new__" onclick="libMove(<?= (int)$w['id'] ?>, this)">＋ <?= t('Nouvelle rubrique…') ?></button>
+                  </div>
+                </details>
+                <span class="badge shrink-0" data-variant="secondary"><?= $w['mode'] === 'hr' ? '❤️ FC' : '⚡ Watts' ?></span>
+              </div>
+              <?= workout_mini_svg(json_decode($w['profile'] ?: '[]', true) ?: [], $w['mode'], 240, 44) ?>
+              <div class="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
+                <span>⏱ <?= fmt_dur((int)$w['duration']) ?></span><span><?= round((float)$w['tss']) ?> TSS</span><span>IF <?= $w['if_'] !== null ? number_format((float)$w['if_'], 2) : '–' ?></span>
+              </div>
+              <div class="flex gap-1 pt-1">
+                <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>"><?= t('Ouvrir') ?></a>
+                <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>#plan">📅 <?= t('Planifier') ?></a>
+                <span class="flex-1"></span>
+                <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="<?= t('Supprimer') ?>" aria-label="<?= t('Supprimer') ?>" onclick="deleteWorkout(<?= (int)$w['id'] ?>)">🗑</button>
+              </div>
             </div>
-            <?= workout_mini_svg(json_decode($w['profile'] ?: '[]', true) ?: [], $w['mode'], 240, 44) ?>
-            <div class="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-              <span>⏱ <?= fmt_dur((int)$w['duration']) ?></span><span><?= round((float)$w['tss']) ?> TSS</span><span>IF <?= $w['if_'] !== null ? number_format((float)$w['if_'], 2) : '–' ?></span>
-            </div>
-            <div class="flex gap-1 pt-1">
-              <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>">Ouvrir</a>
-              <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>#plan">📅 Planifier</a>
-              <span class="flex-1"></span>
-              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer" aria-label="Supprimer" onclick="deleteWorkout(<?= (int)$w['id'] ?>)">🗑</button>
-            </div>
+          <?php endforeach; ?>
           </div>
-        <?php endforeach; ?>
+        </details>
+      <?php endforeach; ?>
+      <p id="libEmpty" class="hidden py-6 text-center text-sm text-muted-foreground"><?= t('Aucune séance ne correspond.') ?></p>
       </div>
       <?php endif; ?>
     </div>
+
+    <dialog class="dialog" id="woExportDlg"    </div>
 
     <dialog class="dialog" id="woExportDlg"
             onpointerdown="this.dataset.backdropPress = event.target === this"
@@ -5670,6 +5811,79 @@ if ($p === 'workouts') {
 
     <script>window.WO_CFG = <?= json_encode($woCfg, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP) ?>;</script>
     <script src="assets/workout-builder.js"></script>
+    <style>.lib-folder.lib-droptarget { outline: 2px dashed var(--primary); outline-offset: -3px; }</style>
+    <script>
+    /* ===== Bibliothèque : recherche live, rubriques (+/suppression/déplacement), glisser-déposer vers les dossiers ===== */
+    async function libMove(id, btn) {
+      const dd = btn.closest('details[data-movemenu]'); if (dd) dd.open = false;
+      let cat = btn.dataset.cat || '';
+      if (cat === '__new__') {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); } catch (e) { alert(e.message); return; }
+        cat = name.trim();
+      }
+      try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e) { alert(e.message); }
+    }
+    (function () {
+      const newBtn = document.getElementById('libNewCat');
+      newBtn && newBtn.addEventListener('click', async () => {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); location.reload(); } catch (e) { alert(e.message); }
+      });
+      document.querySelectorAll('.lib-delcat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        const cat = b.dataset.cat || '';
+        if (!confirm('Supprimer la rubrique « ' + cat + ' » ? Les séances redeviennent sans rubrique.')) return;
+        try { await call('wo_cat_del', { name: cat }); location.reload(); } catch (e2) { alert(e2.message); }
+      }));
+
+      /* recherche live : filtre les cartes puis les dossiers */
+      const inp = document.getElementById('libSearch');
+      inp && inp.addEventListener('input', () => {
+        const q = inp.value.trim().toLowerCase();
+        let anyVisible = false;
+        document.querySelectorAll('#libTree .lib-folder').forEach(f => {
+          let vis = 0;
+          f.querySelectorAll('[data-search]').forEach(it => {
+            const hit = !q || (it.dataset.search || '').indexOf(q) !== -1;
+            it.classList.toggle('hidden', !hit);
+            if (hit) vis++;
+          });
+          if (q !== '') f.open = vis > 0;
+          f.classList.toggle('hidden', vis === 0);
+          if (vis > 0) anyVisible = true;
+          const cnt = f.querySelector('.bank-count');
+          if (cnt && q !== '') cnt.textContent = '(' + vis + ')';
+        });
+        const empty = document.getElementById('libEmpty');
+        if (empty) empty.classList.toggle('hidden', anyVisible);
+      });
+
+      /* glisser-déposer d'une carte de séance sur un dossier de l'arborescence */
+      let dragId = null;
+      document.querySelectorAll('.lib-card[draggable="true"]').forEach(c => {
+        c.addEventListener('dragstart', e => { dragId = c.dataset.woId || null; try { e.dataTransfer.setData('text/plain', dragId); } catch (err) {} });
+        c.addEventListener('dragend', () => {
+          dragId = null;
+          document.querySelectorAll('.lib-folder.lib-droptarget').forEach(f => f.classList.remove('lib-droptarget'));
+        });
+      });
+      document.querySelectorAll('.lib-folder').forEach(f => {
+        f.addEventListener('dragover', e => { if (dragId) { e.preventDefault(); f.classList.add('lib-droptarget'); } });
+        f.addEventListener('dragleave', () => f.classList.remove('lib-droptarget'));
+        f.addEventListener('drop', async e => {
+          e.preventDefault(); f.classList.remove('lib-droptarget');
+          const id = dragId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
+          if (!id) return;
+          const cat = f.dataset.cat || '';
+          if ((f.querySelector('.lib-card[data-wo-id="' + id + '"]'))) return;   // déjà dedans
+          try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e2) { alert(e2.message); }
+        });
+      });
+    })();
+    </script>
     <?php foot(); exit;
 }
 

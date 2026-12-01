@@ -117,6 +117,12 @@ function db(): PDO {
             notes TEXT, created_at TEXT, updated_at TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS workout_categories(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            pos INTEGER DEFAULT 0
+        );
+
         CREATE TABLE IF NOT EXISTS notifications(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             ts INTEGER,
@@ -146,6 +152,9 @@ function db(): PDO {
         $pcols = array_column($pdo->query("PRAGMA table_info(planned_workouts)")->fetchAll(), 'name');
         foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT'] as $c => $t)
             if (!in_array($c, $pcols, true)) $pdo->exec("ALTER TABLE planned_workouts ADD COLUMN $c $t");
+        $wcols = array_column($pdo->query("PRAGMA table_info(workouts)")->fetchAll(), 'name');
+        foreach (['category' => 'TEXT'] as $c => $t)
+            if (!in_array($c, $wcols, true)) $pdo->exec("ALTER TABLE workouts ADD COLUMN $c $t");
         $pdos[$path] = $pdo;
     }
     return $pdos[$path];
@@ -1280,6 +1289,47 @@ function workout_plan(array $d): array {
         catch (Throwable $e) { $res['icu'] = ['ok' => false, 'error' => $e->getMessage()]; }
     }
     return $res;
+}
+
+/* ---------- Rubriques de la bibliothèque (banque d'entraînement) ---------- */
+
+/** Rubriques définies + nombre de séances dans chacune : [['name' => .., 'n' => ..], ..]. */
+function wo_cat_list(): array {
+    try {
+        $cnt = [];
+        foreach (db()->query("SELECT COALESCE(category, '') c, COUNT(*) n FROM workouts GROUP BY c")->fetchAll() as $r) $cnt[$r['c']] = (int)$r['n'];
+        $out = [];
+        foreach (db()->query('SELECT name FROM workout_categories ORDER BY pos, name COLLATE NOCASE')->fetchAll(PDO::FETCH_COLUMN) as $c) {
+            $out[] = ['name' => (string)$c, 'n' => $cnt[(string)$c] ?? 0];
+        }
+        return $out;
+    } catch (Throwable $e) { return []; }
+}
+
+/** Crée une rubrique (60 caractères max, unicité insensible à la casse). */
+function wo_cat_add(string $name): void {
+    $name = trim(mb_substr($name, 0, 60));
+    if ($name === '') throw new RuntimeException('Nom de rubrique vide.');
+    try {
+        db()->prepare('INSERT INTO workout_categories(name) VALUES (?)')->execute([$name]);
+    } catch (Throwable $e) {
+        throw new RuntimeException('Cette rubrique existe déjà.');
+    }
+}
+
+/** Supprime une rubrique : les séances qu'elle contenait redeviennent « sans rubrique ». */
+function wo_cat_del(string $name): void {
+    $name = trim($name);
+    if ($name === '') return;
+    db()->prepare('DELETE FROM workout_categories WHERE name = ?')->execute([$name]);
+    db()->prepare('UPDATE workouts SET category = NULL WHERE category = ?')->execute([$name]);
+}
+
+/** Range une séance dans une rubrique (null = sans rubrique). */
+function wo_cat_set(int $woId, ?string $cat): void {
+    $cat = $cat === null ? null : trim(mb_substr($cat, 0, 60));
+    if ($cat === '') $cat = null;
+    db()->prepare('UPDATE workouts SET category = ? WHERE id = ?')->execute([$cat, $woId]);
 }
 
 function process_activity(array $row): void {
