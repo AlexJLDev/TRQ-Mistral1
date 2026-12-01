@@ -541,6 +541,12 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
 .trq-pulse { animation: trqPulse 1.6s ease-in-out infinite; }
 @keyframes trqPulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
 
+/* Splash d'ouverture — GIF TRQ (fond bleu marque), une seule fois par session (pas à la navigation) */
+#bootSplash { position: fixed; inset: 0; z-index: 99999; background: #0f3ab2; display: flex; align-items: center; justify-content: center; transition: opacity .3s ease; }
+#bootSplash.trq-done { opacity: 0; pointer-events: none; }
+#bootSplash img { width: min(56vmin, 320px); height: auto; }
+#bootSplash .trq-splash-fb { display: none; align-items: center; justify-content: center; width: 96px; height: 96px; border-radius: 24px; background: rgba(255, 255, 255, .14); color: #fff; font-size: 26px; font-weight: 800; letter-spacing: .02em; }
+
 /* Navigation mobile : dock flottant en bas (la sidebar reste réservée au desktop) */
 #mobileDock, #mobileSheet { display: none; }
 @media (max-width: 767.98px) {
@@ -610,6 +616,10 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
 </style>
 </head>
 <body>
+<div id="bootSplash" aria-hidden="true">
+  <img src="assets/trq_loader.gif" alt="" width="800" height="800" decoding="async" fetchpriority="high" onerror="this.remove();var fb=document.getElementById('bootSplashFb');if(fb)fb.style.display='flex';">
+  <div id="bootSplashFb" class="trq-splash-fb">TRQ</div>
+</div>
 <div id="topLoader" aria-hidden="true"></div>
 <div id="bootSkeleton" aria-hidden="true">
   <div class="mx-auto w-full max-w-6xl px-4 py-6 space-y-4">
@@ -634,11 +644,21 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
 <script>
 (function () {
   const sk = document.getElementById('bootSkeleton');
+  const sp = document.getElementById('bootSplash');
+  let splash = false;
+  try { splash = !sessionStorage.getItem('trq_splash'); if (splash) sessionStorage.setItem('trq_splash', '1'); } catch (e) { splash = false; }
+  if (sp && !splash) sp.remove();                                                              /* navigation dans la même session : pas de splash */
+  if (sk && splash) { sk.classList.add('trq-done'); setTimeout(() => sk.remove(), 350); }      /* à l'ouverture : le splash remplace le skeleton */
   let finished = false;
-  const done = () => { if (finished || !sk) return; finished = true; sk.classList.add('trq-done'); setTimeout(() => sk.remove(), 350); };
-  window.addEventListener('load', done);
+  const done = () => { if (finished) return; finished = true; if (sp && splash) { sp.classList.add('trq-done'); setTimeout(() => sp.remove(), 400); } };
+  if (splash) {
+    const t0 = Date.now(), MIN = 900;                                                          /* l'animation du GIF se voit au minimum 0,9 s */
+    window.addEventListener('load', () => setTimeout(done, Math.max(0, MIN - (Date.now() - t0))));
+    setTimeout(done, 3500);                                                                    /* filet de sécurité si 'load' traîne */
+  } else {
+    window.addEventListener('load', done);
+  }
   window.addEventListener('pageshow', function (e) { if (e.persisted) done(); });
-  setTimeout(done, 2500);                      // filet de sécurité si 'load' traîne (tuile hors ligne, etc.)
 })();
 </script>
 <?php
