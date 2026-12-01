@@ -1714,7 +1714,7 @@ if ($p === 'dashboard') {
     </div>
 
     <div class="grid gap-6 items-start lg:grid-cols-5">
-      <div class="card lg:col-span-2">
+      <div class="card min-w-0 lg:col-span-2">
         <header class="p-4 border-b">
           <h3 class="text-base font-semibold">Profil de puissance (90j)</h3>
           <p class="text-xs text-muted-foreground">Records de puissance MMP par durée</p>
@@ -1738,7 +1738,7 @@ if ($p === 'dashboard') {
           </div>
         </section>
       </div>
-      <div class="space-y-6 lg:col-span-3">
+      <div class="min-w-0 space-y-6 lg:col-span-3">
     <?php /* Prochaines courses/objectifs — les 10 à venir, avec compte à rebours J-N sur la prochaine */
     $races = [];
     try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
