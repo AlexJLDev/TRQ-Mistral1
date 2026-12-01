@@ -200,15 +200,69 @@ if ($p === 'wellness' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     exit;
 }
 
+/* ---------- Icônes SVG monochromes (remplacent les emojis, suivent la couleur du thème) ---------- */
+function ico(string $name, string $cls = 'inline-block size-4 shrink-0 align-[-2px]'): string {
+    static $P = [
+        'bolt'        => '<path d="M13 2 4.5 13.5H11l-1 8.5L18.5 10H12l1-8Z"/>',
+        'check'       => '<path d="M20 6 9 17l-5-5"/>',
+        'plus'        => '<path d="M5 12h14"/><path d="M12 5v14"/>',
+        'bike'        => '<circle cx="18.5" cy="17.5" r="3.5"/><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="15" cy="5" r="1"/><path d="M12 17.5V14l-3-3 4-3 2 3h2"/>',
+        'run'         => '<path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"/><path d="M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z"/><path d="M16 17h4"/><path d="M4 13h4"/>',
+        'swim'        => '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 1.3 0 1.9-.5 2.5-1s1.2-1 2.5-1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 1.3 0 1.9-.5 2.5-1s1.2-1 2.5-1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 1.3 0 1.9-.5 2.5-1s1.2-1 2.5-1"/>',
+        'tri'         => '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+        'umbrella'    => '<path d="M22 12a10.06 10.06 0 0 0-20 0Z"/><path d="M12 12v8a2 2 0 0 0 4 0"/><path d="M12 2v1"/>',
+        'cross'       => '<path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h5v5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2h-2z"/>',
+        'moon'        => '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+        'plane'       => '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+        'thermometer' => '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/>',
+        'flag'        => '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
+        'pen'         => '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+        'folder'      => '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+        'folder-open' => '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+        'trash'       => '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+        'calendar'    => '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+        'download'    => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+        'upload'      => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+        'save'        => '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+        'repeat'      => '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+        'chat'        => '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+        'gear'        => '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+        'grid'        => '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+        'layers'      => '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+        'key'         => '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>',
+        'lock'        => '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+        'plug'        => '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+        'book'        => '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+        'ruler'       => '<path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.3 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/>',
+        'chart'       => '<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+        'heart'       => '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
+        'pulse'       => '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+        'bell'        => '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+        'alert'       => '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+        'target'      => '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+        'battery'     => '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/>',
+        'mountain'    => '<path d="m8 3 4 8 5-5 5 15H2L8 3z"/>',
+        'scale'       => '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+        'gauge'       => '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+        'refresh'     => '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+        'disc'        => '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/>',
+        'trending-up' => '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+        'expand'      => '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>',
+    ];
+    $p = $P[$name] ?? '';
+    if ($p === '') return '';
+    return '<svg class="' . $cls . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $p . '</svg>';
+}
+
 /* ---------- Notes du calendrier : types prédéfinis ---------- */
 $NOTE_TYPES = [
-    'off'     => ['🏖️', 'Congé', 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30'],
-    'injury'  => ['🩹', 'Blessure', 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30'],
-    'rest'    => ['😴', 'Repos', 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'],
-    'travel'  => ['✈️', 'Voyage', 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'],
-    'sick'    => ['🤒', 'Maladie', 'bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30'],
-    'race'    => ['🏁', 'Compétition', 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'],
-    'custom'  => ['📝', 'Personnalisée', 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30'],
+    'off'     => [ico('umbrella'), 'Congé', 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30'],
+    'injury'  => [ico('cross'), 'Blessure', 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30'],
+    'rest'    => [ico('moon'), 'Repos', 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'],
+    'travel'  => [ico('plane'), 'Voyage', 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'],
+    'sick'    => [ico('thermometer'), 'Maladie', 'bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30'],
+    'race'    => [ico('flag'), 'Compétition', 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'],
+    'custom'  => [ico('pen'), 'Personnalisée', 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30'],
 ];
 
 /* ---------- Post Workout rapide ---------- */
@@ -242,7 +296,7 @@ if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST[
 }
 
 /* ---------- Courses / objectifs du calendrier ---------- */
-$RACE_SPORTS = ['ride' => '🚴', 'run' => '🏃', 'swim' => '🏊', 'triathlon' => '🏋️', 'other' => '⚡'];
+$RACE_SPORTS = ['ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'), 'triathlon' => ico('tri'), 'other' => ico('bolt')];
 $RACE_PRIOS  = ['A' => 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
                 'B' => 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
                 'C' => 'bg-muted text-muted-foreground border-border'];
@@ -320,10 +374,10 @@ function tss_badge(?float $tss, ?string $type = 'power'): string {
 
 function sport_badge(string $sport, string $type = ''): string {
     return match($sport) {
-        'ride' => '<span class="badge bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/25 gap-1">🚴 ' . h($type ?: 'Vélo') . '</span>',
-        'run' => '<span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 gap-1">🏃 ' . h($type ?: 'Course') . '</span>',
-        'swim' => '<span class="badge bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/25 gap-1">🏊 ' . h($type ?: 'Natation') . '</span>',
-        default => '<span class="badge" data-variant="secondary">⚡ ' . h($type ?: 'Autre') . '</span>',
+        'ride' => '<span class="badge bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/25 gap-1">' . ico('bike') . ' ' . h($type ?: 'Vélo') . '</span>',
+        'run' => '<span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 gap-1">' . ico('run') . ' ' . h($type ?: 'Course') . '</span>',
+        'swim' => '<span class="badge bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/25 gap-1">' . ico('swim') . ' ' . h($type ?: 'Natation') . '</span>',
+        default => '<span class="badge" data-variant="secondary">' . ico('bolt') . ' ' . h($type ?: 'Autre') . '</span>',
     };
 }
 
@@ -343,7 +397,7 @@ function render_goals_grid(array $gs): void {
     };
     $gcol = ['ride' => 'bg-sky-500', 'run' => 'bg-emerald-500', 'other' => 'bg-purple-500'];
     foreach ($gs['sports'] as $sp => $s) {
-        $ico = $sp === 'ride' ? '🚴' : ($sp === 'run' ? '🏃' : '⚡');
+        $ico = $sp === 'ride' ? ico('bike') : ($sp === 'run' ? ico('run') : ico('bolt'));
         echo '<div class="rounded-lg border p-3 space-y-1.5 min-w-0">';
         echo '<p class="text-sm font-medium">' . $ico . ' ' . h($s['label']) . '</p>';
         if ($s['goal_tss'] > 0) {
@@ -358,7 +412,7 @@ function render_goals_grid(array $gs): void {
         echo '</div>';
     }
     echo '<div class="rounded-lg border p-3 space-y-1.5 bg-muted/30 min-w-0">';
-    echo '<p class="text-sm font-medium">📊 Total</p>';
+    echo '<p class="text-sm font-medium">' . ico('chart') . ' Total</p>';
     echo '<p class="text-xs text-muted-foreground tabular-nums">TSS : <span class="font-medium text-foreground">' . n($gs['total_tss']) . '</span> / ' . n($gs['goal_tss']) . '</p>';
     echo $gbar($gs['total_tss'], $gs['goal_tss'], 'bg-emerald-500');
     echo '<p class="text-xs text-muted-foreground tabular-nums">Temps : <span class="font-medium text-foreground">' . fmt_dur($gs['total_time']) . '</span> / ' . n($gs['goal_time'] / 3600, 1) . ' h</p>';
@@ -744,7 +798,7 @@ if (coach_enabled() && coach_is_coach()) $groups[t('Pilotage')] = ['coach'];   /
         <div class="flex items-center justify-between border-b px-3 py-2">
           <span class="text-sm font-semibold"><?= h(t('Notifications')) ?></span>
           <span class="flex items-center gap-2">
-            <button type="button" id="pushToggle" class="text-xs text-muted-foreground hover:underline" title="Recevoir les notifications sur l’écran de verrouillage (PWA)">🔔 Push</button>
+            <button type="button" id="pushToggle" class="text-xs text-muted-foreground hover:underline" title="Recevoir les notifications sur l’écran de verrouillage (PWA)"><?= ico('bell') ?> Push</button>
             <button type="button" id="notifReadAll" class="text-xs text-muted-foreground hover:underline"><?= h(t('Tout marquer lu')) ?></button>
           </span>
         </div>
@@ -939,10 +993,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') trqSheet(fal
           <div class="field">
             <label class="text-xs font-medium">Discipline</label>
             <select class="select text-sm" name="sport">
-              <option value="ride">🚴 Vélo</option>
-              <option value="run">🏃 Course à pied</option>
-              <option value="swim">🏊 Natation</option>
-              <option value="other">⚡ Renforcement / Autre</option>
+              <option value="ride">Vélo</option>
+              <option value="run">Course à pied</option>
+              <option value="swim">Natation</option>
+              <option value="other">Renforcement / Autre</option>
             </select>
           </div>
         </div>
@@ -1243,12 +1297,12 @@ const PUSH_NS = {
   async state() {
     const b = document.getElementById('pushToggle');
     if (!b) return;
-    if (!this.supported()) { b.textContent = '🔔 Push (non dispo)'; b.disabled = true; return; }
+    if (!this.supported()) { b.textContent = 'Push (non dispo)'; b.disabled = true; return; }
     try {
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = reg && await reg.pushManager.getSubscription();
-      b.textContent = sub ? '🔔 Push activé' : '🔔 Push';
-    } catch (e) { b.textContent = '🔔 Push'; }
+      b.textContent = sub ? 'Push activé' : 'Push';
+    } catch (e) { b.textContent = 'Push'; }
   },
   async enable() {
     if (!this.supported()) { alert('Les notifications push ne sont pas prises en charge par ce navigateur.'); return; }
@@ -1361,7 +1415,7 @@ Chart.defaults.font.family = 'ui-sans-serif, system-ui, -apple-system, BlinkMacS
 function empty_state(): void { ?>
     <div class="card p-8 text-center max-w-xl mx-auto my-12 border-dashed">
       <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-primary/10 text-primary mb-4 text-2xl">
-        ⚡
+        <?= ico('bolt', 'size-6') ?>
       </div>
       <h3 class="text-xl font-bold tracking-tight">Aucune activité enregistrée</h3>
       <p class="text-sm text-muted-foreground mt-2 mb-6">
@@ -1369,10 +1423,10 @@ function empty_state(): void { ?>
       </p>
       <div class="flex items-center justify-center gap-3 flex-wrap">
         <button class="btn" onclick="call('seed_demo').then(()=>location.reload())">
-          ✨ Générer données de démo
+          Générer données de démo
         </button>
         <a href="?p=settings" class="btn" data-variant="outline">
-          ⚙️ Configurer clé API
+          Configurer clé API
         </a>
       </div>
     </div>
@@ -1542,7 +1596,7 @@ if ($p === 'dashboard') {
     <div class="card" id="todaySessionCard">
       <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-3 min-w-0">
-          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-lg">✅</span>
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-lg"><?= ico('check', 'size-5') ?></span>
           <div class="min-w-0">
             <h3 class="text-base font-semibold leading-tight">Séance du jour</h3>
             <p class="text-xs text-muted-foreground"><?= count($todayActs) === 1 ? 'Séance réalisée aujourd\'hui' : count($todayActs) . ' séances réalisées aujourd\'hui' ?> · <?= h(date('d/m')) ?></p>
@@ -1561,9 +1615,9 @@ if ($p === 'dashboard') {
             <h4 class="truncate text-sm font-semibold"><?= h(trim((string)($ta['name'] ?? '')) !== '' ? (string)$ta['name'] : 'Séance') ?></h4>
             <div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <?= sport_badge((string)($ta['sport'] ?? ''), (string)($ta['type'] ?? '')) ?>
-              <?php if (!empty($ta['duration'])): ?><span class="tabular-nums">⏱️ <?= fmt_dur((int)$ta['duration']) ?></span><?php endif; ?>
-              <?php if (!empty($ta['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$ta['distance'] / 1000, 1) ?> km</span><?php endif; ?>
-              <?php if ((float)($ta['tss'] ?? 0) > 0): ?><span class="tabular-nums font-medium text-foreground">⚡ <?= n((float)$ta['tss']) ?> TSS</span><?php endif; ?>
+              <?php if (!empty($ta['duration'])): ?><span class="tabular-nums">⏱ <?= fmt_dur((int)$ta['duration']) ?></span><?php endif; ?>
+              <?php if (!empty($ta['distance'])): ?><span class="tabular-nums"><?= ico('ruler') ?> <?= n((float)$ta['distance'] / 1000, 1) ?> km</span><?php endif; ?>
+              <?php if ((float)($ta['tss'] ?? 0) > 0): ?><span class="tabular-nums font-medium text-foreground"><?= ico('bolt') ?> <?= n((float)$ta['tss']) ?> TSS</span><?php endif; ?>
             </div>
           </div>
           <div class="flex items-center gap-3 shrink-0">
@@ -1597,7 +1651,7 @@ if ($p === 'dashboard') {
         <p class="mt-1.5 text-base font-medium leading-snug"> <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"> </span>  <span class="text-xs font-medium text-muted-foreground"  >Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?> </span><br><?= h($form['main']) ?></p>
       <svg class="lucide lucide-chevron-down" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
     </summary>
-    <section><p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($form['simple']) ?></p>
+    <section><p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($form['simple']) ?></p>
         <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p></section>
   </details>
 
@@ -1609,7 +1663,7 @@ if ($p === 'dashboard') {
           Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?>
         </div>
         <p class="mt-1.5 text-base font-medium leading-snug"><?= h($form['main']) ?></p>
-        <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($form['simple']) ?></p>
+        <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($form['simple']) ?></p>
         <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
       </section>
     </div>-->
@@ -1690,9 +1744,9 @@ if ($p === 'dashboard') {
     <div class="card" id="nextPlanCard">
       <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-3 min-w-0">
-          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-lg">⏭️</span>
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-lg">⏭</span>
           <div class="min-w-0">
-            <h3 class="truncate text-base font-semibold leading-tight"><?= $npStruct ? '🧩 ' : '📝 ' ?><?= h((string)$nextPlan['title']) ?></h3>
+            <h3 class="truncate text-base font-semibold leading-tight"><?= $npStruct ? ico('grid') . ' ' : ico('pen') . ' ' ?><?= h((string)$nextPlan['title']) ?></h3>
             <p class="text-xs text-muted-foreground">Mon prochain entraînement · <?= $npWhen ?> · <?= h(date('d/m', strtotime($npDay))) ?></p>
           </div>
         </div>
@@ -1704,8 +1758,8 @@ if ($p === 'dashboard') {
       <section class="p-4 space-y-3">
         <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
           <?= sport_badge((string)$nextPlan['sport']) ?>
-          <?php if (!empty($nextPlan['duration'])): ?><span class="tabular-nums">⏱️ <?= fmt_dur((int)$nextPlan['duration']) ?></span><?php endif; ?>
-          <?php if (!empty($nextPlan['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$nextPlan['distance'] / 1000) ?> km</span><?php endif; ?>
+          <?php if (!empty($nextPlan['duration'])): ?><span class="tabular-nums">⏱ <?= fmt_dur((int)$nextPlan['duration']) ?></span><?php endif; ?>
+          <?php if (!empty($nextPlan['distance'])): ?><span class="tabular-nums"><?= ico('ruler') ?> <?= n((float)$nextPlan['distance'] / 1000) ?> km</span><?php endif; ?>
           <?php if ($npStruct): ?><span class="text-muted-foreground"><?= ($nextPlan['tss_type'] ?? '') === 'hrtss' ? 'cibles en % LTHR' : 'cibles en % FTP' ?></span><?php endif; ?>
         </div>
         <?php if ($npStruct && $npTotal > 0): ?>
@@ -1726,13 +1780,13 @@ if ($p === 'dashboard') {
           </div>
         </div>
         <details class="rounded-lg border p-3">
-          <summary class="cursor-pointer text-sm font-medium">🧩 Séance structurée — <?= count($npStruct) ?> bloc(s) · détail des intervalles</summary>
+          <summary class="cursor-pointer text-sm font-medium"><?= ico('grid') ?> Séance structurée — <?= count($npStruct) ?> bloc(s) · détail des intervalles</summary>
           <pre class="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"><?= h($npText) ?></pre>
           <a class="btn mt-3" data-variant="outline" data-size="sm" href="?p=workouts&plan=<?= (int)$nextPlan['id'] ?>">Ouvrir dans le builder</a>
         </details>
         <?php endif; ?>
         <?php if (trim((string)($nextPlan['notes'] ?? '')) !== ''): ?>
-        <p class="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💬 <?= h((string)$nextPlan['notes']) ?></p>
+        <p class="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= ico('chat') ?> <?= h((string)$nextPlan['notes']) ?></p>
         <?php endif; ?>
       </section>
     </div>
@@ -1836,7 +1890,7 @@ if ($p === 'dashboard') {
     $races = [];
     try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
     if ($races):
-        $rIco = fn($s) => ['ride' => '🚴', 'run' => '🏃', 'swim' => '🏊', 'triathlon' => '🏋️', 'other' => '⚡'][(string)$s] ?? '⚡';
+        $rIco = fn($s) => ['ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'), 'triathlon' => ico('tri'), 'other' => ico('bolt')][(string)$s] ?? ico('bolt');
         $rPrioCls = fn($p) => ['A' => 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
                                'B' => 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
                                'C' => 'bg-muted text-muted-foreground border-border'][(string)$p] ?? 'bg-muted text-muted-foreground border-border';
@@ -1849,7 +1903,7 @@ if ($p === 'dashboard') {
     <div class="card" id="racesCard">
       <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-3 min-w-0">
-          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg">🏁</span>
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg"><?= ico('flag', 'size-5') ?></span>
           <div class="min-w-0">
             <h3 class="text-base font-semibold leading-tight">Prochaines courses</h3>
             <p class="text-xs text-muted-foreground"><?= count($races) === 1 ? '1 course à venir' : count($races) . ' courses à venir' ?></p>
@@ -1871,7 +1925,7 @@ if ($p === 'dashboard') {
             <tbody>
               <?php foreach ($races as $ri => $rr): $rj = $rJ($rr['date']); $isNext = $ri === 0; ?>
               <tr>
-                <td class="font-medium"><?= $rj <= 1 ? '🏁' : 'J' ?><?= $rj <= 1 ? '' : '-' . $rj ?></td>
+                <td class="font-medium"><?= $rj <= 1 ? ico('flag') : 'J' ?><?= $rj <= 1 ? '' : '-' . $rj ?></td>
                 <td class="font-medium"><?= $rIco($rr['sport']) ?> <?= h((string)$rr['name']) ?></td>
                 <td><?= h(date('d/m/Y', strtotime((string)$rr['date']))) ?><?= $isNext ? ' · ' . h($rJLbl($rj)) : '' ?></td>
                 <td><span class="rounded-full border px-2 py-0.5 text-[11px] font-black <?= $rPrioCls($rr['priority']) ?>" title="<?= $rr['priority'] === 'A' ? 'Objectif principal' : ($rr['priority'] === 'B' ? 'Important' : 'Préparation') ?>"><?= h($rr['priority']) ?></span></td>
@@ -2242,7 +2296,7 @@ if ($p === 'activity') {
         foot(); exit;
     }
 
-    $FEEL_LB = ['top' => 'Au top 💪', 'bien' => 'Bien 🙂', 'normal' => 'Normal 😐', 'dur' => 'Dur 😕', 'epuise' => 'Épuisé 🥵'];
+    $FEEL_LB = ['top' => 'Au top', 'bien' => 'Bien', 'normal' => 'Normal', 'dur' => 'Dur', 'epuise' => 'Épuisé'];
     $actRpe = ($a['rpe'] ?? null) !== null && $a['rpe'] !== '' ? (int)$a['rpe'] : null;
     $actFeel = ($a['feel'] ?? null) ?: null;
     $askFeel = $actRpe === null || $actFeel === null;
@@ -2872,7 +2926,7 @@ if ($p === 'activity') {
 
       <div class="card" id="privateNoteCard">
         <header class="p-4 border-b">
-          <h3 class="text-base font-semibold">🔒 Note privée</h3>
+          <h3 class="text-base font-semibold"><?= ico('lock') ?> Note privée</h3>
           <p class="text-xs text-muted-foreground">Visible uniquement par toi — non synchronisée vers intervals.icu, invisible des coaches</p>
         </header>
         <section class="p-4 space-y-3">
@@ -2941,7 +2995,7 @@ if ($p === 'activity') {
               <p class="mt-2 border-l-2 pl-3 text-sm leading-relaxed text-muted-foreground" style="border-color:<?= $dgColor ?>"><?= h($diag['narrative']) ?></p>
             <?php endif; ?>
             <?php if (!empty($diag['simple'])): ?>
-              <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($diag['simple']) ?></p>
+              <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($diag['simple']) ?></p>
             <?php endif; ?>
             <?php if (!empty($diag['extra'])): ?>
               <details class="mt-3 group">
@@ -2963,7 +3017,7 @@ if ($p === 'activity') {
       <?php if ($myCmts): ?>
         <div class="card">
           <section class="p-4 space-y-2">
-            <h3 class="text-sm font-semibold">💬 <?= t('Ton coach') ?></h3>
+            <h3 class="text-sm font-semibold"><?= ico('chat') ?> <?= t('Ton coach') ?></h3>
             <?php foreach ($myCmts as $mc): ?>
               <p class="border-l-2 border-primary/40 pl-3 text-sm leading-relaxed"><b><?= h($mc['coach_name']) ?></b> · <span class="text-xs text-muted-foreground"><?= date('d/m/Y H:i', (int)$mc['ts']) ?></span><br><?= h($mc['body']) ?></p>
             <?php endforeach; ?>
@@ -2979,7 +3033,7 @@ if ($p === 'activity') {
           <header class="p-4 border-b flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0">
               <p class="text-xs font-medium text-muted-foreground">Séance planifiée du <?= h(date('d/m/Y', strtotime($pp['date']))) ?></p>
-              <h3 class="truncate text-base font-semibold"><?php if (!empty($pp['structure'])): ?><a class="hover:underline" href="?p=workouts&plan=<?= (int)$pp['id'] ?>" title="Ouvrir dans le builder">🧩 <?= h($pp['title']) ?></a><?php else: ?>📝 <?= h($pp['title']) ?><?php endif; ?></h3>
+              <h3 class="truncate text-base font-semibold"><?php if (!empty($pp['structure'])): ?><a class="hover:underline" href="?p=workouts&plan=<?= (int)$pp['id'] ?>" title="Ouvrir dans le builder"><?= ico('grid') ?> <?= h($pp['title']) ?></a><?php else: ?><?= ico('pen') ?> <?= h($pp['title']) ?><?php endif; ?></h3>
               <p class="text-xs text-muted-foreground tabular-nums">Prévu : <?= fmt_dur((int)$pc['dur']['planned']) ?> · <?= round($pc['tss']['planned']) ?> TSS · cibles en <?= $pc['mode'] === 'hr' ? 'fréquence cardiaque' : 'puissance' ?></p>
             </div>
             <div class="flex items-center gap-3">
@@ -3062,7 +3116,7 @@ if ($p === 'activity') {
             <p class="text-sm font-medium">Une séance planifiée correspond-elle à cette sortie ?</p>
             <?php foreach ($planCand as $c2): ?>
               <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2 text-sm">
-                <span class="min-w-0 truncate"><?= !empty($c2['structure']) ? '🧩' : '📝' ?> <b><?= h($c2['title']) ?></b> <span class="text-xs text-muted-foreground tabular-nums">· <?= h(date('d/m', strtotime($c2['date']))) ?> · <?= fmt_dur((int)$c2['duration']) ?> · <?= round($c2['tss']) ?> TSS</span></span>
+                <span class="min-w-0 truncate"><?= !empty($c2['structure']) ? ico('grid') : ico('pen') ?> <b><?= h($c2['title']) ?></b> <span class="text-xs text-muted-foreground tabular-nums">· <?= h(date('d/m', strtotime($c2['date']))) ?> · <?= fmt_dur((int)$c2['duration']) ?> · <?= round($c2['tss']) ?> TSS</span></span>
                 <button type="button" class="btn" data-size="sm" data-variant="outline" onclick='planLink(<?= (int)$c2['id'] ?>, <?= json_encode((string)$a['id']) ?>)'>Associer à cette sortie</button>
               </div>
             <?php endforeach; ?>
@@ -3114,24 +3168,24 @@ if ($p === 'activity') {
         <header class="p-4 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 class="text-base font-semibold">Télémétrie 1 Hz & Profil de l'effort</h3>
-            <p class="text-xs text-muted-foreground">Glissez sur un graphe pour lire les valeurs · molette / pincer pour zoomer · réglages dans ⚙️</p>
+            <p class="text-xs text-muted-foreground">Glissez sur un graphe pour lire les valeurs · molette / pincer pour zoomer · réglages dans Réglages</p>
           </div>
 
           <div class="flex items-center gap-3 flex-wrap">
             <!-- Réglages des graphiques : menu dépliable -->
             <details class="group">
               <summary class="inline-flex cursor-pointer select-none list-none items-center gap-1.5 rounded-lg bg-muted px-2.5 py-1.5 text-xs font-medium hover:bg-muted/70 [&::-webkit-details-marker]:hidden">
-                ⚙️ Réglages <span class="group-open:hidden">▸</span><span class="hidden group-open:inline">▾</span>
+                Réglages <span class="group-open:hidden">▸</span><span class="hidden group-open:inline">▾</span>
               </summary>
               <div class="mt-2 w-72 max-w-[85vw] space-y-3 rounded-lg border bg-background p-3 text-xs shadow-md">
                 <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Affichage</p>
             <!-- Sélecteur de mode d'affichage -->
             <div class="inline-flex items-center p-0.5 rounded-lg bg-muted text-xs">
               <button type="button" id="btn-layout-overlay" class="px-2.5 py-1 rounded-md font-semibold bg-background shadow-xs transition" onclick="switchTelemetryLayout('overlay')">
-                📊 Graphique unique
+                Graphique unique
               </button>
               <button type="button" id="btn-layout-stacked" class="px-2.5 py-1 rounded-md font-medium text-muted-foreground hover:text-foreground transition" onclick="switchTelemetryLayout('stacked')">
-                📑 Empilé par métrique
+                Empilé par métrique
               </button>
             </div>
                 <div class="py-1 space-y-1.5">
@@ -3194,11 +3248,11 @@ if ($p === 'activity') {
 
         <section class="p-4">
           <div class="flex items-center justify-between gap-2 mb-2 text-[11px] text-muted-foreground">
-            <span>Molette / pincer : zoom · Double-clic : dézoomer · Glisser : lire les valeurs (mode « tour » dans ⚙️ Réglages)</span>
+            <span>Molette / pincer : zoom · Double-clic : dézoomer · Glisser : lire les valeurs (mode « tour » dans Réglages)</span>
             <span class="flex items-center gap-1 shrink-0">
               <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Zoom arrière (voir plus large)" onclick="zoomStep(1.4)">−</button>
               <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Zoom avant" onclick="zoomStep(1 / 1.4)">+</button>
-              <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Plein écran (tourner le téléphone pour lire)" onclick="trqFsToggle('telemetryCard')">⛶</button>
+              <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Plein écran (tourner le téléphone pour lire)" onclick="trqFsToggle('telemetryCard')"><?= ico('expand') ?></button>
               <button type="button" id="zoomReset" class="hidden shrink-0 px-2 py-0.5 rounded-md border hover:bg-muted" onclick="zoomReset()">Réinitialiser le zoom</button>
             </span>
           </div>
@@ -3214,7 +3268,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="power">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-cyan-600 dark:text-cyan-400 flex items-center gap-1.5">
-                    ⚡ Puissance instantanée & 30s lissée (Watts)
+                    <?= ico('bolt') ?> Puissance instantanée & 30s lissée (Watts)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= n($a['avg_w']) ?> W</strong> · NP: <strong><?= n($a['np']) ?> W</strong> · Pmax: <strong><?= $wval('pmax_1s', 'W') ?></strong> · Seuil FTP: <strong><?= n($ftp) ?> W</strong>
@@ -3228,7 +3282,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="hr">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-rose-500 flex items-center gap-1.5">
-                    💓 Fréquence Cardiaque (bpm)
+                    <?= ico('heart') ?> Fréquence Cardiaque (bpm)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= round($a['avg_hr']) ?> bpm</strong> · Max: <strong><?= round($a['max_hr']) ?> bpm</strong> · LTHR: <strong><?= n(cfg('lthr', 172)) ?> bpm</strong>
@@ -3242,7 +3296,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="spd">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-emerald-500 flex items-center gap-1.5">
-                    🚀 Vitesse (km/h)
+                    <?= ico('gauge') ?> Vitesse (km/h)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= $wval('avg_speed') ?> km/h</strong> · Max: <strong><?= $wval('max_speed', 'km/h') ?></strong>
@@ -3256,7 +3310,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="cad">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-amber-500 flex items-center gap-1.5">
-                    🔄 Cadence de pédalage (rpm)
+                    <?= ico('refresh') ?> Cadence de pédalage (rpm)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= round($a['cadence'] ?? 0) ?> rpm</strong> · Max: <strong><?= $wval('cad_max', 'rpm') ?></strong> · Couple: <strong><?= $wval('avg_torque', 'N.m') ?></strong>
@@ -3270,7 +3324,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="torque">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-fuchsia-600 dark:text-fuchsia-400 flex items-center gap-1.5">
-                    🌀 Couple de pédalage (N·m)
+                    <?= ico('disc') ?> Couple de pédalage (N·m)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= !empty($wko['avg_torque']) ? n($wko['avg_torque'], 1) . ' N·m' : n(round(array_sum($torqueSeries) / max(1, count($torqueSeries)), 1), 1) . ' N·m' ?></strong> · Max: <strong><?= !empty($wko['max_torque']) ? n($wko['max_torque'], 1) . ' N·m' : n(round(max($torqueSeries), 1), 1) . ' N·m' ?></strong>
@@ -3284,7 +3338,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="alt">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-slate-400 flex items-center gap-1.5">
-                    ⛰️ Altitude & Profil de dénivelé (m)
+                    <?= ico('mountain') ?> Altitude & Profil de dénivelé (m)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     D+ total: <strong><?= n($a['elev']) ?> m</strong>
@@ -3297,7 +3351,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="grade">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-teal-500 flex items-center gap-1.5">
-                    📐 Pente instantanée (%)
+                    <?= ico('trending-up') ?> Pente instantanée (%)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Max: <strong><?= number_format(max($gradeSeries), 1, ',', ' ') ?> %</strong> · Min: <strong><?= number_format(min($gradeSeries), 1, ',', ' ') ?> %</strong>
@@ -3311,7 +3365,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="temp">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-orange-500 flex items-center gap-1.5">
-                    🌡️ Température extérieure (°C)
+                    <?= ico('thermometer') ?> Température extérieure (°C)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= number_format(array_sum($tempSeries) / count($tempSeries), 1, ',', ' ') ?> °C</strong> · Min/Max: <strong><?= min($tempSeries) ?> / <?= max($tempSeries) ?> °C</strong>
@@ -3325,7 +3379,7 @@ if ($p === 'activity') {
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="wb">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-purple-500 flex items-center gap-1.5">
-                    🔋 Batterie anaérobie W'bal (kJ)
+                    <?= ico('battery') ?> Batterie anaérobie W'bal (kJ)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     W'bal min: <strong><?= $wval('min_wbal', 'kJ') ?> (<?= $wval('min_wbal_pct', '%') ?>)</strong> · W' initial: <strong><?= $cpm ? round($cpm['wp']/1000, 1) . ' kJ' : '20.0 kJ' ?></strong>
@@ -3437,7 +3491,7 @@ if ($p === 'activity') {
                       <td class="tabular-nums text-xs"><?= !empty($iv['ef']) ? n($iv['ef'], 2) : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['vi']) ? n($iv['vi'], 2) : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= n($iv['kj'] ?? 0) ?></td>
-                      <?php if ($lapSource === 'manual'): ?><td><button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="deleteLap(<?= (int)$iv['id'] ?>)">🗑</button></td><?php endif; ?>
+                      <?php if ($lapSource === 'manual'): ?><td><button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="deleteLap(<?= (int)$iv['id'] ?>)"><?= ico('trash') ?></button></td><?php endif; ?>
                     </tr>
                   <?php endforeach; ?>
                 </tbody>
@@ -3457,7 +3511,7 @@ if ($p === 'activity') {
         <!-- Bloc Puissance WKO5 -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 flex items-center justify-between">
-            <span>⚡ Puissance & Anaérobie</span>
+            <span><?= ico('bolt') ?> Puissance & Anaérobie</span>
             <span>1 Hz</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -3487,7 +3541,7 @@ if ($p === 'activity') {
         <!-- Bloc W'bal Batterie -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-purple-500 flex items-center justify-between">
-            <span>🔋 Réserve W'bal</span>
+            <span><?= ico('battery') ?> Réserve W'bal</span>
             <span>Skiba</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -3517,7 +3571,7 @@ if ($p === 'activity') {
         <!-- Bloc Pédalage & Vitesse -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-emerald-500 flex items-center justify-between">
-            <span>🚀 Vitesse & Pédalage</span>
+            <span><?= ico('gauge') ?> Vitesse & Pédalage</span>
             <span>Télémétrie</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -3543,7 +3597,7 @@ if ($p === 'activity') {
         <!-- Bloc Cardio & Découplage -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-rose-500 flex items-center justify-between">
-            <span>💓 Cardio & Efficacité</span>
+            <span><?= ico('heart') ?> Cardio & Efficacité</span>
             <span>Physiologie</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -3599,7 +3653,7 @@ if ($p === 'activity') {
             <?php endif; ?>
           </header>
           <section class="p-4">
-            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('pfcCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('pfcCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="chartPowerHrTime"></canvas></div>
           </section>
         </div>
@@ -3615,7 +3669,7 @@ if ($p === 'activity') {
             </p>
           </header>
           <section class="p-4">
-            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('driftCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('driftCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="chartPowerHrDrift"></canvas></div>
           </section>
         </div>
@@ -3792,7 +3846,7 @@ if ($p === 'activity') {
       <div class="card">
         <section class="p-4 flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0">
-            <h3 class="text-base font-semibold">🎯 <?= t('FTP estimée') ?> : <span class="text-primary"><?= n($ftpEst) ?> W</span>
+            <h3 class="text-base font-semibold"><?= ico('target') ?> <?= t('FTP estimée') ?> : <span class="text-primary"><?= n($ftpEst) ?> W</span>
               <?php if ($newRec20): ?><span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ml-1"><?= t('Nouveau record 20 min') ?></span><?php endif; ?>
             </h3>
             <p class="text-xs text-muted-foreground">
@@ -3824,7 +3878,7 @@ if ($p === 'activity') {
             <p class="text-xs text-muted-foreground">Comparaison de vos meilleurs efforts de la séance face à votre enveloppe de saison</p>
           </header>
           <section class="p-4">
-            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('mmpCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('mmpCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="mmpCompare"></canvas></div>
           </section>
         </div>
@@ -3843,7 +3897,7 @@ if ($p === 'activity') {
             <?php endif; ?>
           </header>
           <section class="p-4">
-            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('zonesCard')" title="Graphique en pleine page">⛶ Plein écran</button></div>
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('zonesCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="zonesChart"></canvas></div>
           </section>
         </div>
@@ -5606,16 +5660,16 @@ if ($p === 'calendar') {
             default => 'border-l-purple-500 bg-purple-500/10 hover:bg-purple-500/15 dark:text-purple-100 text-purple-950',
         };
         $ico = match ($a['sport']) {
-            'ride' => '🚴', 'run' => '🏃', 'swim' => '🏊',
-            default => '⚡',
+            'ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'),
+            default => ico('bolt'),
         };
         $titleSize = $big ? 'text-sm' : 'text-xs';
         $out = '<a href="?p=activity&id=' . h($a['id']) . '" class="block p-2 rounded-lg border-l-[3px] ' . $color . ' transition shadow-2xs">';
         $out .= '<div class="flex items-center justify-between font-semibold leading-snug ' . $titleSize . '"><span class="truncate">' . $ico . ' ' . h($a['name'] ?: $a['type']) . '</span>'
               . '<span class="shrink-0 rounded-full bg-background/70 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">' . round((float)($a['tss'] ?? 0)) . '</span></div>';
         $met = '<span>⏱ ' . fmt_dur((int)$a['duration']) . '</span>';
-        if (!empty($a['distance'])) $met .= '<span>📏 ' . round((float)$a['distance'] / 1000, 1) . ' km</span>';
-        if (!empty($a['elev'])) $met .= '<span>⛰ ' . round((float)$a['elev']) . ' m</span>';
+        if (!empty($a['distance'])) $met .= '<span>' . ico('ruler') . ' ' . round((float)$a['distance'] / 1000, 1) . ' km</span>';
+        if (!empty($a['elev'])) $met .= '<span>' . ico('mountain') . ' ' . round((float)$a['elev']) . ' m</span>';
         $out .= '<div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 opacity-90 tabular-nums ' . ($big ? 'text-sm' : 'text-[12px]') . '">' . $met . '</div>';
         $extra = $a['sport'] === 'run'
             ? 'allure ' . pace($a['avg_speed'] ? (float)$a['avg_speed'] : null) . '/km'
@@ -5624,7 +5678,7 @@ if ($p === 'calendar') {
         if ($extra !== '') $out .= '<div class="text-[11px] opacity-75 tabular-nums mt-0.5">' . h($extra) . '</div>';
         if (isset($cmpByAct[$a['id']])):
             $ca = $cmpByAct[$a['id']];
-            $out .= '<div class="mt-1 inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ' . $lvlChip(['level' => $ca['level']]) . '">🎯 ' . (int)$ca['score'] . ' % du plan</div>';
+            $out .= '<div class="mt-1 inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ' . $lvlChip(['level' => $ca['level']]) . '">' . ico('target') . ' ' . (int)$ca['score'] . ' % du plan</div>';
         endif;
         return $out . '</a>';
     };
@@ -5644,16 +5698,16 @@ if ($p === 'calendar') {
         $out .= '<button type="button" class="absolute right-1 top-1 hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted group-hover/pl:flex" onclick="deletePlanned(' . (int)$pl['id'] . ')" title="Supprimer la séance planifiée" aria-label="Supprimer">✕</button>';
         if ($canDrag) {
             $mtTitle = h(json_encode((string)$pl['title'], JSON_UNESCAPED_UNICODE));
-            $out .= '<button type="button" class="absolute bottom-1 right-1 flex size-6 items-center justify-center rounded text-xs text-muted-foreground transition hover:bg-muted" onclick="calStartMove(\'plan\', ' . (int)$pl['id'] . ', ' . $mtTitle . ')" title="Déplacer vers un autre jour (touche le jour de destination ensuite)" aria-label="Déplacer">✥</button>';
+            $out .= '<button type="button" class="absolute bottom-1 right-1 flex size-6 items-center justify-center rounded text-xs text-muted-foreground transition hover:bg-muted" onclick="calStartMove(\'plan\', ' . (int)$pl['id'] . ', ' . $mtTitle . ')" title="Déplacer vers un autre jour (touche le jour de destination ensuite)" aria-label="Déplacer">' . ico('plus') . '</button>';
         }
         if (isset($gmPushed[(int)$pl['id']])) {
             $out .= '<span class="absolute left-1 top-1 flex size-5 items-center justify-center rounded font-bold text-[11px] group-hover/pl:hidden" style="color:#007cc3" title="Planifiée sur Garmin Connect (calendrier → montre à la synchro)">◉</span>';
         }
         if ($hasStruct) {
-            $out .= '<a href="?p=workouts&plan=' . (int)$pl['id'] . '" class="block truncate pr-8 font-semibold hover:underline" title="Ouvrir dans le builder">🧩 ' . h($pl['title']) . '</a>'
+            $out .= '<a href="?p=workouts&plan=' . (int)$pl['id'] . '" class="block truncate pr-8 font-semibold hover:underline" title="Ouvrir dans le builder">' . ico('grid') . ' ' . h($pl['title']) . '</a>'
                   . '<div class="mt-1">' . workout_mini_svg(json_decode($pl['profile'], true) ?: [], ($pl['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power', 160, 26) . '</div>';
         } else {
-            $out .= '<div class="truncate pr-8 font-semibold text-muted-foreground">📝 ' . h($pl['title']) . '</div>';
+            $out .= '<div class="truncate pr-8 font-semibold text-muted-foreground">' . ico('pen') . ' ' . h($pl['title']) . '</div>';
         }
         $out .= '<div class="mt-1 flex items-center justify-between text-muted-foreground tabular-nums ' . ($big ? 'text-sm' : 'text-xs') . '"><span>⏱ ' . fmt_dur((int)$pl['duration']) . '</span><span class="font-bold">' . round((float)$pl['tss']) . ' TSS</span></div>';
         $cp = $cmpByPlan[$pl['id']] ?? null;
@@ -5671,10 +5725,10 @@ if ($p === 'calendar') {
             return '<span class="inline-flex items-center gap-1 rounded-md bg-muted/60 border border-border/60 px-1.5 py-0.5 tabular-nums text-[11px]"><span aria-hidden="true">' . $ico . '</span>' . ($v !== null && $v !== '' ? $v . $unit : '–') . '</span>';
         };
         return '<div class="mb-2 flex flex-wrap items-center gap-1">'
-            . $cell('💤', !empty($w['sleep_sec']) ? round((float)$w['sleep_sec'] / 3600, 1) : null, 'h')
-            . $cell('❤️', !empty($w['hrv']) ? round((float)$w['hrv']) : null, ' ms')
-            . $cell('🫀', !empty($w['resting_hr']) ? round((float)$w['resting_hr']) : null, ' bpm')
-            . $cell('⚖️', !empty($w['weight']) ? round((float)$w['weight'], 1) : null, ' kg')
+            . $cell(ico('moon'), !empty($w['sleep_sec']) ? round((float)$w['sleep_sec'] / 3600, 1) : null, 'h')
+            . $cell(ico('heart'), !empty($w['hrv']) ? round((float)$w['hrv']) : null, ' ms')
+            . $cell(ico('pulse'), !empty($w['resting_hr']) ? round((float)$w['resting_hr']) : null, ' bpm')
+            . $cell(ico('scale'), !empty($w['weight']) ? round((float)$w['weight'], 1) : null, ' kg')
             . '</div>';
     };
 
@@ -5713,7 +5767,7 @@ if ($p === 'calendar') {
         $title = h((string)$rr['name']) . ' · ' . h($prio) . ($notes !== '' ? ' — ' . h($notes) : '');
         $confirm = addslashes(t('Supprimer cette course ?'));
         return '<div class="group/race relative flex items-center gap-1.5 rounded-lg border-l-[3px] border border-border/60 px-2 py-1 ' . $col . '" title="' . $title . '">'
-            . '<span aria-hidden="true" class="shrink-0 text-sm">🏁</span>'
+            . '<span aria-hidden="true" class="shrink-0 text-sm">' . ico('flag') . '</span>'
             . '<span class="min-w-0 flex-1 truncate text-xs font-bold">' . $ico . ' ' . h((string)$rr['name']) . '</span>'
             . (!empty($rr['distance']) ? '<span class="shrink-0 text-[11px] tabular-nums opacity-80">' . n((float)$rr['distance'], 1) . ' km</span>' : '')
             . '<span class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-black">' . h($prio) . '</span>'
@@ -5745,8 +5799,8 @@ if ($p === 'calendar') {
           </div>
         </div>
         <div class="flex items-center gap-2">
-          <button class="btn" data-size="sm" onclick="openRaceModal()">🏁 <?= t('Course') ?></button>
-          <button class="btn" data-size="sm" onclick="openNoteModal()">📝 <?= t('Note') ?></button>
+          <button class="btn" data-size="sm" onclick="openRaceModal()"><?= ico('flag') ?> <?= t('Course') ?></button>
+          <button class="btn" data-size="sm" onclick="openNoteModal()"><?= ico('pen') ?> <?= t('Note') ?></button>
           <button class="btn" data-size="sm" onclick="openWorkoutModal()">＋ <?= t('Planifier') ?></button>
         </div>
       </div>
@@ -5771,7 +5825,7 @@ if ($p === 'calendar') {
       ?>
       <?php if ($calLib || $calCats): ?>
       <details class="rounded-xl border bg-muted/30" id="woBank">
-        <summary class="cursor-pointer select-none px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">🏋️ Banque de séances <span class="text-primary"><?= count($calLib) ?></span> — glisse une séance sur un jour pour la planifier</summary>
+        <summary class="cursor-pointer select-none px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-muted-foreground"><?= ico('layers') ?> Banque de séances <span class="text-primary"><?= count($calLib) ?></span> — glisse une séance sur un jour pour la planifier</summary>
         <div class="px-3.5 pb-3 space-y-2">
           <div class="flex flex-wrap items-center gap-2">
             <input type="search" id="bankSearch" class="input h-8 min-w-44 flex-1 text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
@@ -5783,12 +5837,12 @@ if ($p === 'calendar') {
             <details class="bank-folder group rounded-lg border bg-background" data-cat="<?= h($gName) ?>" open>
               <summary class="cursor-pointer select-none list-none px-2.5 py-1.5 text-sm font-medium flex items-center gap-2 [&::-webkit-details-marker]:hidden">
                 <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
-                <span class="min-w-0 truncate"><?= $isNone ? '📂' : '📁' ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
+                <span class="min-w-0 truncate"><?= $isNone ? ico('folder') : ico('folder-open') ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
                 <span class="bank-count text-xs text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
                 <span class="flex-1"></span>
                 <?php if (!$isNone): ?>
-                <button type="button" class="bank-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>">✏</button>
-                <button type="button" class="bank-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">🗑</button>
+                <button type="button" class="bank-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>><?= ico('pen') ?></button>
+                <button type="button" class="bank-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">><?= ico('trash') ?></button>
                 <?php endif; ?>
               </summary>
               <div class="flex flex-wrap gap-2 px-2.5 pb-2.5">
@@ -5798,13 +5852,13 @@ if ($p === 'calendar') {
                      onclick="if (!window.__calJustDragged) location.href='?p=workouts&id=<?= (int)$cw['id'] ?>'"
                      title="<?= h(t('Cliquer : ouvrir dans le builder · Glisser : planifier sur un jour')) ?>">
                   <div class="flex items-start gap-1">
-                    <div class="min-w-0 flex-1 truncate font-semibold">🧩 <?= h((string)$cw['name']) ?></div>
+                    <div class="min-w-0 flex-1 truncate font-semibold"><?= ico('grid') ?> <?= h((string)$cw['name']) ?></div>
                     <details class="wo-move relative shrink-0" data-movemenu>
-                      <summary class="cursor-pointer select-none list-none rounded px-1 leading-4 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>" onclick="event.stopPropagation()">📁</summary>
+                      <summary class="cursor-pointer select-none list-none rounded px-1 leading-4 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>" onclick="event.stopPropagation()><?= ico('folder-open') ?></summary>
                       <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md" onclick="event.stopPropagation()">
                         <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
                         <?php foreach ($calGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
-                        <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="bankMove(<?= (int)$cw['id'] ?>, this)"><?= $mName === '' ? '📂 ' . t('Sans rubrique') : '📁 ' . h($mName) ?></button>
+                        <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="bankMove(<?= (int)$cw['id'] ?>, this)"><?= $mName === '' ? ico('folder') . ' ' . t('Sans rubrique') : ico('folder-open') . ' ' . h($mName) ?></button>
                         <?php endforeach; ?>
                         <button type="button" class="block w-full rounded px-2 py-1 text-left text-xs font-medium text-primary hover:bg-muted" data-cat="__new__" onclick="bankMove(<?= (int)$cw['id'] ?>, this)">＋ <?= t('Nouvelle rubrique…') ?></button>
                       </div>
@@ -5814,7 +5868,7 @@ if ($p === 'calendar') {
                   <div class="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
                     <span>⏱ <?= fmt_dur((int)$cw['duration']) ?></span><span class="font-bold text-foreground"><?= n((float)$cw['tss']) ?> TSS</span>
                   </div>
-                  <button type="button" class="mt-1.5 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] hover:bg-muted" onclick="event.stopPropagation(); calStartMove('wo', <?= (int)$cw['id'] ?>, <?= h(json_encode((string)$cw['name'], JSON_UNESCAPED_UNICODE)) ?>)">📅 <?= t('Planifier un jour') ?></button>
+                  <button type="button" class="mt-1.5 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] hover:bg-muted" onclick="event.stopPropagation(); calStartMove('wo', <?= (int)$cw['id'] ?>, <?= h(json_encode((string)$cw['name'], JSON_UNESCAPED_UNICODE)) ?>)">><?= ico('calendar') ?> <?= t('Planifier un jour') ?></button>
                 </div>
                 <?php endforeach; ?>
               </div>
@@ -5887,9 +5941,9 @@ if ($p === 'calendar') {
             <div><p class="text-xs text-muted-foreground">Forme / Fraîcheur (PMC)</p><p class="font-bold tabular-nums"><?= n($pmWRow['ctl'], 1) ?> · <?= sprintf('%+.0f', $pmWRow['tsb']) ?></p></div>
             <?php endif; ?>
             <?php if ($wTssPlan > 0): ?><div><p class="text-xs text-muted-foreground">Charge planifiée</p><p class="font-semibold text-sky-600 dark:text-sky-400 tabular-nums"><?= round($wTssPlan) ?> TSS</p></div><?php endif; ?>
-            <?php if ($wt['ride'] > 0): ?><div class="text-sky-600 dark:text-sky-400"><p class="text-xs opacity-80">🚴 Vélo</p><p class="font-semibold tabular-nums"><?= round($wt['ride'] / 1000, 1) ?> km (<?= fmt_dur($wt['rideT']) ?>)</p></div><?php endif; ?>
-            <?php if ($wt['run'] > 0): ?><div class="text-emerald-600 dark:text-emerald-400"><p class="text-xs opacity-80">🏃 Course</p><p class="font-semibold tabular-nums"><?= round($wt['run'] / 1000, 1) ?> km (<?= fmt_dur($wt['runT']) ?>)</p></div><?php endif; ?>
-            <?php if ($wt['swim'] > 0): ?><div class="text-cyan-600 dark:text-cyan-400"><p class="text-xs opacity-80">🏊 Natation</p><p class="font-semibold tabular-nums"><?= round($wt['swim']) ?> m</p></div><?php endif; ?>
+            <?php if ($wt['ride'] > 0): ?><div class="text-sky-600 dark:text-sky-400"><p class="text-xs opacity-80"><?= ico('bike') ?> Vélo</p><p class="font-semibold tabular-nums"><?= round($wt['ride'] / 1000, 1) ?> km (<?= fmt_dur($wt['rideT']) ?>)</p></div><?php endif; ?>
+            <?php if ($wt['run'] > 0): ?><div class="text-emerald-600 dark:text-emerald-400"><p class="text-xs opacity-80"><?= ico('run') ?> Course</p><p class="font-semibold tabular-nums"><?= round($wt['run'] / 1000, 1) ?> km (<?= fmt_dur($wt['runT']) ?>)</p></div><?php endif; ?>
+            <?php if ($wt['swim'] > 0): ?><div class="text-cyan-600 dark:text-cyan-400"><p class="text-xs opacity-80"><?= ico('swim') ?> Natation</p><p class="font-semibold tabular-nums"><?= round($wt['swim']) ?> m</p></div><?php endif; ?>
           </div>
         </div>
       </div>
@@ -5957,9 +6011,9 @@ if ($p === 'calendar') {
                 <div class="space-y-2 text-xs">
                   <div class="flex items-center justify-between gap-1"><span class="text-muted-foreground">Volume</span><span class="font-bold tabular-nums"><?= fmt_dur($weekDuration) ?></span></div>
                   <?php if ($weekTssPlan > 0): ?><div class="flex items-center justify-between gap-1"><span class="text-muted-foreground">Prévu</span><span class="font-semibold text-sky-600 dark:text-sky-400 tabular-nums"><?= round($weekTssPlan) ?> TSS</span></div><?php endif; ?>
-                  <?php if ($weekDistRide > 0): ?><div class="flex items-center justify-between gap-1 text-sky-600 dark:text-sky-400"><span>🚴</span><span class="font-semibold tabular-nums"><?= round($weekDistRide / 1000, 1) ?> km</span></div><?php endif; ?>
-                  <?php if ($weekDistRun > 0): ?><div class="flex items-center justify-between gap-1 text-emerald-600 dark:text-emerald-400"><span>🏃</span><span class="font-semibold tabular-nums"><?= round($weekDistRun / 1000, 1) ?> km</span></div><?php endif; ?>
-                  <?php if ($weekDistSwim > 0): ?><div class="flex items-center justify-between gap-1 text-cyan-600 dark:text-cyan-400"><span>🏊</span><span class="font-semibold tabular-nums"><?= round($weekDistSwim) ?> m</span></div><?php endif; ?>
+                  <?php if ($weekDistRide > 0): ?><div class="flex items-center justify-between gap-1 text-sky-600 dark:text-sky-400"><span><?= ico('bike') ?></span><span class="font-semibold tabular-nums"><?= round($weekDistRide / 1000, 1) ?> km</span></div><?php endif; ?>
+                  <?php if ($weekDistRun > 0): ?><div class="flex items-center justify-between gap-1 text-emerald-600 dark:text-emerald-400"><span><?= ico('run') ?></span><span class="font-semibold tabular-nums"><?= round($weekDistRun / 1000, 1) ?> km</span></div><?php endif; ?>
+                  <?php if ($weekDistSwim > 0): ?><div class="flex items-center justify-between gap-1 text-cyan-600 dark:text-cyan-400"><span><?= ico('swim') ?></span><span class="font-semibold tabular-nums"><?= round($weekDistSwim) ?> m</span></div><?php endif; ?>
                 </div>
                 <?php if ($pmRow): ?>
                 <div class="mt-2 grid grid-cols-3 gap-1 border-t border-border/60 pt-2 text-center">
@@ -6047,7 +6101,7 @@ if ($p === 'calendar') {
         if (wasActive) setTimeout(() => { window.__calJustDragged = false; }, 200); else window.__calJustDragged = false;
       }
 
-      /* ---- Mode "jour cible" (secours mobile / précision) : tap sur ✥ ou 📅 puis tap sur le jour ---- */
+      /* ---- Mode "jour cible" (secours mobile / précision) : tap sur Déplacer puis tap sur le jour ---- */
       let move = null;   // {type, id, title}
       const bar = document.createElement('div');
       bar.id = 'calMoveBar';
@@ -6216,10 +6270,10 @@ if ($p === 'workouts') {
       <div class="flex flex-wrap items-center gap-2">
         <select id="woTemplates" class="select h-8 w-56 text-sm" aria-label="Modèles"></select>
         <button type="button" id="woNew" class="btn" data-variant="outline" data-size="sm">Nouveau</button>
-        <button type="button" id="woSave" class="btn" data-size="sm">💾 Enregistrer</button>
-        <button type="button" id="woPlanBtn" class="btn" data-variant="outline" data-size="sm">📅 Planifier</button>
-        <button type="button" id="woExportBtn" class="btn" data-variant="outline" data-size="sm">⬇ Exporter</button>
-        <button type="button" id="woImportBtn" class="btn" data-variant="outline" data-size="sm" title="Importer des séances au format JSON intervals.icu (plusieurs fichiers possibles)">⬆ Importer JSON</button>
+        <button type="button" id="woSave" class="btn" data-size="sm"><?= ico('save') ?> Enregistrer</button>
+        <button type="button" id="woPlanBtn" class="btn" data-variant="outline" data-size="sm"><?= ico('calendar') ?> Planifier</button>
+        <button type="button" id="woExportBtn" class="btn" data-variant="outline" data-size="sm"><?= ico('download') ?> Exporter</button>
+        <button type="button" id="woImportBtn" class="btn" data-variant="outline" data-size="sm" title="Importer des séances au format JSON intervals.icu (plusieurs fichiers possibles)><?= ico('upload') ?> Importer JSON</button>
         <input type="file" id="woImportFile" accept=".json,application/json" multiple class="hidden">
       </div>
     </div>
@@ -6235,12 +6289,12 @@ if ($p === 'workouts') {
           <section class="space-y-3 p-4">
             <div class="grid grid-cols-3 gap-3">
               <div class="col-span-2"><label class="text-xs font-medium">Nom</label><input id="woName" class="input text-sm" maxlength="80" placeholder="Ex : Sweet Spot 3×15"></div>
-              <div><label class="text-xs font-medium">Discipline</label><select id="woSport" class="select text-sm"><option value="ride">🚴 Vélo</option><option value="run">🏃 Course</option></select></div>
+              <div><label class="text-xs font-medium">Discipline</label><select id="woSport" class="select text-sm"><option value="ride">Vélo</option><option value="run">Course</option></select></div>
             </div>
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div class="flex items-center gap-1" role="group" aria-label="Mode de cible">
-                <button type="button" class="btn" data-size="sm" data-mode="power">⚡ Puissance</button>
-                <button type="button" class="btn" data-size="sm" data-mode="hr" data-variant="outline">❤️ Fréquence cardiaque</button>
+                <button type="button" class="btn" data-size="sm" data-mode="power"><?= ico('bolt') ?> Puissance</button>
+                <button type="button" class="btn" data-size="sm" data-mode="hr" data-variant="outline"><?= ico('heart') ?> Fréquence cardiaque</button>
               </div>
               <div class="flex items-center gap-1" role="group" aria-label="Unité">
                 <button type="button" class="btn" data-size="sm" data-unit="pct">% FTP</button>
@@ -6260,7 +6314,7 @@ if ($p === 'workouts') {
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-add="rest">＋ Récup</button>
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-add="steady">＋ Palier</button>
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-add="cooldown">＋ Retour au calme</button>
-              <button type="button" class="btn" data-size="sm" data-add="repeat">🔁 Bloc répété</button>
+              <button type="button" class="btn" data-size="sm" data-add="repeat"><?= ico('repeat') ?> Bloc répété</button>
             </div>
           </header>
           <section class="p-4"><div id="woSteps" class="space-y-2"></div></section>
@@ -6306,12 +6360,12 @@ if ($p === 'workouts') {
         <details class="lib-folder group rounded-xl border bg-background" data-cat="<?= h($gName) ?>" open>
           <summary class="cursor-pointer select-none list-none px-3 py-2 text-sm font-semibold flex items-center gap-2 rounded-xl hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
             <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
-            <span class="min-w-0 truncate"><?= $isNone ? '📂' : '📁' ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
+            <span class="min-w-0 truncate"><?= $isNone ? ico('folder') : ico('folder-open') ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
             <span class="bank-count text-xs font-normal text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
             <span class="flex-1"></span>
             <?php if (!$isNone): ?>
-            <button type="button" class="lib-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>">✏</button>
-            <button type="button" class="lib-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">🗑</button>
+            <button type="button" class="lib-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>><?= ico('pen') ?></button>
+            <button type="button" class="lib-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">><?= ico('trash') ?></button>
             <?php endif; ?>
           </summary>
           <div class="grid gap-4 px-3 pb-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -6320,18 +6374,18 @@ if ($p === 'workouts') {
                  draggable="true" data-wo-id="<?= (int)$w['id'] ?>"
                  data-search="<?= h(mb_strtolower((string)$w['name'])) ?> <?= h(mb_strtolower($gName)) ?>">
               <div class="flex items-start justify-between gap-2">
-                <a href="?p=workouts&id=<?= (int)$w['id'] ?>" class="min-w-0 flex-1 truncate font-semibold leading-tight hover:underline"><?= $w['sport'] === 'run' ? '🏃' : '🚴' ?> <?= h($w['name']) ?></a>
+                <a href="?p=workouts&id=<?= (int)$w['id'] ?>" class="min-w-0 flex-1 truncate font-semibold leading-tight hover:underline"><?= $w['sport'] === 'run' ? ico('run') : ico('bike') ?> <?= h($w['name']) ?></a>
                 <details class="wo-move relative shrink-0" data-movemenu>
-                  <summary class="cursor-pointer select-none list-none rounded px-1 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>">📁</summary>
+                  <summary class="cursor-pointer select-none list-none rounded px-1 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>><?= ico('folder-open') ?></summary>
                   <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
                     <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
                     <?php foreach ($libGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
-                    <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="libMove(<?= (int)$w['id'] ?>, this)"><?= $mName === '' ? '📂 ' . t('Sans rubrique') : '📁 ' . h($mName) ?></button>
+                    <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="libMove(<?= (int)$w['id'] ?>, this)"><?= $mName === '' ? ico('folder') . ' ' . t('Sans rubrique') : ico('folder-open') . ' ' . h($mName) ?></button>
                     <?php endforeach; ?>
                     <button type="button" class="block w-full rounded px-2 py-1 text-left text-xs font-medium text-primary hover:bg-muted" data-cat="__new__" onclick="libMove(<?= (int)$w['id'] ?>, this)">＋ <?= t('Nouvelle rubrique…') ?></button>
                   </div>
                 </details>
-                <span class="badge shrink-0" data-variant="secondary"><?= $w['mode'] === 'hr' ? '❤️ FC' : '⚡ Watts' ?></span>
+                <span class="badge shrink-0" data-variant="secondary"><?= $w['mode'] === 'hr' ? ico('heart') . ' FC' : ico('bolt') . ' Watts' ?></span>
               </div>
               <?= workout_mini_svg(json_decode($w['profile'] ?: '[]', true) ?: [], $w['mode'], 240, 44) ?>
               <div class="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
@@ -6339,9 +6393,9 @@ if ($p === 'workouts') {
               </div>
               <div class="flex gap-1 pt-1">
                 <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>"><?= t('Ouvrir') ?></a>
-                <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>#plan">📅 <?= t('Planifier') ?></a>
+                <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>#plan"><?= ico('calendar') ?> <?= t('Planifier') ?></a>
                 <span class="flex-1"></span>
-                <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="<?= t('Supprimer') ?>" aria-label="<?= t('Supprimer') ?>" onclick="deleteWorkout(<?= (int)$w['id'] ?>)">🗑</button>
+                <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="<?= t('Supprimer') ?>" aria-label="<?= t('Supprimer') ?>" onclick="deleteWorkout(<?= (int)$w['id'] ?>)">><?= ico('trash') ?></button>
               </div>
             </div>
           <?php endforeach; ?>
@@ -6365,10 +6419,10 @@ if ($p === 'workouts') {
           <textarea id="woText" class="textarea font-mono text-xs" rows="12" readonly></textarea>
           <div class="flex flex-wrap gap-2">
             <button type="button" class="btn" data-size="sm" id="woCopy">Copier le texte</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlTxt">⬇ .txt</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlZwo">⬇ .zwo (Zwift)</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlMrc">⬇ .mrc (% FTP)</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlErg">⬇ .erg (watts)</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlTxt"><?= ico('download') ?> .txt</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlZwo"><?= ico('download') ?> .zwo (Zwift)</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlMrc"><?= ico('download') ?> .mrc (% FTP)</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlErg"><?= ico('download') ?> .erg (watts)</button>
           </div>
         </section>
       </div>
@@ -6594,8 +6648,8 @@ if ($p === 'admin') {
           <td class="whitespace-nowrap text-right">
             <?php if (!$self): ?>
               <button type="button" class="btn" data-size="sm" data-variant="outline" onclick="adminAct('admin_toggle', <?= (int)$u['id'] ?>)"><?= $u['active'] ? 'Désactiver' : 'Réactiver' ?></button>
-              <button type="button" class="btn" data-size="sm" data-variant="outline" title="Générer un lien de réinitialisation de mot de passe (valable 24 h)" onclick="adminResetPw(<?= (int)$u['id'] ?>)">🔑 Mot de passe</button>
-              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer le compte et ses données" aria-label="Supprimer" onclick="if (confirm('Supprimer ce compte et TOUTES ses données ?')) adminAct('admin_delete', <?= (int)$u['id'] ?>)">🗑</button>
+              <button type="button" class="btn" data-size="sm" data-variant="outline" title="Générer un lien de réinitialisation de mot de passe (valable 24 h)" onclick="adminResetPw(<?= (int)$u['id'] ?>)"><?= ico('key') ?> Mot de passe</button>
+              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer le compte et ses données" aria-label="Supprimer" onclick="if (confirm('Supprimer ce compte et TOUTES ses données ?')) adminAct('admin_delete', <?= (int)$u['id'] ?>)">><?= ico('trash') ?></button>
             <?php endif; ?>
           </td>
         </tr>
@@ -6804,14 +6858,14 @@ if ($p === 'coach_athlete') {
       <?php if (!$acts): ?><p class="p-4 text-sm text-muted-foreground"><?= t('Aucune séance enregistrée.') ?></p>
       <?php else: ?>
       <div class="table-container border-0"><table class="table">
-        <thead><tr><th><?= t('Date') ?></th><th><?= t('Séance') ?></th><th><?= t('Durée') ?></th><th><?= t('Dist.') ?></th><th><?= t('Charge') ?></th><th>IF</th><th><?= t('Puiss./Allure') ?></th><th>💬</th></tr></thead>
+        <thead><tr><th><?= t('Date') ?></th><th><?= t('Séance') ?></th><th><?= t('Durée') ?></th><th><?= t('Dist.') ?></th><th><?= t('Charge') ?></th><th>IF</th><th><?= t('Puiss./Allure') ?></th><th><?= ico('chat') ?></th></tr></thead>
         <tbody>
         <?php $cmtsAll = coach_comment_list($aid) ?: []; $cmtsByAct = [];
         foreach ($cmtsAll as $cq) $cmtsByAct[(string)$cq['activity_id']][] = $cq; ?>
         <?php foreach ($acts as $a): ?>
           <tr>
             <td class="whitespace-nowrap text-xs text-muted-foreground"><?= h(substr((string)$a['date'], 0, 10)) ?></td>
-            <td><div class="font-medium text-sm"><a class="hover:underline" href="?p=coach_activity&aid=<?= $aid ?>&id=<?= h((string)$a['id']) ?>"><?= !empty($cmtsByAct[(string)$a['id']]) ? '💬 ' : '' ?><?= h((string)($a['name'] ?: $a['type'])) ?></a></div><div class="mt-0.5"><?= sport_badge((string)$a['sport'], (string)$a['type']) ?></div></td>
+            <td><div class="font-medium text-sm"><a class="hover:underline" href="?p=coach_activity&aid=<?= $aid ?>&id=<?= h((string)$a['id']) ?>"><?= !empty($cmtsByAct[(string)$a['id']]) ? ico('chat') . ' ' : '' ?><?= h((string)($a['name'] ?: $a['type'])) ?></a></div><div class="mt-0.5"><?= sport_badge((string)$a['sport'], (string)$a['type']) ?></div></td>
             <td class="tabular-nums text-xs"><?= fmt_dur((int)$a['duration']) ?></td>
             <td class="tabular-nums text-xs"><?= $a['distance'] ? n($a['distance'] / 1000, 1) . ' km' : '–' ?></td>
             <td><?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?></td>
@@ -6899,7 +6953,7 @@ if ($p === 'coach_athlete') {
         <?php foreach ($plans as $pl): ?>
           <tr>
             <td class="whitespace-nowrap text-xs text-muted-foreground"><?= h(date('d/m', strtotime((string)$pl['date']))) ?></td>
-            <td><div class="font-medium text-sm"><?= !empty($pl['structure']) ? '🧩 ' : '' ?><?= h((string)$pl['title']) ?></div><div class="mt-0.5"><?= sport_badge((string)$pl['sport']) ?></div></td>
+            <td><div class="font-medium text-sm"><?= !empty($pl['structure']) ? ico('grid') . ' ' : '' ?><?= h((string)$pl['title']) ?></div><div class="mt-0.5"><?= sport_badge((string)$pl['sport']) ?></div></td>
             <td class="tabular-nums text-xs"><?= $pl['duration'] ? fmt_dur((int)$pl['duration']) : '–' ?></td>
             <td class="tabular-nums text-xs"><?= $pl['tss'] !== null && (float)$pl['tss'] > 0 ? n((float)$pl['tss'], 0) : '–' ?></td>
             <td class="text-xs text-muted-foreground"><?= $pl['notes'] ? h((string)$pl['notes']) : '–' ?></td>
@@ -6931,7 +6985,7 @@ if ($p === 'coach_athlete') {
         <?php if ($libJs): ?>
         <div class="col-span-2 md:col-span-4 space-y-1">
           <details class="rounded-lg border bg-muted/30 group" open>
-            <summary class="cursor-pointer select-none list-none px-3 py-2 text-xs font-bold uppercase tracking-wider text-muted-foreground [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span> 📚 <?= t('Bibliothèque de séances structurées') ?> <span class="text-primary"><?= count($libJs) ?></span> — <?= t('touche une séance pour remplir le formulaire') ?></summary>
+            <summary class="cursor-pointer select-none list-none px-3 py-2 text-xs font-bold uppercase tracking-wider text-muted-foreground [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span> <?= ico('book') ?> <?= t('Bibliothèque de séances structurées') ?> <span class="text-primary"><?= count($libJs) ?></span> — <?= t('touche une séance pour remplir le formulaire') ?></summary>
             <div class="px-3 pb-3 space-y-2">
               <input type="search" id="coachLibSearch" class="input h-8 w-full text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
               <div id="coachLibTree" class="space-y-1.5">
@@ -6942,7 +6996,7 @@ if ($p === 'coach_athlete') {
                 <details class="coach-lib-folder group rounded-lg border bg-background" data-cat="<?= h($lgName) ?>" open>
                   <summary class="cursor-pointer select-none list-none px-2.5 py-1.5 text-sm font-medium flex items-center gap-2 [&::-webkit-details-marker]:hidden">
                     <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
-                    <span class="min-w-0 truncate"><?= $lgNone ? '📂' : '📁' ?> <?= $lgNone ? t('Sans rubrique') : h($lgName) ?></span>
+                    <span class="min-w-0 truncate"><?= $lgNone ? ico('folder') : ico('folder-open') ?> <?= $lgNone ? t('Sans rubrique') : h($lgName) ?></span>
                     <span class="coach-lib-count text-xs text-muted-foreground tabular-nums">(<?= count($lgIds) ?>)</span>
                   </summary>
                   <div class="flex flex-wrap gap-2 px-2.5 pb-2.5">
@@ -6965,7 +7019,7 @@ if ($p === 'coach_athlete') {
               </div>
             </div>
           </details>
-          <p class="text-[11px] text-muted-foreground"><?= t('Astuce : organise tes séances en rubriques depuis la page Entraînements (bouton ＋, renommage ✏, glisser-déposer).') ?></p>
+          <p class="text-[11px] text-muted-foreground"><?= t('Astuce : organise tes séances en rubriques depuis la page Entraînements (bouton +, renommage, glisser-déposer).') ?></p>
         </div>
         <div class="col-span-2 md:col-span-4 flex items-center gap-3">
           <div id="woSvg" class="w-40 shrink-0"></div>
@@ -7368,7 +7422,7 @@ if ($p === 'progress') {
         return sprintf('%s%s%s vs semaine précédente', $d > 0 ? '+' : ($d < 0 ? '−' : '='), n(abs($d), $dec), $unit);
     };
     $dfmt = fn(?string $d): string => $d ? date('d/m/y', strtotime($d)) : '–';
-    $feelLb = ['top' => 'Au top 💪', 'bien' => 'Bien 🙂', 'normal' => 'Normal 😐', 'dur' => 'Dur 😕', 'epuise' => 'Épuisé 🥵'];
+    $feelLb = ['top' => 'Au top', 'bien' => 'Bien', 'normal' => 'Normal', 'dur' => 'Dur', 'epuise' => 'Épuisé'];
     $gs = progress_goal_status();
 
     /* Volume annuel : heures et km par sport — année civile (1er janvier → 31 décembre), année sélectionnable */
@@ -7610,7 +7664,7 @@ if ($p === 'progress') {
             <?php
             stat_card('30 derniers jours', $eff['avg30'] !== null ? n($eff['avg30'], 1) : '–', 'TSS/RPE moyen');
             stat_card('30 j précédents', $eff['avgPrev'] !== null ? n($eff['avgPrev'], 1) : '–', 'comparaison');
-            stat_card('Tendance', $eff['delta'] !== null ? sprintf('%+.1f', $eff['delta']) : '–', $eff['delta'] !== null ? ($eff['delta'] > 0 ? 'en progression 🙂' : ($eff['delta'] < 0 ? 'en baisse — surveille' : 'stable')) : 'pas assez de données');
+            stat_card('Tendance', $eff['delta'] !== null ? sprintf('%+.1f', $eff['delta']) : '–', $eff['delta'] !== null ? ($eff['delta'] > 0 ? 'en progression' : ($eff['delta'] < 0 ? 'en baisse — surveille' : 'stable')) : 'pas assez de données');
             stat_card('Séances notées', (string)count($eff['vals']), 'avec TSS et RPE renseignés (90 j)');
             ?>
           </div>
@@ -7718,7 +7772,7 @@ if ($p === 'progress') {
         </header>
         <section class="p-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
           <?php if (!$alerts): ?>
-            <p class="text-sm text-muted-foreground col-span-full">Aucun signal d'alerte — charge et récupération sont cohérentes. 👌</p>
+            <p class="text-sm text-muted-foreground col-span-full">Aucun signal d'alerte — charge et récupération sont cohérentes.</p>
           <?php else: foreach ($alerts as $al): $sev = alert_sev($al['sev']); ?>
             <div class="rounded-lg border p-3 <?= $sev['box'] ?>">
               <div class="flex items-center gap-2 text-sm font-medium mb-1"><?= $sev['dot'] ?><?= h($al['title']) ?></div>
@@ -7800,8 +7854,8 @@ if ($p === 'settings') {
       </div>
 
       <div id="settingsTabs" class="flex w-fit gap-1 rounded-lg border p-1">
-        <button type="button" data-stab="params" class="rounded-md px-3 py-1.5 text-sm">⚙️ Paramètres</button>
-        <button type="button" data-stab="connexions" class="rounded-md px-3 py-1.5 text-sm">🔌 Connexions</button>
+        <button type="button" data-stab="params" class="rounded-md px-3 py-1.5 text-sm">Paramètres</button>
+        <button type="button" data-stab="connexions" class="rounded-md px-3 py-1.5 text-sm">Connexions</button>
       </div>
 
       <?php if (isset($_GET['purged'])): ?><div class="alert" data-variant="destructive"><h2>Base réinitialisée : toutes les données locales ont été supprimées.</h2></div><?php endif; ?>
@@ -7814,7 +7868,7 @@ if ($p === 'settings') {
       <?php endif; ?>
 
       <?php if (isset($_GET['welcome'])): ?>
-        <div class="alert"><h3>Bienvenue sur TRQ 👋</h3><p class="text-xs text-muted-foreground">Pour commencer : renseignez votre clé API intervals.icu et vos seuils ci-dessous, enregistrez, puis lancez « Synchroniser ». Vous pouvez aussi générer des données de démonstration depuis le tableau de bord.</p></div>
+        <div class="alert"><h3>Bienvenue sur TRQ</h3><p class="text-xs text-muted-foreground">Pour commencer : renseignez votre clé API intervals.icu et vos seuils ci-dessous, enregistrez, puis lancez « Synchroniser ». Vous pouvez aussi générer des données de démonstration depuis le tableau de bord.</p></div>
       <?php endif; ?>
 
       <?php if (isset($_GET['err'])): ?>
@@ -7824,7 +7878,7 @@ if ($p === 'settings') {
       <?php if (isset($_GET['garmin'])): ?>
         <?php if ((int)$_GET['garmin'] === 1): ?>
         <?php $gmAdmin = !auth_enabled() || ((current_user()['role'] ?? '') === 'admin'); ?>
-        <div class="alert"><h3>Compte Garmin Connect lié ✅</h3><p class="text-xs text-muted-foreground"><?= $gmAdmin ? "Reste 2 étapes : ① enregistrer l'URL du webhook (affichée dans la carte Garmin) sur les endpoints push du portail Garmin — c'est elle qui fera arriver séances, sommeil, FC repos et HRV ; ② « Envoyer (7 j) » pour pousser tes séances structurées vers la montre." : 'C\'est tout : Garmin enverra automatiquement tes séances et tes données de santé dès que ta montre se synchronise.' ?></p></div>
+        <div class="alert"><h3>Compte Garmin Connect lié ✓</h3><p class="text-xs text-muted-foreground"><?= $gmAdmin ? "Reste 2 étapes : ① enregistrer l'URL du webhook (affichée dans la carte Garmin) sur les endpoints push du portail Garmin — c'est elle qui fera arriver séances, sommeil, FC repos et HRV ; ② « Envoyer (7 j) » pour pousser tes séances structurées vers la montre." : 'C\'est tout : Garmin enverra automatiquement tes séances et tes données de santé dès que ta montre se synchronise.' ?></p></div>
         <?php else: ?>
         <div class="alert"><h3>Garmin déconnecté</h3><p class="text-xs text-muted-foreground">Aucune donnée Garmin n'est conservée : les clés d'accès ont été supprimées de ta base.</p></div>
         <?php endif; ?>
@@ -7922,7 +7976,7 @@ if ($p === 'settings') {
                 <p class="text-xs text-muted-foreground">Séances, TSS, calendrier — la source principale de tes données d'entraînement</p>
               </div>
             </div>
-            <span class="badge" data-variant="<?= trim((string)cfg('api_key', '')) !== '' ? 'default' : 'outline' ?>"><?= trim((string)cfg('api_key', '')) !== '' ? '✔ Connecté' : 'Clé à renseigner' ?></span>
+            <span class="badge" data-variant="<?= trim((string)cfg('api_key', '')) !== '' ? 'default' : 'outline' ?>"><?= trim((string)cfg('api_key', '')) !== '' ? '✓ Connecté' : 'Clé à renseigner' ?></span>
           </header>
           <div class="grid gap-4">
             <div class="field">
@@ -7972,22 +8026,22 @@ if ($p === 'settings') {
                 <p class="text-xs text-muted-foreground">Accès Starter activé — santé &amp; activités en push, envoi des séances structurées vers la montre</p>
               </div>
             </div>
-            <span class="badge" data-variant="<?= $gs['connected'] ? 'default' : 'outline' ?>"><?= $gs['connected'] ? '✔ Connecté' : ($gs['configured'] ? 'Prêt à connecter' : 'Clés à renseigner') ?></span>
+            <span class="badge" data-variant="<?= $gs['connected'] ? 'default' : 'outline' ?>"><?= $gs['connected'] ? '✓ Connecté' : ($gs['configured'] ? 'Prêt à connecter' : 'Clés à renseigner') ?></span>
           </header>
 
           <?php if ($gs['connected']): ?>
           <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
             <span>Compte lié : <b><?= $gs['display'] !== '' ? h($gs['display']) : 'Garmin Connect' ?></b><?= $gs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($gs['user_id']) . '</span>' : '' ?></span>
-            <span class="text-xs text-muted-foreground">♾️ Connexion permanente — le token se renouvelle tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
+            <span class="text-xs text-muted-foreground">Connexion permanente — le token se renouvelle tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
             <?php if (!empty($gs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($gs['token_note']) ?></span><?php endif; ?>
             <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_garmin.php?disconnect=1">Déconnecter</a>
           </div>
           <?php else: ?>
           <div class="grid gap-3 sm:grid-cols-2">
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium">🚴 Séances détaillées</p><p class="text-xs text-muted-foreground">Fichier .FIT de la montre téléchargé et analysé : puissance, FC, vitesse, cadence, couple, altitude, GPS… tous les capteurs dans la page d'analyse.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium">😴 Sommeil & bien-être</p><p class="text-xs text-muted-foreground">Sommeil et récupération issus de la montre, en complément d'intervals.icu.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium">❤️ FC repos & HRV rMSSD</p><p class="text-xs text-muted-foreground">Alimente la baseline de récupération utilisée par la forme du jour.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium">🔄 Push temps réel</p><p class="text-xs text-muted-foreground">Garmin pousse chaque séance et chaque résumé santé dès la synchro de la montre (mode Starter).</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('bike') ?> Séances détaillées</p><p class="text-xs text-muted-foreground">Fichier .FIT de la montre téléchargé et analysé : puissance, FC, vitesse, cadence, couple, altitude, GPS… tous les capteurs dans la page d'analyse.</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('moon') ?> Sommeil & bien-être</p><p class="text-xs text-muted-foreground">Sommeil et récupération issus de la montre, en complément d'intervals.icu.</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('heart') ?> FC repos & HRV rMSSD</p><p class="text-xs text-muted-foreground">Alimente la baseline de récupération utilisée par la forme du jour.</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('refresh') ?> Push temps réel</p><p class="text-xs text-muted-foreground">Garmin pousse chaque séance et chaque résumé santé dès la synchro de la montre (mode Starter).</p></div>
           </div>
           <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
           <div class="grid gap-4 sm:grid-cols-2 rounded-lg border p-3" id="garminKeys">
@@ -8008,8 +8062,8 @@ if ($p === 'settings') {
           <!-- Une ligne par flux (à la intervals.icu) -->
           <div class="rounded-lg border divide-y">
             <div class="p-3">
-              <p class="text-sm font-medium">📥 Recevoir les données de santé &amp; activités</p>
-              <p class="text-xs text-muted-foreground">Push Garmin → TRQ (séances + fichier .FIT complet, sommeil, FC repos, HRV, poids). Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['res']['activities']) || !empty($gs['webhook_last']['res']['wellness']) || !empty($gs['webhook_last']['res']['files'])): ?> · <?= (int)$gs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$gs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($gs['webhook_last']['res']['files']) ? ', ' . (int)$gs['webhook_last']['res']['files'] . ' fichier(s) FIT analysé(s)' : '' ?><?= !empty($gs['webhook_last']['res']['errors']) ? ' · ⚠️ ' . h(implode(' ; ', array_slice($gs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
+              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir les données de santé &amp; activités</p>
+              <p class="text-xs text-muted-foreground">Push Garmin → TRQ (séances + fichier .FIT complet, sommeil, FC repos, HRV, poids). Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['res']['activities']) || !empty($gs['webhook_last']['res']['wellness']) || !empty($gs['webhook_last']['res']['files'])): ?> · <?= (int)$gs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$gs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($gs['webhook_last']['res']['files']) ? ', ' . (int)$gs['webhook_last']['res']['files'] . ' fichier(s) FIT analysé(s)' : '' ?><?= !empty($gs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($gs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
               <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
               <p class="mt-1 text-[11px] text-muted-foreground break-all">URL à enregistrer dans le portail Garmin sur <b>tous</b> les endpoints push — <b>y compris « Activity Files » et « Activity Details »</b> (c'est eux qui livrent le fichier .FIT analysé) : <code class="rounded bg-muted px-1" id="garminWebhookUri"><?= h(garmin_webhook_uri()) ?></code></p>
               <?php else: ?>
@@ -8018,7 +8072,7 @@ if ($p === 'settings') {
             </div>
             <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
-                <p class="text-sm font-medium">📤 Envoyer les entraînements planifiés</p>
+                <p class="text-sm font-medium"><?= ico('upload') ?> Envoyer les entraînements planifiés</p>
                 <p class="text-xs text-muted-foreground">Séances structurées TRQ → calendrier Garmin Connect → montre à la synchro suivante</p>
                 <p class="text-xs text-destructive whitespace-pre-line" id="garminPushMsg"></p>
               </div>
@@ -8029,7 +8083,7 @@ if ($p === 'settings') {
             </div>
             <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
-                <p class="text-sm font-medium">🔑 Autorisations Garmin</p>
+                <p class="text-sm font-medium"><?= ico('key') ?> Autorisations Garmin</p>
                 <p class="text-xs text-muted-foreground" id="garminPermsTxt"><?= !empty($gs['permissions']) && empty($gs['permissions']['err']) ? h(implode(' · ', array_map('strval', $gs['permissions']))) : 'non encore vérifiées' ?></p>
               </div>
               <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="garminTestBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Vérifier</button>
@@ -8153,7 +8207,7 @@ if ($p === 'settings') {
         <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
-              <span class="flex size-9 items-center justify-center rounded-lg bg-neutral-500/15 text-sm font-black text-neutral-700 dark:text-neutral-300" aria-hidden="true">♥</span>
+              <span class="flex size-9 items-center justify-center rounded-lg bg-neutral-500/15 text-sm font-black text-neutral-700 dark:text-neutral-300" aria-hidden="true"><?= ico('heart') ?></span>
               <div>
                 <h3 class="text-sm font-semibold">Santé mobile</h3>
                 <p class="text-xs text-muted-foreground">Apple Santé / Google Fit</p>
@@ -8546,9 +8600,9 @@ if ($p === 'nutrition') {
         </header>
         <section class="p-4 space-y-2">
           <?php if (!$review['ea_risk']['reasons']): ?>
-            <p class="text-sm text-emerald-600 dark:text-emerald-400">✔ Aucun signal d'alerte sur la période.</p>
+            <p class="text-sm text-emerald-600 dark:text-emerald-400">✓ Aucun signal d'alerte sur la période.</p>
           <?php else: foreach ($review['ea_risk']['reasons'] as $r): ?>
-            <p class="text-sm flex gap-2"><span class="text-amber-500">⚠</span><span><?= h((string)$r) ?></span></p>
+            <p class="text-sm flex gap-2"><span class="text-amber-500"><?= ico('alert') ?></span><span><?= h((string)$r) ?></span></p>
           <?php endforeach; endif; ?>
           <p class="text-[11px] text-muted-foreground">Le statement UCI recommande un suivi régulier (outil REDs CAT2) et un accompagnement par un médecin ou diététicien du sport en cas de signes d'apport insuffisant (fatigue persistante, cycles irréguliers, baisse de performance).</p>
         </section>

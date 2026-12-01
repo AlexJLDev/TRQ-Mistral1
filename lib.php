@@ -42,7 +42,7 @@ function bootstrap_errors(bool $json = false): void {
         echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Erreur · TRQ</title>'
            . '<style>:root{color-scheme:light dark}body{font:15px/1.5 system-ui,sans-serif;max-width:46rem;margin:12vh auto;padding:0 1rem}'
            . '.c{border:1px solid #8884;border-radius:12px;padding:1.5rem}h1{font-size:1.15rem;margin:0 0 .5rem}pre{white-space:pre-wrap;background:#8881;padding:.75rem;border-radius:8px;font-size:13px}</style>'
-           . '<div class="c"><h1>⚠️ TRQ a rencontré une erreur</h1><pre>' . $m . "\n\n" . $w . '</pre>'
+           . '<div class="c"><h1>TRQ a rencontré une erreur</h1><pre>' . $m . "\n\n" . $w . '</pre>'
            . '<p>Détail aussi dans <code>data/php-error.log</code>. <a href="?p=dashboard">Retour au tableau de bord</a></p></div>';
     };
     set_exception_handler(fn(Throwable $e) => $fail(get_class($e) . ': ' . $e->getMessage(), $e->getFile() . ':' . $e->getLine()));
