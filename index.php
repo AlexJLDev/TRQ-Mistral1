@@ -5223,6 +5223,7 @@ if ($p === 'calendar') {
       foreach ($calCats as $cc) if (!isset($calGroups[(string)$cc['name']])) $calGroups[(string)$cc['name']] = [];   // rubriques vides visibles aussi
       uksort($calGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   // « sans rubrique » en dernier
       ?>
+      <?php if ($calLib || $calCats): ?>
       <details class="rounded-xl border bg-muted/30" id="woBank">
         <summary class="cursor-pointer select-none px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">🏋️ Banque de séances <span class="text-primary"><?= count($calLib) ?></span> — glisse une séance sur un jour pour la planifier</summary>
         <div class="px-3.5 pb-3 space-y-2">
@@ -5231,6 +5232,7 @@ if ($p === 'calendar') {
             <button type="button" class="btn" data-size="sm" data-variant="outline" id="bankNewCat" title="<?= h(t('Créer une nouvelle rubrique')) ?>">＋ <?= t('Rubrique') ?></button>
           </div>
           <div id="bankTree" class="space-y-1.5">
+          <?php if (!$calGroups): ?><p class="py-3 text-center text-sm text-muted-foreground"><?= t('Aucune séance enregistrée pour l’instant.') ?></p><?php endif; ?>
           <?php foreach ($calGroups as $gName => $items): $isNone = $gName === ''; ?>
             <details class="bank-folder group rounded-lg border bg-background" data-cat="<?= h($gName) ?>" open>
               <summary class="cursor-pointer select-none list-none px-2.5 py-1.5 text-sm font-medium flex items-center gap-2 [&::-webkit-details-marker]:hidden">
