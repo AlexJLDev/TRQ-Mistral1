@@ -3047,7 +3047,7 @@ if ($p === 'activity') {
                     <span id="smoothVal" class="tabular-nums text-muted-foreground">58 %</span>
                   </div>
                   <input type="range" id="rngSmooth" min="0" max="100" step="5" value="58" class="w-full accent-[#0f3ab2]" oninput="setSmoothingLvl(this.value)" aria-label="Niveau de lissage des courbes">
-                  <p class="text-[10px] text-muted-foreground">0 % = courbes brutes · 100 % = très lissées</p>
+                  <p class="text-[10px] text-muted-foreground">0 % = données brutes · au-delà : moyenne glissante croissante (jusqu'à ~90 s à 100 %)</p>
                 </div>
                 <label class="flex items-center justify-between gap-2 py-1">
                   <span>Mode « tour » <span class="text-muted-foreground">(glisser pour sélectionner une portion)</span></span>
@@ -4246,11 +4246,30 @@ if ($p === 'activity') {
         } catch (e) {}
         return 58;
     })();
+    const RAW_DATA = new WeakMap();                    /* dataset -> données brutes (avant lissage) */
+    function movAvg(a, w) {                            /* moyenne glissante centrée, O(n) par sommes préfixées */
+        const n = a.length; if (n < 3 || w < 3) return a;
+        const h = w >> 1, pre = new Float64Array(n + 1);
+        for (let i = 0; i < n; i++) { const v = a[i]; pre[i + 1] = pre[i] + (typeof v === 'number' && isFinite(v) ? v : 0); }
+        const out = new Array(n);
+        for (let i = 0; i < n; i++) {
+            const lo = Math.max(0, i - h), hi = Math.min(n - 1, i + h);
+            out[i] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1);
+        }
+        return out;
+    }
     function applySmoothing() {
-        const tension = smoothLvl > 0 ? (smoothLvl / 100) * 0.6 : 0;
+        const w = Math.round((smoothLvl / 100) * 90);  /* fenêtre en points (flux ~1 Hz) : 0 = brut, 100 % = ±45 s */
         [chartInstance, ...stackedCharts].forEach(c => {
             if (!c || !c.data) return;
-            c.data.datasets.forEach(ds => { ds.tension = tension; });
+            c.data.datasets.forEach(ds => {
+                ds.tension = smoothLvl > 0 ? 0.35 : 0;
+                if (!ds.data || !ds.data.length) return;
+                if (typeof ds.data.find(v => v !== null && v !== undefined) !== 'number') return;   /* ne touche pas aux séries {x,y} */
+                if (!RAW_DATA.has(ds)) RAW_DATA.set(ds, ds.data);
+                const raw = RAW_DATA.get(ds);
+                ds.data = w >= 3 ? movAvg(raw, w) : raw;
+            });
             c.update('none');
         });
     }
