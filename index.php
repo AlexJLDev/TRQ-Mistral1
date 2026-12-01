@@ -650,13 +650,18 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
   if (sp && !splash) sp.remove();                                                              /* navigation dans la même session : pas de splash */
   if (sk && splash) { sk.classList.add('trq-done'); setTimeout(() => sk.remove(), 350); }      /* à l'ouverture : le splash remplace le skeleton */
   let finished = false;
-  const done = () => { if (finished) return; finished = true; if (sp && splash) { sp.classList.add('trq-done'); setTimeout(() => sp.remove(), 400); } };
+  const done = () => {
+    if (finished) return; finished = true;
+    if (sk) { sk.classList.add('trq-done'); setTimeout(() => sk.remove(), 350); }              /* skeleton : navigation ET ouverture */
+    if (sp && splash) { sp.classList.add('trq-done'); setTimeout(() => sp.remove(), 400); }    /* splash : ouverture seulement */
+  };
   if (splash) {
     const t0 = Date.now(), MIN = 900;                                                          /* l'animation du GIF se voit au minimum 0,9 s */
     window.addEventListener('load', () => setTimeout(done, Math.max(0, MIN - (Date.now() - t0))));
     setTimeout(done, 3500);                                                                    /* filet de sécurité si 'load' traîne */
   } else {
     window.addEventListener('load', done);
+    setTimeout(done, 2500);                                                                    /* filet de sécurité si 'load' traîne */
   }
   window.addEventListener('pageshow', function (e) { if (e.persisted) done(); });
 })();
