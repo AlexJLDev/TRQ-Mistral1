@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/fit_lib.php';
+
 /* Garmin Connect — interconnexion TRQ ⇄ Garmin (Connect Developer Program, accès Starter).
 
    Programme réouvert le 21 octobre 2026. Accès Starter = OAuth 2.0 + PKCE,
@@ -7,6 +9,10 @@
      1. SANTÉ / ACTIVITÉS (Health + Activity API)  → Garmin POUSSE les données
         vers les URLs de rappel (webhooks) enregistrées dans le portail
         développeur → endpoint TRQ : garmin_webhook.php (ACK + import).
+        Les séances arrivent en 3 flux complémentaires : résumé (ACTIVITY_SUMMARY),
+        échantillons 1 Hz (activityDetails) et fichier complet .FIT/.TCX/.GPX
+        (activityFiles, callbackURL téléchargeable 24 h UNE fois → parseur
+        fit_lib.php → page d'analyse complète comme intervals.icu).
      2. ENTRAÎNEMENTS (Training API)            → TRQ PUSSE les séances
         structurées vers le calendrier Garmin Connect ; la montre les récupère
         à la synchro suivante (POST /workoutportal/workout/v2
@@ -159,16 +165,33 @@ function garmin_webhook_uri(): string {
     return garmin_redirect_uri_url_base() . '/garmin_webhook.php?token=' . $tok;
 }
 
-/** Statut de la connexion Garmin — aucun appel réseau, lecture locale des réglages. */
+/** Statut de la connexion Garmin — token expiré : renouvellement AUTOMATIQUE silencieux (refresh token Garmin, valable ~1 an et renouvelé à chaque échange). La connexion reste valable jusqu'à la déconnexion volontaire. */
 function garmin_status(): array {
     [$clientId, $secret] = garmin_client_creds();
-    $token    = trim((string)cfg('garmin_access_token', ''));
-    $exp      = (int)cfg('garmin_token_exp', '0');
+    $token = trim((string)cfg('garmin_access_token', ''));
+    $exp   = (int)cfg('garmin_token_exp', '0');
+    $rt    = trim((string)cfg('garmin_refresh_token', ''));
+    $note  = '';
+    $expReload = $exp;
+    if ($token !== '' && $exp !== 0 && $exp <= time() && $rt !== '') {
+        try {
+            garmin_refresh_token();
+            $expReload = (int)cfg('garmin_token_exp', '0');
+            $note = 'token renouvelé automatiquement';
+        } catch (Throwable $e) {
+            $note = $e->getMessage();
+            /* 4xx = refresh token révoqué côté Garmin → déconnexion réelle ;
+               autre erreur (réseau, 5xx) = incident passager, on reste connecté. */
+        }
+    }
+    $expired = $expReload !== 0 && $expReload <= time();
+    $badRt = $note !== '' && preg_match('/HTTP 4\\d\\d/', $note) === 1;
     return [
         'configured'   => $clientId !== '' && $secret !== '',            // clés développeur en place
-        'connected'    => $token !== '' && ($exp === 0 || $exp > time()), // compte lié + token valable
+        'connected'    => $token !== '' && (!$expired || ($rt !== '' && !$badRt)), // compte lié + token frais ou renouvelable
         'client_id'    => $clientId,
-        'expires_at'   => $exp,
+        'expires_at'   => $expReload,
+        'token_note'   => $note,
         'display'      => (string)cfg('garmin_user_display', ''),
         'user_id'      => (string)cfg('garmin_user_id', ''),
         'permissions'  => json_decode((string)cfg('garmin_permissions', '[]'), true) ?: [],
@@ -231,10 +254,17 @@ function garmin_refresh_token(): void {
     garmin_store_tokens($resp);
 }
 
-/** Garantit un token d'accès frais (refresh automatique si proche de l'expiration). */
+/** Garantit un token d'accès frais (refresh automatique si proche de l'expiration) — journalise l'erreur si le renouvellement échoue. */
 function garmin_access_token(): string {
     $exp = (int)cfg('garmin_token_exp', '0');
-    if ($exp !== 0 && $exp < time() + 60) garmin_refresh_token();
+    if ($exp !== 0 && $exp < time() + 60) {
+        try {
+            garmin_refresh_token();
+        } catch (Throwable $e) {
+            try { cfg_set('garmin_token_last_error', date('d/m H:i') . ' ' . $e->getMessage()); } catch (Throwable $e2) {}
+            throw $e;
+        }
+    }
     return (string)cfg('garmin_access_token', '');
 }
 
@@ -493,6 +523,16 @@ function garmin_open_db(string $path): ?PDO {
     } catch (Throwable $e) { return null; }
 }
 
+/** Lit un réglage directement dans la base passée (sans cfg()/session — webhooks). */
+function garmin_cfg_get(PDO $pdo, string $k, string $default = ''): string {
+    try {
+        $st = $pdo->prepare('SELECT v FROM settings WHERE k = ?');
+        $st->execute([$k]);
+        $v = $st->fetchColumn();
+        return ($v === false || $v === null) ? $default : (string)$v;
+    } catch (Throwable $e) { return $default; }
+}
+
 /** Écrit un réglage directement dans la base passée (sans cfg()/session — webhooks). */
 function garmin_cfg_set(PDO $pdo, string $k, string $v): void {
     $pdo->prepare('INSERT INTO settings(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')->execute([$k, $v]);
@@ -524,6 +564,8 @@ function garmin_ingest(PDO $pdo, array $items, string $type, array &$res): void 
         if ($sid === '') continue;
         try {
             if ($type === 'activity') garmin_ingest_activity($pdo, $it, $sid, $res);
+            elseif ($type === 'files') garmin_ingest_activity_file($pdo, $it, $res);
+            elseif ($type === 'details') garmin_ingest_activity_details($pdo, $it, $res);
             else garmin_ingest_wellness($pdo, $it, $type, $res);
         } catch (Throwable $e) { $res['errors'][] = $e->getMessage(); }
     }
@@ -541,12 +583,26 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
     $start = (int)($it['startTimeInSeconds'] ?? 0);
     if ($start <= 0) return;
     $gsport = (string)($it['activityType'] ?? '');
+    /* Le fichier .FIT (push activityFiles, arrivé avant ce résumé) a peut-être déjà créé
+       la séance sous g-<activityId> → on met à jour CETTE ligne au lieu d'en créer un doublon g-<summaryId>. */
+    $targetId = 'g-' . $sid;
+    $aid = (string)($it['activityId'] ?? '');
+    if ($aid !== '' && $aid !== $sid) {
+        try {
+            $q = $pdo->prepare('SELECT id FROM activities WHERE id = ?');
+            $q->execute(['g-' . $aid]);
+            if ($q->fetchColumn()) {
+                if ($sid !== '') $pdo->prepare('DELETE FROM activities WHERE id = ? AND streams IS NULL')->execute(['g-' . $sid]);
+                $targetId = 'g-' . $aid;
+            }
+        } catch (Throwable $e) {}
+    }
     /* Anti-doublon : la même sortie est peut-être déjà là, importée d'intervals.icu (plus riche : streams, TSS)
        ou d'un push Garmin précédent → jour + sport + durée proche (±20 % ou ±2 min) = déjà enregistrée, on saute. */
     $gDur = (int)($it['durationInSeconds'] ?? ($it['movingDurationInSeconds'] ?? 0));
     try {
         $chk = $pdo->prepare("SELECT id, duration FROM activities WHERE substr(date,1,10) = ? AND sport = ? AND id <> ?");
-        $chk->execute([date('Y-m-d', $start), garmin_sport_from_type($gsport), 'g-' . $sid]);
+        $chk->execute([date('Y-m-d', $start), garmin_sport_from_type($gsport), $targetId]);
         foreach ($chk->fetchAll() as $ex) {
             $ed = (int)$ex['duration'];
             $tol = max(120, (int)round(0.2 * max($gDur, $ed)));
@@ -554,7 +610,7 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
         }
     } catch (Throwable $e) {}
     $fields = [
-        'id'        => 'g-' . $sid,
+        'id'        => $targetId,
         'date'      => gmdate('Y-m-d\TH:i:s\Z', $start),
         'type'      => $gsport !== '' ? $gsport : 'workout',
         'sport'     => garmin_sport_from_type($gsport),
@@ -575,6 +631,194 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
     $st = $pdo->prepare("INSERT INTO activities ($cols) VALUES ($ph) ON CONFLICT(id) DO UPDATE SET " . implode(', ', $sets));
     $st->execute(array_values($fields));
     $res['activities']++;
+}
+
+/* ---------------- FICHIERS D'ACTIVITÉ (Activity Files / Activity Details) ----------------
+   Doc Garmin Activity API 2.1 §6.4 : le fichier complet (.FIT/.TCX/.GPX — tous les
+   capteurs de la montre) est poussé via une notification « activityFiles » contenant
+   un callbackURL téléchargeable 24 h UNE seule fois (410 ensuite). On le télécharge,
+   on le parse (fit_lib.php) et on alimente la page d'analyse via le pipeline standard
+   process_activity()/analyze() (NP, IF, TSS, zones, MMP, tours, W'bal…).
+   activityDetails (§6.3) = repli : échantillons 1 Hz JSON (FC, vitesse, puissance…). */
+
+/** Télécharge un fichier d'activité Garmin depuis son callbackURL (sans auth, le token est dans l'URL). */
+function garmin_fetch_activity_file(string $url): string {
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 90,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_HTTPHEADER     => ['Accept: application/octet-stream, */*'],
+    ]);
+    $body = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    if ($code === 0) throw new RuntimeException('téléchargement impossible (réseau/proxy).');
+    if ($code === 410) throw new RuntimeException('déjà téléchargé (410 — un seul accès).');
+    if ($code >= 400) throw new RuntimeException('HTTP ' . $code . '.');
+    if ((string)$body === '') throw new RuntimeException('fichier vide.');
+    return (string)$body;
+}
+
+/** D+ depuis un stream altitude (pas de 5 s — même filtre que lap_stats). */
+function garmin_elev_gain(array $alt): float {
+    $g = 0.0;
+    for ($i = 5; $i < count($alt); $i += 5) { $dz = $alt[$i] - $alt[$i - 5]; if ($dz > 0) $g += $dz; }
+    return round($g, 1);
+}
+
+/** Re-traiter une séance via le pipeline standard (streams déjà stockés) — base imposée : contexte webhook sans session. */
+function garmin_analyze_row(PDO $pdo, array $row): void {
+    $GLOBALS['TRQ_DB_OVERRIDE'] = $pdo;
+    try {
+        process_activity($row);
+    } finally {
+        $GLOBALS['TRQ_DB_OVERRIDE'] = null;
+    }
+}
+
+/** Attache des streams parsés (FIT/TCX/GPX/échantillons) à la séance, la crée si besoin, puis lance l'analyse complète. */
+function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, array &$res, string $sid): void {
+    $aid    = (string)($meta['activityId'] ?? '');
+    $start  = (int)($meta['startTimeInSeconds'] ?? 0);
+    $gsport = (string)($meta['activityType'] ?? '');
+    $sport  = garmin_sport_from_type($gsport);
+    $name   = ((string)($meta['activityName'] ?? '') ?: 'Séance Garmin');
+    $n      = stream_length($S);
+    $dist   = !empty($S['distance']) ? (float)end($S['distance']) : 0.0;
+    $hrNz   = array_values(array_filter($S['heartrate'] ?? [], fn($x) => $x > 0));
+    $spdNz  = array_values(array_filter($S['velocity_smooth'] ?? [], fn($x) => $x > 0));
+    $alt    = $S['altitude'] ?? [];
+    /* cadence course/nat : le FIT stocke des rpm (un pied / un bras) → pas par minute ×2 */
+    if (!empty($meta['_fit']) && in_array($sport, ['run', 'swim'], true) && !empty($S['cadence']))
+        $S['cadence'] = array_map(fn($x) => $x > 0 ? $x * 2 : 0, $S['cadence']);
+
+    $row = null;
+    try {
+        foreach (array_unique(array_filter([$aid !== '' ? 'g-' . $aid : '', $sid !== '' ? 'g-' . str_replace('-file', '', $sid) : ''])) as $cand) {
+            $q = $pdo->prepare('SELECT * FROM activities WHERE id = ?');
+            $q->execute([$cand]);
+            if ($r = $q->fetch()) { $row = $r; break; }
+        }
+        if (!$row && $start > 0) {
+            /* séance déjà connue (intervals.icu, résumé push précédent) : jour + sport + durée proche */
+            $chk = $pdo->prepare('SELECT * FROM activities WHERE substr(date,1,10) = ? AND sport = ?');
+            $chk->execute([date('Y-m-d', $start), $sport]);
+            foreach ($chk->fetchAll() as $ex) {
+                if ($ex['streams'] !== null) continue;                      // déjà riche → on ne remplace pas
+                $tol = max(120, (int)round(0.25 * max($n, (int)$ex['duration'])));
+                if (abs((int)$ex['duration'] - $n) <= $tol) { $row = $ex; break; }
+            }
+        }
+    } catch (Throwable $e) {}
+
+    if ($row && $row['streams'] !== null) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; return; }
+
+    if (!$row) {
+        $row = [
+            'id' => 'g-' . ($aid !== '' ? $aid : str_replace('-file', '', $sid)),
+            'date' => gmdate('Y-m-d\\TH:i:s\\Z', max(1, $start)),
+            'type' => $gsport !== '' ? $gsport : 'workout',
+            'sport' => $sport,
+            'name' => $name,
+            'duration' => $n,
+            'distance' => $dist,
+            'elev' => garmin_elev_gain($alt),
+            'avg_hr' => $hrNz ? round(array_sum($hrNz) / count($hrNz), 0) : 0,
+            'max_hr' => $hrNz ? (float)max($hrNz) : 0,
+            'avg_speed' => $spdNz ? round(array_sum($spdNz) / count($spdNz), 2) : 0,
+        ];
+        $cols = 'id, date, type, sport, name, duration, distance, elev, avg_hr, max_hr, avg_speed, avg_w, synced';
+        $pdo->prepare('INSERT INTO activities (' . $cols . ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,2)')
+            ->execute([$row['id'], $row['date'], $row['type'], $row['sport'], $row['name'], $row['duration'],
+                       $row['distance'], $row['elev'], $row['avg_hr'], $row['max_hr'], $row['avg_speed'], 0]);
+        $res['activities'] = ($res['activities'] ?? 0) + 1;
+    }
+
+    /* tours appareil du fichier si la séance n'en a pas déjà (définitions, pas les stats) */
+    if (empty($row['laps']) && $lapDefs) $row['laps'] = json_encode($lapDefs);
+    /* les streams sont stockés d'abord : même si l'analyse échoue, les données brutes sont conservées */
+    $row['streams'] = gzcompress(json_encode($S), 6);
+    $pdo->prepare('UPDATE activities SET streams = ? WHERE id = ?')->execute([$row['streams'], $row['id']]);
+    try {
+        garmin_analyze_row($pdo, $row);            /* NP, IF, TSS, zones, MMP, tours, W'bal… comme une séance ICU */
+        $res['files'] = ($res['files'] ?? 0) + 1;
+    } catch (Throwable $e) {
+        $res['errors'][] = 'Analyse ' . $row['id'] . ' : ' . $e->getMessage();
+        $res['files'] = ($res['files'] ?? 0) + 1;
+    }
+}
+
+/** Push « activityFiles » : téléchargement + parse + import complet du fichier. */
+function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
+    $url = trim((string)($it['callbackURL'] ?? ''));
+    $sid = (string)($it['summaryId'] ?? '');
+    if ($url === '' || $sid === '') return;
+    /* callback téléchargeable UNE fois : mémorise les summaryId traités pour ne pas retenter en boucle */
+    try { $done = json_decode((string)garmin_cfg_get($pdo, 'garmin_files_imported', '[]'), true) ?: []; } catch (Throwable $e) { $done = []; }
+    if (in_array($sid, $done, true)) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; return; }
+
+    try { $bin = garmin_fetch_activity_file($url); }
+    catch (Throwable $e) { $res['errors'][] = 'Fichier ' . $sid . ' : ' . $e->getMessage(); return; }
+
+    $ftype = strtoupper((string)($it['fileType'] ?? 'FIT'));
+    try {
+        [$S, $lapDefs] = match ($ftype) {
+            'TCX' => tcx_parse_streams($bin),
+            'GPX' => gpx_parse_streams($bin),
+            default => fit_parse_streams($bin),
+        };
+    } catch (Throwable $e) { $res['errors'][] = 'Parse ' . $ftype . ' ' . $sid . ' : ' . $e->getMessage(); return; }
+    if (stream_length($S) < 5) { $res['errors'][] = 'Fichier ' . $sid . ' (' . $ftype . ') : aucune donnée exploitable.'; return; }
+
+    $meta = $it;
+    $meta['_fit'] = $ftype === 'FIT';
+    garmin_attach_streams($pdo, $meta, $S, $lapDefs, $res, $sid);
+
+    $done[] = $sid;
+    if (count($done) > 500) $done = array_slice($done, -500);
+    try { garmin_cfg_set($pdo, 'garmin_files_imported', json_encode($done)); } catch (Throwable $e) {}
+}
+
+/** Push « activityDetails » (repli) : reconstruction des streams depuis les échantillons JSON 1 Hz. */
+function garmin_ingest_activity_details(PDO $pdo, array $it, array &$res): void {
+    $samples = $it['samples'] ?? null;
+    if (!is_array($samples) || count($samples) < 5) return;      // séance manuelle ou non supportée
+    $sum = (array)($it['summary'] ?? []);
+    $start = (int)($sum['startTimeInSeconds'] ?? ($samples[0]['startTimeInSeconds'] ?? 0));
+    if ($start <= 0) return;
+    usort($samples, fn($a, $b) => ((int)($a['startTimeInSeconds'] ?? 0)) <=> ((int)($b['startTimeInSeconds'] ?? 0)));
+
+    $S = [];
+    foreach ($samples as $sm) {
+        if (!is_array($sm)) continue;
+        $i = max(0, (int)($sm['startTimeInSeconds'] ?? $start) - $start);
+        if ($i > 90000) continue;
+        fit_stream_put($S, 'time', $i, (float)$i);
+        fit_stream_put($S, 'heartrate', $i, isset($sm['heartRate']) ? (float)$sm['heartRate'] : null);
+        fit_stream_put($S, 'velocity_smooth', $i, isset($sm['speedMetersPerSecond']) ? (float)$sm['speedMetersPerSecond'] : null);
+        fit_stream_put($S, 'watts', $i, isset($sm['powerInWatts']) ? (float)$sm['powerInWatts'] : null);
+        $cad = $sm['bikeCadenceInRoundsPerMinute'] ?? ($sm['runCadenceInStepsPerMinute'] ?? null);
+        fit_stream_put($S, 'cadence', $i, $cad !== null ? (float)$cad : null);
+        fit_stream_put($S, 'altitude', $i, isset($sm['elevationInMeters']) ? (float)$sm['elevationInMeters'] : null);
+        fit_stream_put($S, 'distance', $i, isset($sm['totalDistanceInMeters']) ? (float)$sm['totalDistanceInMeters'] : null);
+        fit_stream_put($S, 'temp', $i, isset($sm['airTemperatureCelcius']) ? (float)$sm['airTemperatureCelcius'] : null);
+        fit_stream_put($S, 'lat', $i, isset($sm['latitudeInDegree']) ? (float)$sm['latitudeInDegree'] : null);
+        fit_stream_put($S, 'lng', $i, isset($sm['longitudeInDegree']) ? (float)$sm['longitudeInDegree'] : null);
+    }
+    if (stream_length($S) < 5) return;
+    $lapDefs = [];
+    $laps = $it['laps'] ?? [];
+    if (is_array($laps) && count($laps) >= 2) {
+        $unix = [];
+        foreach ($laps as $lp) { $st2 = (int)($lp['startTimeInSeconds'] ?? 0); if ($st2 > 0) $unix[] = $st2; }
+        $lapDefs = fit_lap_defs($unix, $start, stream_length($S));
+    }
+    garmin_attach_streams($pdo, ['activityId' => (string)($it['activityId'] ?? ''), 'summaryId' => (string)($it['summaryId'] ?? ''),
+                                 'startTimeInSeconds' => $start, 'activityType' => (string)($sum['activityType'] ?? ($it['activityType'] ?? '')),
+                                 'activityName' => (string)($sum['activityName'] ?? ($it['activityName'] ?? ''))],
+                           $S, $lapDefs, $res, (string)($it['summaryId'] ?? ''));
+    $res['details'] = ($res['details'] ?? 0) + 1;
 }
 
 /** Met à jour la ligne wellness d'un jour en ne touchant QUE les champs fournis (fusion avec l'existant). */
@@ -655,6 +899,8 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
     /* Regrouper par type selon les clés connues du format push Garmin */
     $lists = [
         'activity'    => $j['activities'] ?? null,
+        'files'       => $j['activityFiles'] ?? null,     // fichiers .FIT/.TCX/.GPX complets (callbackURL)
+        'details'     => $j['activityDetails'] ?? null,   // échantillons 1 Hz JSON (repli)
         'daily'       => $j['dailies'] ?? null,
         'sleep'       => $j['sleeps'] ?? null,
         'hrv'         => $j['hrvs'] ?? ($j['hrv'] ?? null),
@@ -679,7 +925,7 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
         if ($curUid !== $uid) $pdo = garmin_find_db($uid) ?: $pdo;
     }
 
-    $res = ['activities' => 0, 'wellness' => 0, 'errors' => []];
+    $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => []];
     foreach ($lists as $type => $items) {
         if (!is_array($items)) continue;
         garmin_ingest($pdo, $items, $type, $res);

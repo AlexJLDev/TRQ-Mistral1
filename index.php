@@ -7604,12 +7604,13 @@ if ($p === 'settings') {
           <?php if ($gs['connected']): ?>
           <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
             <span>Compte lié : <b><?= $gs['display'] !== '' ? h($gs['display']) : 'Garmin Connect' ?></b><?= $gs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($gs['user_id']) . '</span>' : '' ?></span>
-            <?php if ($gs['expires_at']): ?><span class="text-xs text-muted-foreground">token valable jusqu'au <?= date('d/m H:i', (int)$gs['expires_at']) ?></span><?php endif; ?>
+            <span class="text-xs text-muted-foreground">♾️ Connexion permanente — le token se renouvelle tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
+            <?php if (!empty($gs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($gs['token_note']) ?></span><?php endif; ?>
             <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_garmin.php?disconnect=1">Déconnecter</a>
           </div>
           <?php else: ?>
           <div class="grid gap-3 sm:grid-cols-2">
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium">🚴 Séances détaillées</p><p class="text-xs text-muted-foreground">Import de l'activité : puissance, FC, allures, zones, traces GPS.</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium">🚴 Séances détaillées</p><p class="text-xs text-muted-foreground">Fichier .FIT de la montre téléchargé et analysé : puissance, FC, vitesse, cadence, couple, altitude, GPS… tous les capteurs dans la page d'analyse.</p></div>
             <div class="rounded-lg border p-3"><p class="text-sm font-medium">😴 Sommeil & bien-être</p><p class="text-xs text-muted-foreground">Sommeil et récupération issus de la montre, en complément d'intervals.icu.</p></div>
             <div class="rounded-lg border p-3"><p class="text-sm font-medium">❤️ FC repos & HRV rMSSD</p><p class="text-xs text-muted-foreground">Alimente la baseline de récupération utilisée par la forme du jour.</p></div>
             <div class="rounded-lg border p-3"><p class="text-sm font-medium">🔄 Push temps réel</p><p class="text-xs text-muted-foreground">Garmin pousse chaque séance et chaque résumé santé dès la synchro de la montre (mode Starter).</p></div>
@@ -7634,9 +7635,9 @@ if ($p === 'settings') {
           <div class="rounded-lg border divide-y">
             <div class="p-3">
               <p class="text-sm font-medium">📥 Recevoir les données de santé &amp; activités</p>
-              <p class="text-xs text-muted-foreground">Push Garmin → TRQ (séances, sommeil, FC repos, HRV, poids). Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['res']['activities']) || !empty($gs['webhook_last']['res']['wellness'])): ?> · <?= (int)$gs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$gs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?php endif ?></p>
+              <p class="text-xs text-muted-foreground">Push Garmin → TRQ (séances + fichier .FIT complet, sommeil, FC repos, HRV, poids). Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['res']['activities']) || !empty($gs['webhook_last']['res']['wellness']) || !empty($gs['webhook_last']['res']['files'])): ?> · <?= (int)$gs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$gs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($gs['webhook_last']['res']['files']) ? ', ' . (int)$gs['webhook_last']['res']['files'] . ' fichier(s) FIT analysé(s)' : '' ?><?= !empty($gs['webhook_last']['res']['errors']) ? ' · ⚠️ ' . h(implode(' ; ', array_slice($gs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
               <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
-              <p class="mt-1 text-[11px] text-muted-foreground break-all">URL à enregistrer dans le portail Garmin sur <b>tous</b> les endpoints push : <code class="rounded bg-muted px-1" id="garminWebhookUri"><?= h(garmin_webhook_uri()) ?></code></p>
+              <p class="mt-1 text-[11px] text-muted-foreground break-all">URL à enregistrer dans le portail Garmin sur <b>tous</b> les endpoints push — <b>y compris « Activity Files » et « Activity Details »</b> (c'est eux qui livrent le fichier .FIT analysé) : <code class="rounded bg-muted px-1" id="garminWebhookUri"><?= h(garmin_webhook_uri()) ?></code></p>
               <?php else: ?>
               <p class="mt-1 text-[11px] text-muted-foreground">Important : aucun réglage de ton côté. Garde simplement ta montre synchronisée avec Garmin Connect — TRQ est notifié automatiquement.</p>
               <?php endif; ?>

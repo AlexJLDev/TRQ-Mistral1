@@ -58,6 +58,8 @@ function h($s): string { return htmlspecialchars((string)($s ?? ''), ENT_QUOTES,
 
 function db(): PDO {
     static $pdos = [];
+    /* Contexte sans session (webhook Garmin) : base imposée par garmin_analyze_row(). */
+    if (!empty($GLOBALS['TRQ_DB_OVERRIDE']) && $GLOBALS['TRQ_DB_OVERRIDE'] instanceof PDO) return $GLOBALS['TRQ_DB_OVERRIDE'];
     $path = db_path();                      // une base par utilisateur (voir auth_lib.php)
     if (!isset($pdos[$path])) {
         ensure_data_dir();
