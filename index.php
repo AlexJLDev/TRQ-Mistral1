@@ -2696,6 +2696,20 @@ if ($p === 'activity') {
       $cadMax = $cadS ? max($cadS) : null;
       $plannedDur = !empty($planCmp) && (int)$planCmp['dur']['planned'] > 0 ? fmt_dur((int)$planCmp['dur']['planned']) : null;
       $plannedTss = !empty($planCmp) && (int)$planCmp['tss']['planned'] > 0 ? (string)round($planCmp['tss']['planned']) : null;
+      /* % de réalisation durée/TSS vs plan -> couleur de fond du réalisé (vert = dans la cible, orange = écart modéré, rouge = écart important) */
+      $realCol = function ($real, $plan): ?string {
+        if (!$plan || !is_numeric($real) || (float)$real <= 0) return null;
+        $pct = (float)$real / (float)$plan * 100;
+        if ($pct >= 90 && $pct <= 115) return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+        if ($pct >= 75 && $pct <= 130) return 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+        return 'bg-red-500/15 text-red-700 dark:text-red-300';
+      };
+      $planDurVal = !empty($planCmp) && (int)$planCmp['dur']['planned'] > 0 ? (int)$planCmp['dur']['planned'] : 0;
+      $durPct = $planDurVal > 0 ? (int)round((int)$a['duration'] / $planDurVal * 100) : null;
+      $planTssVal = !empty($planCmp) && (float)$planCmp['tss']['planned'] > 0 ? (float)$planCmp['tss']['planned'] : 0;
+      $tssPct = $planTssVal > 0 && (float)$a['tss'] > 0 ? (int)round((float)$a['tss'] / $planTssVal * 100) : null;
+      $durCol = $durPct !== null ? $realCol($a['duration'], $planDurVal) : null;
+      $tssCol = $tssPct !== null ? $realCol($a['tss'], $planTssVal) : null;
       /* Lignes "Mesures" : label, min, moy, max (null = caché) */
       $mesures = [];
       if ($hrS || $a['avg_hr']) $mesures[] = ['Fréquence cardiaque', $icoHr, $hrMin !== null ? round($hrMin) . ' bpm' : null, $a['avg_hr'] ? round($a['avg_hr']) . ' bpm' : null, $a['max_hr'] ? round($a['max_hr']) . ' bpm' : null];
@@ -2708,10 +2722,10 @@ if ($p === 'activity') {
       }
       /* Lignes "Détails de la séance" : label -> valeur */
       $details = [
-        ['Durée', fmt_dur_full((int)$a['duration']), $plannedDur !== null ? 'planifié ' . $plannedDur : ''],
-        ['Distance', n($a['distance'] / 1000, 2) . ' km', ''],
-        [$isRun ? 'Allure moyenne' : 'Vitesse moyenne', $isRun ? (pace((float)$a['avg_speed']) . ' /km') : (n($a['avg_speed'] * 3.6, 2) . ' km/h'), ''],
-        ['Charge (TSS)', n($a['tss']), $plannedTss !== null ? 'planifié ' . $plannedTss : ''],
+        ['Durée', fmt_dur_full((int)$a['duration']), trim(($plannedDur !== null ? 'planifié ' . $plannedDur : '') . ($durPct !== null ? ' · ' . $durPct . ' %' : '')), $durCol],
+        ['Distance', n($a['distance'] / 1000, 2) . ' km', '', null],
+        [$isRun ? 'Allure moyenne' : 'Vitesse moyenne', $isRun ? (pace((float)$a['avg_speed']) . ' /km') : (n($a['avg_speed'] * 3.6, 2) . ' km/h'), '', null],
+        ['Charge (TSS)', n($a['tss']), trim(($plannedTss !== null ? 'planifié ' . $plannedTss : '') . ($tssPct !== null ? ' · ' . $tssPct . ' %' : '')), $tssCol],
         ['Intensité (IF)', n($a['if_'], 2), ''],
         [$isRun ? 'Puissance moyenne' : 'Puissance normalisée', n($a['np'] ?: $a['avg_w']) . ' W', 'moyenne ' . n($a['avg_w']) . ' W'],
         ['Variabilité (VI)', n($a['vi'], 2), ''],
@@ -2808,7 +2822,7 @@ if ($p === 'activity') {
           <?php foreach ($details as $d): ?>
           <div class="flex items-center justify-between gap-3 border-b py-2 text-sm last:border-0">
             <span class="text-muted-foreground"><?= h($d[0]) ?></span>
-            <span class="font-semibold tabular-nums"><?= $d[1] ?><?= $d[2] !== '' ? ' <span class="text-xs font-normal text-muted-foreground">· ' . h($d[2]) . '</span>' : '' ?></span>
+            <span class="font-semibold tabular-nums"><?= ($d[3] ?? null) !== null ? '<span class="rounded-md px-2 py-0.5 ' . $d[3] . '" title="Pourcentage de réalisation par rapport au plan">' . $d[1] . '</span>' : $d[1] ?><?= $d[2] !== '' ? ' <span class="text-xs font-normal text-muted-foreground">· ' . h($d[2]) . '</span>' : '' ?></span>
           </div>
           <?php endforeach; ?>
         </section>
