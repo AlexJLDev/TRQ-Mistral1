@@ -7793,7 +7793,7 @@ if ($p === 'settings') {
             <h2 class="text-lg font-semibold tracking-tight">Connexions</h2>
             <p class="text-xs text-muted-foreground">Un service par carte : séances, données de santé, envoi des entraînements structurés</p>
           </div>
-        <div class="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div class="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-4">
         <div id="connexion-icu" class="card p-6 space-y-4 scroll-mt-20">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
@@ -7844,7 +7844,7 @@ if ($p === 'settings') {
         </div>
         <?php endif; ?>
 
-        <div id="connexion-garmin" class="card p-6 space-y-4 scroll-mt-20 md:col-span-2 xl:col-span-3">
+        <div id="connexion-garmin" class="card p-6 space-y-4 scroll-mt-20 md:col-span-2 xl:col-span-4">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-[#007cc3]/15 text-[#007cc3] dark:text-[#4db2ff]"><svg viewBox="0 0 24 24" class="size-6" fill="currentColor"><path d="M12 3.2 21.8 20.8H2.2Z"/></svg></span>
@@ -7999,6 +7999,45 @@ if ($p === 'settings') {
               <div>
                 <h3 class="text-sm font-semibold">Zwift</h3>
                 <p class="text-xs text-muted-foreground">Séances indoor vélo &amp; course</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-emerald-500/15 text-sm font-black text-emerald-600 dark:text-emerald-400" aria-hidden="true">W</span>
+              <div>
+                <h3 class="text-sm font-semibold">Whoop</h3>
+                <p class="text-xs text-muted-foreground">Récupération, sommeil &amp; strain</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-sky-500/15 text-sm font-black text-sky-600 dark:text-sky-400" aria-hidden="true">Wa</span>
+              <div>
+                <h3 class="text-sm font-semibold">Wahoo</h3>
+                <p class="text-xs text-muted-foreground">ELEMNT, KICKR &amp; capteurs</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 space-y-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-neutral-500/15 text-sm font-black text-neutral-700 dark:text-neutral-300" aria-hidden="true">♥</span>
+              <div>
+                <h3 class="text-sm font-semibold">Santé mobile</h3>
+                <p class="text-xs text-muted-foreground">Apple Santé / Google Fit</p>
               </div>
             </div>
             <span class="badge" data-variant="outline">Bientôt</span>
