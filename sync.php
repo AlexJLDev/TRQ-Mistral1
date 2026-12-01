@@ -260,6 +260,10 @@ try {
         wo_cat_set((int)($_POST['id'] ?? 0), trim((string)($_POST['category'] ?? '')) !== '' ? (string)$_POST['category'] : null);
         echo json_encode(['ok' => true]);
 
+    } elseif ($action === 'wo_cat_rename') {
+        wo_cat_rename((string)($_POST['name'] ?? ''), (string)($_POST['new'] ?? ''));
+        echo json_encode(['ok' => true]);
+
     } elseif ($action === 'account_password') {
         if (!auth_enabled()) throw new RuntimeException(t('Authentification désactivée.'));
         if ((string)($_POST['new'] ?? '') !== (string)($_POST['new2'] ?? '')) throw new RuntimeException('Les deux mots de passe ne correspondent pas.');

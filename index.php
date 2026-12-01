@@ -5241,6 +5241,7 @@ if ($p === 'calendar') {
                 <span class="bank-count text-xs text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
                 <span class="flex-1"></span>
                 <?php if (!$isNone): ?>
+                <button type="button" class="bank-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>">✏</button>
                 <button type="button" class="bank-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">🗑</button>
                 <?php endif; ?>
               </summary>
@@ -5434,6 +5435,7 @@ if ($p === 'calendar') {
     <?php /* ===================== Drag & drop (souris + tactile) ===================== */ ?>
     <style>
       .cal-drop-active { outline: 2px dashed var(--primary); outline-offset: -3px; }
+      .cal-cat-active { outline: 2px dashed var(--primary); outline-offset: -3px; background: color-mix(in srgb, var(--primary) 8%, transparent); }
       .cal-move-target { outline: 2px dashed var(--primary); outline-offset: -3px; cursor: pointer; }
       .draggable-plan, .draggable-wo { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
       #calDnDGhost { position: fixed; z-index: 9999; pointer-events: none; opacity: .92; transform: rotate(2deg); box-shadow: 0 12px 30px rgba(0,0,0,.28); }
@@ -5442,7 +5444,7 @@ if ($p === 'calendar') {
     </style>
     <script>
     (() => {
-      const st = { el: null, type: '', id: 0, ghost: null, active: false, sx: 0, sy: 0, timer: null, touch: false, over: null, moved: false };
+      const st = { el: null, type: '', id: 0, ghost: null, active: false, sx: 0, sy: 0, timer: null, touch: false, over: null, overFolder: null, moved: false };
       const drops = () => document.querySelectorAll('.cal-drop');
       async function send(action, params) {
         const r = await fetch('sync.php', { method: 'POST', body: new URLSearchParams({ action, ...params }) });
@@ -5466,15 +5468,29 @@ if ($p === 'calendar') {
         st.ghost = g;
         st.el.style.opacity = '.35';
         drops().forEach(c => { if (!c.contains(st.el)) c.classList.add('cal-drop-active'); });
+        /* dossiers de rubriques de la banque : cibles si on glisse une séance de la bibliothèque */
+        if (st.type === 'wo') {
+          document.querySelectorAll('.bank-folder').forEach(f => { if (!f.contains(st.el)) f.classList.add('cal-cat-active'); });
+        }
       }
       function end(cancelled) {
         if (st.timer) { clearTimeout(st.timer); st.timer = null; }
         if (st.ghost) { st.ghost.remove(); st.ghost = null; }
         if (st.el) st.el.style.opacity = '';
         document.querySelectorAll('.cal-drop-active').forEach(c => c.classList.remove('cal-drop-active'));
+        document.querySelectorAll('.cal-cat-active').forEach(c => c.classList.remove('cal-cat-active'));
         const cell = cancelled ? null : st.over;
+        const folder = cancelled ? null : st.overFolder;
         const wasActive = st.active, type = st.type, id = st.id;
-        st.active = false; st.el = null; st.over = null;
+        st.active = false; st.el = null; st.over = null; st.overFolder = null;
+        if (folder && wasActive && type === 'wo' && id) {       /* déposé sur un dossier de rubrique */
+          const cat = folder.dataset.cat || '';
+          if (!folder.querySelector('.draggable-wo[data-wo-id="' + id + '"]')) {
+            send('wo_cat_move', { id, category: cat });
+            setTimeout(() => { window.__calJustDragged = false; }, 300);
+            return;
+          }
+        }
         if (cell && wasActive && id) {
           const date = cell.dataset.date || '';
           if (date && type === 'plan') { send('plan_move', { id, date }); setTimeout(() => { window.__calJustDragged = false; }, 300); return; }
@@ -5543,9 +5559,13 @@ if ($p === 'calendar') {
         st.ghost.style.top = (e.clientY - 20) + 'px';
         const hit = document.elementFromPoint(e.clientX, e.clientY);
         const cell = hit && hit.closest ? hit.closest('.cal-drop') : null;
+        const fold = (!cell && hit && hit.closest) ? hit.closest('.bank-folder') : null;
         if (st.over && st.over !== cell) st.over.classList.remove('cal-drop-active');
         st.over = cell;
         if (cell) cell.classList.add('cal-drop-active');
+        if (st.overFolder && st.overFolder !== fold) st.overFolder.classList.remove('cal-cat-active');
+        st.overFolder = fold;
+        if (fold) fold.classList.add('cal-cat-active');
       }, { passive: false });
       document.addEventListener('touchmove', e => { if (st.active) e.preventDefault(); }, { passive: false });
       document.addEventListener('pointerup', e => { if (st.el) end(false); });
@@ -5554,7 +5574,15 @@ if ($p === 'calendar') {
     })();
     </script>
     <script>
-    /* ===== Banque de séances : recherche live, rubriques (+/suppression/déplacement) ===== */
+    /* ===== Banque de séances : recherche live, rubriques (+/suppression/déplacement/renommage) ===== */
+    async function bankRenameCat(btn) {
+      const cat = btn.dataset.cat || '';
+      const name = prompt('Nouveau nom de la rubrique :', cat);
+      if (name === null) return;
+      const nn = name.trim();
+      if (!nn || nn === cat) return;
+      try { await call('wo_cat_rename', { name: cat, new: nn }); location.reload(); } catch (e) { alert(e.message); }
+    }
     async function bankMove(id, btn) {
       const dd = btn.closest('details[data-movemenu]'); if (dd) dd.open = false;
       let cat = btn.dataset.cat || '';
@@ -5573,6 +5601,10 @@ if ($p === 'calendar') {
         if (name === null || !name.trim()) return;
         try { await call('wo_cat_add', { name }); location.reload(); } catch (e) { alert(e.message); }
       });
+      document.querySelectorAll('.bank-renamecat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        bankRenameCat(b);
+      }));
       document.querySelectorAll('.bank-delcat').forEach(b => b.addEventListener('click', async e => {
         e.preventDefault(); e.stopPropagation();
         const cat = b.dataset.cat || '';
@@ -5727,6 +5759,7 @@ if ($p === 'workouts') {
             <span class="bank-count text-xs font-normal text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
             <span class="flex-1"></span>
             <?php if (!$isNone): ?>
+            <button type="button" class="lib-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>">✏</button>
             <button type="button" class="lib-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>">🗑</button>
             <?php endif; ?>
           </summary>
@@ -5768,8 +5801,6 @@ if ($p === 'workouts') {
       </div>
       <?php endif; ?>
     </div>
-
-    <dialog class="dialog" id="woExportDlg"    </div>
 
     <dialog class="dialog" id="woExportDlg"
             onpointerdown="this.dataset.backdropPress = event.target === this"
@@ -5815,7 +5846,15 @@ if ($p === 'workouts') {
     <script src="assets/workout-builder.js"></script>
     <style>.lib-folder.lib-droptarget { outline: 2px dashed var(--primary); outline-offset: -3px; }</style>
     <script>
-    /* ===== Bibliothèque : recherche live, rubriques (+/suppression/déplacement), glisser-déposer vers les dossiers ===== */
+    /* ===== Bibliothèque : recherche live, rubriques (+/suppression/déplacement/renommage), glisser-déposer vers les dossiers ===== */
+    async function libRenameCat(btn) {
+      const cat = btn.dataset.cat || '';
+      const name = prompt('Nouveau nom de la rubrique :', cat);
+      if (name === null) return;
+      const nn = name.trim();
+      if (!nn || nn === cat) return;
+      try { await call('wo_cat_rename', { name: cat, new: nn }); location.reload(); } catch (e) { alert(e.message); }
+    }
     async function libMove(id, btn) {
       const dd = btn.closest('details[data-movemenu]'); if (dd) dd.open = false;
       let cat = btn.dataset.cat || '';
@@ -5834,6 +5873,10 @@ if ($p === 'workouts') {
         if (name === null || !name.trim()) return;
         try { await call('wo_cat_add', { name }); location.reload(); } catch (e) { alert(e.message); }
       });
+      document.querySelectorAll('.lib-renamecat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        libRenameCat(b);
+      }));
       document.querySelectorAll('.lib-delcat').forEach(b => b.addEventListener('click', async e => {
         e.preventDefault(); e.stopPropagation();
         const cat = b.dataset.cat || '';
@@ -5884,6 +5927,71 @@ if ($p === 'workouts') {
           try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e2) { alert(e2.message); }
         });
       });
+
+      /* glisser-déposer tactile (long-press) : le drag natif HTML5 ne marche pas au doigt */
+      let libJustDragged = false;
+      const t = { el: null, ghost: null, active: false, sx: 0, sy: 0, timer: null, over: null };
+      function tBegin(x, y) {
+        if (t.active || !t.el) return;
+        t.active = true; libJustDragged = true;
+        const r = t.el.getBoundingClientRect();
+        const g = t.el.cloneNode(true);
+        g.id = 'libDnDGhost';
+        g.style.cssText += ';width:' + Math.max(120, Math.min(r.width, 260)) + 'px;top:' + (y - 24) + 'px;left:' + (x - 60) + 'px;position:fixed;z-index:9999;pointer-events:none;opacity:.92;transform:rotate(2deg);box-shadow:0 12px 30px rgba(0,0,0,.28);margin:0';
+        document.body.appendChild(g);
+        t.ghost = g;
+        t.el.style.opacity = '.35';
+        document.querySelectorAll('.lib-folder').forEach(f => { if (!f.contains(t.el)) f.classList.add('lib-droptarget'); });
+      }
+      function tEnd(cancelled) {
+        if (t.timer) { clearTimeout(t.timer); t.timer = null; }
+        if (t.ghost) { t.ghost.remove(); t.ghost = null; }
+        if (t.el) t.el.style.opacity = '';
+        document.querySelectorAll('.lib-folder.lib-droptarget').forEach(f => f.classList.remove('lib-droptarget'));
+        const fold = cancelled ? null : t.over, id = t.el ? (t.el.dataset.woId || '') : '';
+        const wasActive = t.active;
+        t.active = false; t.el = null; t.over = null;
+        if (fold && wasActive && id && !fold.querySelector('.lib-card[data-wo-id="' + id + '"]')) {
+          const cat = fold.dataset.cat || '';
+          fetch('sync.php', { method: 'POST', body: new URLSearchParams({ action: 'wo_cat_move', id, category: cat }) })
+            .then(() => location.reload())
+            .catch(e2 => alert('Déplacement impossible : ' + e2.message));
+          return;
+        }
+        if (wasActive) setTimeout(() => { libJustDragged = false; }, 200); else libJustDragged = false;
+      }
+      document.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse') return;                       // PC : drag natif HTML5
+        const src = e.target.closest ? e.target.closest('.lib-card[draggable="true"]') : null;
+        if (!src || (e.target.closest && e.target.closest('button, a, form, select, input, textarea, details[data-movemenu]'))) return;
+        t.el = src; t.sx = e.clientX; t.sy = e.clientY;
+        t.timer = setTimeout(() => { t.timer = null; tBegin(t.sx, t.sy); }, 300);
+      });
+      document.addEventListener('pointermove', e => {
+        if (!t.el) return;
+        if (!t.active) {
+          if (Math.hypot(e.clientX - t.sx, e.clientY - t.sy) > 8) { tEnd(true); return; }   // scroll
+          return;
+        }
+        e.preventDefault();
+        t.ghost.style.left = (e.clientX - t.ghost.offsetWidth / 2) + 'px';
+        t.ghost.style.top = (e.clientY - 24) + 'px';
+        const hit = document.elementFromPoint(e.clientX, e.clientY);
+        const fold = hit && hit.closest ? hit.closest('.lib-folder') : null;
+        if (t.over && t.over !== fold) t.over.classList.remove('lib-droptarget');
+        t.over = fold;
+        if (fold) fold.classList.add('lib-droptarget');
+      }, { passive: false });
+      document.addEventListener('touchmove', e => { if (t.active) e.preventDefault(); }, { passive: false });
+      document.addEventListener('pointerup', e => { if (t.el) tEnd(false); });
+      document.addEventListener('pointercancel', e => { if (t.el) tEnd(true); });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && t.el) tEnd(true); });
+      /* un drag tactile ne doit pas déclencher le clic d'ouverture de la carte */
+      document.addEventListener('click', e => {
+        if (libJustDragged && e.target.closest && e.target.closest('.lib-card')) {
+          e.preventDefault(); e.stopPropagation();
+        }
+      }, true);
     })();
     </script>
     <?php foot(); exit;

@@ -1332,6 +1332,20 @@ function wo_cat_set(int $woId, ?string $cat): void {
     db()->prepare('UPDATE workouts SET category = ? WHERE id = ?')->execute([$cat, $woId]);
 }
 
+/** Renomme une rubrique : les séances suivent le nouveau nom. */
+function wo_cat_rename(string $old, string $new): void {
+    $old = trim(mb_substr($old, 0, 60));
+    $new = trim(mb_substr($new, 0, 60));
+    if ($old === '' || $new === '') throw new RuntimeException('Nom de rubrique vide.');
+    if (strcasecmp($old, $new) === 0) return;
+    try {
+        db()->prepare('UPDATE workout_categories SET name = ? WHERE name = ?')->execute([$new, $old]);
+        db()->prepare('UPDATE workouts SET category = ? WHERE category = ?')->execute([$new, $old]);
+    } catch (Throwable $e) {
+        throw new RuntimeException('Cette rubrique existe déjà.');
+    }
+}
+
 function process_activity(array $row): void {
     $S = [];
     if ($row['streams'] !== null) {
