@@ -1330,6 +1330,52 @@ if ($p === 'dashboard') {
 </table>
 </div>
 
+    <?php /* Séance du jour — séance(s) réalisée(s) ce jour ; si une séance structurée planifiée est appariée, son graphe est affiché comme au calendrier */
+    $todayActs = [];
+    try {
+        $tq = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE substr(date,1,10) = date(\'now\')' . ($sport ? ' AND sport=?' : '') . ' ORDER BY date, id');
+        $tq->execute($sport ? [$sport] : []);
+        $todayActs = $tq->fetchAll();
+    } catch (Throwable $e) {}
+    if ($todayActs):
+    ?>
+    <div class="card" id="todaySessionCard">
+      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-lg">✅</span>
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold leading-tight">Séance du jour</h3>
+            <p class="text-xs text-muted-foreground"><?= count($todayActs) === 1 ? 'Séance réalisée aujourd\'hui' : count($todayActs) . ' séances réalisées aujourd\'hui' ?> · <?= h(date('d/m')) ?></p>
+          </div>
+        </div>
+        <span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">Réalisée</span>
+      </header>
+      <section class="p-4 space-y-3">
+        <?php foreach ($todayActs as $ta):
+            $tdPlan = null;
+            try { $tdPlan = plan_pair_for_activity($ta); } catch (Throwable $e) {}
+            $tdProf = ($tdPlan && !empty($tdPlan['profile'])) ? (json_decode((string)$tdPlan['profile'], true) ?: []) : [];
+        ?>
+        <div class="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="min-w-0">
+            <h4 class="truncate text-sm font-semibold"><?= h(trim((string)($ta['name'] ?? '')) !== '' ? (string)$ta['name'] : 'Séance') ?></h4>
+            <div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <?= sport_badge((string)($ta['sport'] ?? ''), (string)($ta['type'] ?? '')) ?>
+              <?php if (!empty($ta['duration'])): ?><span class="tabular-nums">⏱️ <?= fmt_dur((int)$ta['duration']) ?></span><?php endif; ?>
+              <?php if (!empty($ta['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$ta['distance'] / 1000, 1) ?> km</span><?php endif; ?>
+              <?php if ((float)($ta['tss'] ?? 0) > 0): ?><span class="tabular-nums font-medium text-foreground">⚡ <?= n((float)$ta['tss']) ?> TSS</span><?php endif; ?>
+            </div>
+          </div>
+          <div class="flex items-center gap-3 shrink-0">
+            <?php if ($tdProf): ?><div class="hidden sm:block"><?= workout_mini_svg($tdProf, ($tdPlan['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power', 160, 26) ?></div><?php endif; ?>
+            <a class="btn" data-variant="outline" data-size="sm" href="?p=activity&id=<?= urlencode((string)$ta['id']) ?>">Voir la séance</a>
+          </div>
+        </div>
+        <?php endforeach; ?>
+      </section>
+    </div>
+    <?php endif; ?>
+
   <!--  <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
       <?php
       stat_card('7 derniers jours', n($w7['t']) . ' TSS', fmt_dur((int)$w7['d']) . ' · ' . n($w7['km'] / 1000) . ' km');
@@ -1492,20 +1538,6 @@ if ($p === 'dashboard') {
     </div>
     <?php endif; ?>
 
-    <?php $form = form_narrative($sport); if ($form): ?>
-    <div class="card" id="formCard">
-      <section class="p-5">
-        <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"></span>
-          Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?>
-        </div>
-        <p class="mt-1.5 text-base font-medium leading-snug"><?= h($form['main']) ?></p>
-        <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💡 <?= h($form['simple']) ?></p>
-        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
-      </section>
-    </div>
-    <?php endif; ?>
-
     <?php $gs = progress_goal_status(); ?>
     <?php if ($gs['goals_set']): ?>
     <div class="card" id="goalsCard">
@@ -1523,128 +1555,6 @@ if ($p === 'dashboard') {
     <?php endif; ?>
 
 
-    <?php /* Mon prochain entraînement (style TrainingPeaks) — une séance déjà réalisée (rattachée à une sortie, lien manuel ou appariement du jour) est sautée */
-    $nextPlan = null;
-    try {
-        $npCands = $pdo->query("SELECT * FROM planned_workouts WHERE completed=0 AND substr(date,1,10) >= date('now','-7 days') ORDER BY substr(date,1,10), id")->fetchAll();
-        if ($npCands) {
-            $npReserved = plan_reserved_ids();
-            $npManual = [];
-            foreach ($pdo->query("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL AND activity_id <> ''")->fetchAll(PDO::FETCH_COLUMN) as $mid) {
-                $ms = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE id=?'); $ms->execute([$mid]); if ($mr = $ms->fetch()) $npManual[$mid] = $mr;
-            }
-            $npToday = date('Y-m-d');
-            $npByDay = [];
-            foreach ($npCands as $npc) $npByDay[substr((string)$npc['date'], 0, 10)][] = $npc;
-            foreach ($npByDay as $nd => $nps) {
-                $ns = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE substr(date,1,10) = ?');
-                $ns->execute([$nd]);
-                $npPairs = plan_pair_day($nps, $ns->fetchAll(), $npManual, $npReserved);
-                foreach ($nps as $npc) {
-                    if (isset($npPairs[$npc['id']])) continue;                      /* déjà réalisée — appariée à une sortie */
-                    if (substr((string)$npc['date'], 0, 10) < $npToday) continue;   /* passée non réalisée — ignorée */
-                    $nextPlan = $npc;
-                    break 2;
-                }
-            }
-        }
-    } catch (Throwable $e) {}
-    if ($nextPlan):
-        $npDay  = substr((string)$nextPlan['date'], 0, 10);
-        $npDays = (int)floor((strtotime($npDay) - strtotime(date('Y-m-d'))) / 86400);
-        $npWhen = $npDays <= 0 ? ucfirst(t('aujourd\'hui')) : ($npDays === 1 ? ucfirst(t('demain')) : sprintf(t('dans %d jours'), $npDays));
-        $npStruct = $nextPlan['structure'] ? (json_decode((string)$nextPlan['structure'], true) ?: []) : [];
-        $npText = '';
-        if ($npStruct) {
-            $npText = trim((string)($nextPlan['icu_text'] ?? ''));
-            if ($npText === '') $npText = coach_plan_text((string)$nextPlan['structure'], ($nextPlan['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power');
-        }
-        /* profil visuel de la séance : aplatissement du JSON structure en segments (réps × steps développés) */
-        $npSegs = [];
-        $npTotal = 0;
-        $npKindLbl = ['warmup' => 'Échauffement', 'work' => 'Effort', 'rest' => 'Récupération', 'cooldown' => 'Retour au calme', 'steady' => 'Palier'];
-        $npUnit = ($nextPlan['tss_type'] ?? '') === 'hrtss' ? '% LTHR' : '% FTP';
-        if ($npStruct) {
-            $npFlat = null;
-            $npFlat = function (array $blocks) use (&$npFlat, &$npSegs, &$npTotal): void {
-                foreach ($blocks as $b) {
-                    $b = (array)$b;
-                    if (isset($b['steps']) && is_array($b['steps'])) {
-                        for ($i = 0; $i < max(1, (int)($b['reps'] ?? 1)); $i++) $npFlat(array_map(fn($s) => (array)$s, $b['steps']));
-                        continue;
-                    }
-                    $dur = max(1, (int)($b['dur'] ?? 60));
-                    $lo = (float)($b['lo'] ?? 100);
-                    $hi = (float)($b['hi'] ?? $lo);
-                    /* rampe : subdivision en tranches interpolées → la pente se voit (escalier fin) */
-                    if (!empty($b['ramp']) && abs($hi - $lo) > 0.5 && $dur >= 8) {
-                        $nSlices = min(14, max(4, (int)round($dur / 30)));
-                        for ($r = 0; $r < $nSlices; $r++) {
-                            $lo2 = $lo + ($hi - $lo) * ($r / $nSlices);
-                            $hi2 = $lo + ($hi - $lo) * (($r + 1) / $nSlices);
-                            $npSegs[] = ['dur' => $dur / $nSlices, 'lo' => $lo2, 'hi' => $hi2, 'kind' => (string)($b['kind'] ?? 'work'), 'ramp' => true];
-                        }
-                        $npTotal += $dur;
-                        continue;
-                    }
-                    $npSegs[] = ['dur' => $dur, 'lo' => min($lo, $hi), 'hi' => max($lo, $hi), 'kind' => (string)($b['kind'] ?? 'work')];
-                    $npTotal += $dur;
-                }
-            };
-            $npFlat($npStruct);
-        }
-        $npCol = fn(float $p): string => $p < 55 ? '#64748b' : ($p < 75 ? '#10b981' : ($p < 90 ? '#0ea5e9' : ($p < 105 ? '#f59e0b' : '#ef4444')));
-    ?>
-    <div class="card" id="nextPlanCard">
-      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-3 min-w-0">
-          <!--<span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-lg">⏭️</span>-->
-          <div class="min-w-0">
-            <h3 class="truncate text-base font-semibold leading-tight"><?= $npStruct ? '🧩 ' : '📝 ' ?><?= h((string)$nextPlan['title']) ?></h3>
-            <p class="text-xs text-muted-foreground">Mon prochain entraînement · <?= $npWhen ?> · <?= h(date('d/m', strtotime($npDay))) ?></p>
-          </div>
-        </div>
-        <div class="flex items-center gap-2">
-          <?php if ($nextPlan['tss'] !== null && (float)$nextPlan['tss'] > 0): ?><span class="badge"><?= n((float)$nextPlan['tss']) ?> TSS</span><?php endif; ?>
-          <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir au calendrier</a>
-        </div>
-      </header>
-      <section class="p-4 space-y-3">
-        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-          <?= sport_badge((string)$nextPlan['sport']) ?>
-          <?php if (!empty($nextPlan['duration'])): ?><span class="tabular-nums">⏱️ <?= fmt_dur((int)$nextPlan['duration']) ?></span><?php endif; ?>
-          <?php if (!empty($nextPlan['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$nextPlan['distance'] / 1000) ?> km</span><?php endif; ?>
-          <?php if ($npStruct): ?><span class="text-muted-foreground"><?= ($nextPlan['tss_type'] ?? '') === 'hrtss' ? 'cibles en % LTHR' : 'cibles en % FTP' ?></span><?php endif; ?>
-        </div>
-        <?php if ($npStruct && $npTotal > 0): ?>
-        <div class="space-y-2">
-          <div class="flex items-end gap-[2px] h-28 sm:h-36 w-full rounded-lg border bg-muted/30 p-2">
-            <?php foreach ($npSegs as $s): $npC1 = $npCol($s['lo']); $npC2 = $npCol($s['hi']); ?>
-            <div class="min-w-[3px] rounded-t-[3px]"
-                 style="width:<?= round($s['dur'] / $npTotal * 100, 3) ?>%;height:<?= max(10, min(100, $s['hi'])) ?>%;background:linear-gradient(to top, <?= $npC1 ?>, <?= $npC2 ?>)"
-                 title="<?= h(($npKindLbl[$s['kind']] ?? $s['kind']) . ' — ' . fmt_dur((int)$s['dur']) . ' @ ' . (!empty($s['ramp']) ? round($s['lo']) . '→' . round($s['hi']) : (abs($s['hi'] - $s['lo']) < 0.5 ? round($s['lo']) : round($s['lo']) . '–' . round($s['hi']))) . ' ' . $npUnit) ?>"></div>
-            <?php endforeach; ?>
-          </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#64748b"></span>&lt; 55 <?= $npUnit ?> — récup.</span>
-            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#10b981"></span>55–75 — endurance</span>
-            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#0ea5e9"></span>75–90 — tempo</span>
-            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#f59e0b"></span>90–105 — seuil</span>
-            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#ef4444"></span>&gt; 105 — PMA</span>
-          </div>
-        </div>
-        <details class="rounded-lg border p-3">
-          <summary class="cursor-pointer text-sm font-medium">🧩 Séance structurée — <?= count($npStruct) ?> bloc(s) · détail des intervalles</summary>
-          <pre class="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"><?= h($npText) ?></pre>
-          <a class="btn mt-3" data-variant="outline" data-size="sm" href="?p=workouts&plan=<?= (int)$nextPlan['id'] ?>">Ouvrir dans le builder</a>
-        </details>
-        <?php endif; ?>
-        <?php if (trim((string)($nextPlan['notes'] ?? '')) !== ''): ?>
-        <p class="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">💬 <?= h((string)$nextPlan['notes']) ?></p>
-        <?php endif; ?>
-      </section>
-    </div>
-    <?php endif; ?>
     
 
     <!-- PMC Chart -->
