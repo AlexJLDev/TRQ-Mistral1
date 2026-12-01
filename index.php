@@ -240,6 +240,38 @@ if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST[
     header('Location: ?p=calendar&note=1&m=' . $nm);
     exit;
 }
+
+/* ---------- Courses / objectifs du calendrier ---------- */
+$RACE_SPORTS = ['ride' => '🚴', 'run' => '🏃', 'swim' => '🏊', 'triathlon' => '🏋️', 'other' => '⚡'];
+$RACE_PRIOS  = ['A' => 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
+                'B' => 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+                'C' => 'bg-muted text-muted-foreground border-border'];
+if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['race_save'])) {
+    $rd = (string)($_POST['race_date'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $rd)) $rd = date('Y-m-d');
+    $rname = trim((string)($_POST['race_name'] ?? ''));
+    if ($rname === '') $rname = 'Course';
+    if (mb_strlen($rname) > 80) $rname = mb_substr($rname, 0, 80);
+    $rsport = (string)($_POST['race_sport'] ?? 'ride');
+    if (!isset($RACE_SPORTS[$rsport])) $rsport = 'ride';
+    $rprio = strtoupper(trim((string)($_POST['race_prio'] ?? 'B')));
+    if (!isset($RACE_PRIOS[$rprio])) $rprio = 'B';
+    $rdist = max(0.0, (float)($_POST['race_dist'] ?? 0));
+    $rnotes = trim((string)($_POST['race_notes'] ?? ''));
+    if (mb_strlen($rnotes) > 500) $rnotes = mb_substr($rnotes, 0, 500);
+    $ins = $pdo->prepare('INSERT INTO races (date, name, sport, priority, distance, notes) VALUES (?,?,?,?,?,?)');
+    $ins->execute([$rd, $rname, $rsport, $rprio, $rdist, $rnotes]);
+    header('Location: ?p=calendar&race=1&m=' . substr($rd, 0, 7));
+    exit;
+}
+if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['race_del'])) {
+    $rid = (int)($_POST['race_id'] ?? 0);
+    $nm = (string)($_POST['race_m'] ?? date('Y-m'));
+    if (!preg_match('/^\d{4}-\d{2}$/', $nm)) $nm = date('Y-m');
+    if ($rid > 0) $pdo->prepare('DELETE FROM races WHERE id = ?')->execute([$rid]);
+    header('Location: ?p=calendar&race=1&m=' . $nm);
+    exit;
+}
 if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $d = trim($_POST['date'] ?? date('Y-m-d'));
     $sport = trim($_POST['sport'] ?? 'ride');
@@ -963,6 +995,67 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') trqSheet(fal
   </div>
 </dialog>
 
+<dialog class="dialog" id="modal-race"
+        onpointerdown="this.dataset.backdropPress = event.target === this"
+        onclick="if (event.target === this && this.dataset.backdropPress === 'true') this.close()">
+  <div class="sm:max-w-md w-full">
+    <header class="flex items-center justify-between pb-3 border-b mb-4">
+      <div>
+        <h3 class="text-base font-semibold"><?= t('Ajouter une course / un objectif') ?></h3>
+        <p class="text-xs text-muted-foreground"><?= t('Compétition, objectif A-B-C, échéance…') ?></p>
+      </div>
+      <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
+    </header>
+    <section>
+      <form method="post" action="?p=calendar" class="space-y-4">
+        <input type="hidden" name="race_save" value="1">
+        <div class="field">
+          <label class="text-xs font-medium"><?= t('Nom de la course') ?></label>
+          <input class="input text-sm" type="text" name="race_name" maxlength="80" placeholder="<?= h(t('Ex : Semi de Lyon, Gran Fondo…')) ?>" required>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Date') ?></label>
+            <input class="input text-sm" type="date" name="race_date" id="race-date" value="<?= date('Y-m-d') ?>" required>
+          </div>
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Objectif') ?></label>
+            <select class="select text-sm" name="race_prio">
+              <option value="A"><?= t('A — objectif principal') ?></option>
+              <option value="B" selected><?= t('B — important') ?></option>
+              <option value="C"><?= t('C — préparation') ?></option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Type de sport') ?></label>
+            <select class="select text-sm" name="race_sport">
+              <option value="ride"><?= t('Vélo') ?></option>
+              <option value="run"><?= t('Course à pied') ?></option>
+              <option value="swim"><?= t('Natation') ?></option>
+              <option value="triathlon"><?= t('Triathlon') ?></option>
+              <option value="other"><?= t('Autre') ?></option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Distance (km, facultatif)') ?></label>
+            <input class="input text-sm" type="number" name="race_dist" min="0" step="0.1" placeholder="21.1">
+          </div>
+        </div>
+        <div class="field">
+          <label class="text-xs font-medium"><?= t('Détail (facultatif)') ?></label>
+          <textarea class="textarea text-sm" name="race_notes" rows="2" maxlength="500" placeholder="<?= h(t('Objectif chrono, parc, remarques…')) ?>"></textarea>
+        </div>
+        <footer class="flex items-center justify-end gap-2 pt-2 border-t">
+          <button class="btn" data-variant="outline" type="button" onclick="this.closest('dialog').close()"><?= t('Annuler') ?></button>
+          <button class="btn" type="submit"><?= t('Ajouter au calendrier') ?></button>
+        </footer>
+      </form>
+    </section>
+  </div>
+</dialog>
+
 <script>
 function openWorkoutModal(dateStr = '') {
     if (dateStr) {
@@ -977,6 +1070,13 @@ function openNoteModal(dateStr = '') {
     const s = document.getElementById('note-start'), e = document.getElementById('note-end');
     if (dateStr && s) { s.value = dateStr; if (e) e.value = dateStr; }
     const d = document.getElementById('modal-note');
+    if (d) d.showModal();
+}
+
+function openRaceModal(dateStr = '') {
+    const inp = document.getElementById('race-date');
+    if (dateStr && inp) inp.value = dateStr;
+    const d = document.getElementById('modal-race');
     if (d) d.showModal();
 }
 
@@ -1369,6 +1469,59 @@ if ($p === 'dashboard') {
           <div class="flex items-center gap-3 shrink-0">
             <?php if ($tdProf): ?><div class="hidden sm:block"><?= workout_mini_svg($tdProf, ($tdPlan['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power', 160, 26) ?></div><?php endif; ?>
             <a class="btn" data-variant="outline" data-size="sm" href="?p=activity&id=<?= urlencode((string)$ta['id']) ?>">Voir la séance</a>
+          </div>
+        </div>
+        <?php endforeach; ?>
+      </section>
+    </div>
+    <?php endif; ?>
+
+    <?php /* Prochaines courses/objectifs — les 10 à venir, avec compte à rebours J-N sur la prochaine */
+    $races = [];
+    try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
+    if ($races):
+        $rIco = fn($s) => ['ride' => '🚴', 'run' => '🏃', 'swim' => '🏊', 'triathlon' => '🏋️', 'other' => '⚡'][(string)$s] ?? '⚡';
+        $rPrioCls = fn($p) => ['A' => 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
+                               'B' => 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+                               'C' => 'bg-muted text-muted-foreground border-border'][(string)$p] ?? 'bg-muted text-muted-foreground border-border';
+        $rJ = fn(string $d): int => (int)floor((strtotime($d . ' 00:00:00') - strtotime(date('Y-m-d 00:00:00'))) / 86400);
+        $rJLbl = fn(int $j) => $j <= 0 ? 'Aujourd’hui' : ($j === 1 ? 'Demain' : 'J-' . $j);
+        $rJCls = fn(int $j) => $j <= 0 ? 'bg-red-500 text-white' : ($j <= 7 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-muted text-muted-foreground');
+        $rNext = $races[0]; $rNextJ = $rJ($rNext['date']);
+    ?>
+    <div class="card" id="racesCard">
+      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg">🏁</span>
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold leading-tight">Prochaines courses</h3>
+            <p class="text-xs text-muted-foreground"><?= count($races) === 1 ? '1 course à venir' : count($races) . ' courses à venir' ?></p>
+          </div>
+        </div>
+        <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir le calendrier</a>
+      </header>
+      <section class="p-4 space-y-2">
+        <?php foreach ($races as $ri => $rr): $rj = $rJ($rr['date']); $isNext = $ri === 0; ?>
+        <div class="flex flex-col gap-2 rounded-lg border p-3 <?= $isNext ? 'border-primary/30 bg-primary/5 sm:flex-row sm:items-center sm:justify-between' : 'sm:flex-row sm:items-center sm:justify-between' ?>">
+          <div class="flex items-center gap-3 min-w-0">
+            <?php if ($isNext): ?>
+            <span class="grid size-14 shrink-0 place-items-center rounded-xl <?= $rJCls($rNextJ) ?> leading-none">
+              <span class="text-[9px] font-bold uppercase tracking-wider"><?= $rNextJ <= 1 ? '🏁' : 'J' ?></span>
+              <span class="text-base font-black tabular-nums"><?= $rNextJ <= 1 ? '' : '-' . $rNextJ ?></span>
+            </span>
+            <?php endif; ?>
+            <div class="min-w-0">
+              <h4 class="truncate text-sm font-semibold"><?= $rIco($rr['sport']) ?> <?= h((string)$rr['name']) ?></h4>
+              <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                <span class="tabular-nums"><?= h(date('d/m/Y', strtotime((string)$rr['date']))) ?><?= $isNext ? ' · ' . h($rJLbl($rNextJ)) : '' ?></span>
+                <?php if (!empty($rr['distance'])): ?><span class="tabular-nums">📏 <?= n((float)$rr['distance'], 1) ?> km</span><?php endif; ?>
+                <?php if (trim((string)($rr['notes'] ?? '')) !== ''): ?><span class="truncate max-w-40" title="<?= h((string)$rr['notes']) ?>">📝 <?= h(mb_substr((string)$rr['notes'], 0, 40)) ?></span><?php endif; ?>
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="rounded-full border px-2 py-0.5 text-[11px] font-black <?= $rPrioCls($rr['priority']) ?>" title="<?= $rr['priority'] === 'A' ? 'Objectif principal' : ($rr['priority'] === 'B' ? 'Important' : 'Préparation') ?>"><?= h($rr['priority']) ?></span>
+            <?php if (!$isNext): ?><span class="rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums <?= $rJCls($rj) ?>"><?= $rj <= 0 ? 'aujourd’hui' : 'J-' . $rj ?></span><?php endif; ?>
           </div>
         </div>
         <?php endforeach; ?>
@@ -5297,6 +5450,18 @@ if ($p === 'calendar') {
         $noteByDay = [];
     }
 
+    /* Courses / objectifs : chargées sur la plage mois + semaine, expandues jour par jour */
+    $raceByDay = [];
+    try {
+        $rLo = min($weekStart->format('Y-m-d'), $monthStart->format('Y-m-d'));
+        $rHi = max($weekEnd->format('Y-m-d'), $monthEnd->format('Y-m-d'));
+        $st = $pdo->prepare('SELECT * FROM races WHERE date >= ? AND date <= ? ORDER BY date ASC');
+        $st->execute([$rLo, $rHi]);
+        foreach ($st->fetchAll() as $rr) $raceByDay[(string)$rr['date']][] = $rr;
+    } catch (Throwable $e) {
+        $raceByDay = [];
+    }
+
     $cmpByPlan = []; $cmpByAct = []; $manualRows = []; $reserved = plan_reserved_ids();
     foreach ($pdo->query("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL AND activity_id <> ''")->fetchAll(PDO::FETCH_COLUMN) as $mid) {
         $ms = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE id=?'); $ms->execute([$mid]); if ($mr = $ms->fetch()) $manualRows[$mid] = $mr;
@@ -5421,6 +5586,30 @@ if ($p === 'calendar') {
         foreach ($dayData['planned'] ?? [] as $pl) if (empty($dayData['acts'])) $t += (float)($pl['tss'] ?? 0);
         return $t;
     };
+
+    /* Puce course / objectif dans les cases du calendrier (couleur selon priorité A/B/C) */
+    $renderRace = function (array $rr) use ($RACE_SPORTS, $RACE_PRIOS): string {
+        $prio = isset($RACE_PRIOS[$rr['priority']]) ? $rr['priority'] : 'B';
+        $col = $prio === 'A'
+            ? 'border-l-red-500 bg-red-500/10 text-red-950 dark:text-red-100'
+            : ($prio === 'B' ? 'border-l-amber-500 bg-amber-500/10 text-amber-950 dark:text-amber-100' : 'border-l-slate-400 bg-muted/40');
+        $ico = $RACE_SPORTS[(string)$rr['sport']] ?? $RACE_SPORTS['other'];
+        $notes = trim((string)($rr['notes'] ?? ''));
+        $title = h((string)$rr['name']) . ' · ' . h($prio) . ($notes !== '' ? ' — ' . h($notes) : '');
+        $confirm = addslashes(t('Supprimer cette course ?'));
+        return '<div class="group/race relative flex items-center gap-1.5 rounded-lg border-l-[3px] border border-border/60 px-2 py-1 ' . $col . '" title="' . $title . '">'
+            . '<span aria-hidden="true" class="shrink-0 text-sm">🏁</span>'
+            . '<span class="min-w-0 flex-1 truncate text-xs font-bold">' . $ico . ' ' . h((string)$rr['name']) . '</span>'
+            . (!empty($rr['distance']) ? '<span class="shrink-0 text-[11px] tabular-nums opacity-80">' . n((float)$rr['distance'], 1) . ' km</span>' : '')
+            . '<span class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-black">' . h($prio) . '</span>'
+            . '<form method="post" action="?p=calendar" class="shrink-0">'
+            . '<input type="hidden" name="race_del" value="1">'
+            . '<input type="hidden" name="race_id" value="' . (int)$rr['id'] . '">'
+            . '<input type="hidden" name="race_m" value="' . h(substr((string)$rr['date'], 0, 7)) . '">'
+            . '<button type="submit" class="hidden size-5 items-center justify-center rounded text-xs text-muted-foreground hover:bg-background/70 group-hover/race:flex" onclick="return confirm(\'' . $confirm . '\')" title="' . h(t('Supprimer la course')) . '" aria-label="Supprimer">✕</button>'
+            . '</form>'
+            . '</div>';
+    };
     ?>
     <div class="space-y-4">
       <!-- Barre de navigation : Mois (desktop) / Semaine (mobile), commutée par le responsive -->
@@ -5441,8 +5630,9 @@ if ($p === 'calendar') {
           </div>
         </div>
         <div class="flex items-center gap-2">
-          <button class="btn" data-size="sm" onclick="openNoteModal()">📝 Note</button>
-          <button class="btn" data-size="sm" onclick="openWorkoutModal()">＋ Planifier</button>
+          <button class="btn" data-size="sm" onclick="openRaceModal()">🏁 <?= t('Course') ?></button>
+          <button class="btn" data-size="sm" onclick="openNoteModal()">📝 <?= t('Note') ?></button>
+          <button class="btn" data-size="sm" onclick="openWorkoutModal()">＋ <?= t('Planifier') ?></button>
         </div>
       </div>
 
@@ -5545,6 +5735,7 @@ if ($p === 'calendar') {
             </header>
             <section class="p-3 space-y-2 cal-drop" data-date="<?= $cDate ?>">
               <?php if (!empty($dayData['well'])) echo $renderWell($dayData['well']); ?>
+              <?php foreach ($raceByDay[$cDate] ?? [] as $rr) echo $renderRace($rr); ?>
               <?php foreach ($noteByDay[$cDate] ?? [] as $nt) echo $renderNote($nt); ?>
               <?php if (empty($dayData['acts']) && empty($dayData['planned'])): ?>
                 <p class="py-3 text-center text-sm text-muted-foreground">Aucune séance</p>
@@ -5634,6 +5825,7 @@ if ($p === 'calendar') {
                 <?php if (!empty($dayData['well'])) echo $renderWell($dayData['well']); ?>
 
                 <div class="flex-1 space-y-2 overflow-y-auto max-h-[320px]">
+                  <?php foreach ($raceByDay[$wd['date']] ?? [] as $rr) echo $renderRace($rr); ?>
                   <?php foreach ($noteByDay[$wd['date']] ?? [] as $nt) echo $renderNote($nt); ?>
                   <?php foreach ($dayData['planned'] ?? [] as $pl) echo $renderPlan($pl, false); ?>
                   <?php foreach ($dayData['acts'] ?? [] as $ac) echo $renderChip($ac, false); ?>

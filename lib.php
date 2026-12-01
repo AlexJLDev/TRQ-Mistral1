@@ -124,6 +124,17 @@ function db(): PDO {
             created_at INTEGER
         );
 
+        CREATE TABLE IF NOT EXISTS races(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT,
+            name TEXT,
+            sport TEXT DEFAULT 'ride',
+            priority TEXT DEFAULT 'B',
+            distance REAL DEFAULT 0,
+            notes TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_races_date ON races(date);
+
         CREATE TABLE IF NOT EXISTS workouts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT, sport TEXT DEFAULT 'ride', mode TEXT DEFAULT 'power', unit TEXT DEFAULT 'pct',
