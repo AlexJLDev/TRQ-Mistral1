@@ -1691,46 +1691,29 @@ if ($p === 'dashboard') {
     </div>
 
 
-    <?php $heat = progress_heatmap(); $heatLvl = function (float $tss): string {
-        if ($tss <= 0) return 'bg-muted';
-        if ($tss < 100) return 'bg-emerald-500/25';
-        if ($tss < 200) return 'bg-emerald-500/45';
-        if ($tss < 350) return 'bg-emerald-500/70';
-        return 'bg-emerald-500';
-    }; ?>
-    <div class="grid gap-6 items-start lg:grid-cols-5">
-    <div class="card lg:col-span-3" id="heatCard">
-      <header class="p-4 border-b">
-        <h3 class="text-base font-semibold">Assiduité — 12 derniers mois</h3>
-        <p class="text-xs text-muted-foreground">Une case par jour, intensité selon le TSS (tous sports) · série en cours : <?= (int)$heat['streak'] ?> jour(s) · record : <?= (int)$heat['longest'] ?> jours</p>
-      </header>
-      <section class="p-4 space-y-3">
-        <div class="overflow-x-auto pb-1">
-          <div class="flex gap-[3px] w-max mx-auto sm:mx-0">
-            <?php foreach (array_chunk($heat['cells'], 7, true) as $chunk): ?>
-              <div class="flex flex-col gap-[3px]">
-                <?php foreach ($chunk as $k => $c): ?>
-                  <span class="inline-block h-3 w-3 rounded-[3px] <?= $heatLvl($c['tss']) ?>" title="<?= h(date('d/m', strtotime($k)) . ' — ' . ($c['n'] ? $c['n'] . ' séance(s), ' . round($c['tss']) . ' TSS' : 'repos')) ?>"></span>
-                <?php endforeach; ?>
-              </div>
-            <?php endforeach; ?>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
-          <span><?= n($heat['sessions']) ?> séances</span>
-          <span><?= n($heat['active_days']) ?> jours actifs</span>
-          <span><?= n($heat['tss']) ?> TSS cumulés</span>
-          <span class="inline-flex items-center gap-1.5 ml-auto">Moins
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-muted"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/25"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/45"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/70"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500"></span>
-          Plus</span>
-        </div>
-      </section>
+    <div class="grid lg:grid-cols-2 gap-6">
+      <div class="card">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">TSS hebdomadaire différencié</h3>
+          <p class="text-xs text-muted-foreground">Répartition de la charge par sport (12 dernières semaines)</p>
+        </header>
+        <section class="p-4">
+          <div class="h-64"><canvas id="weekly"></canvas></div>
+        </section>
+      </div>
+
+      <div class="card">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Temps par zone de puissance (Vélo)</h3>
+          <p class="text-xs text-muted-foreground">Distribution aérobie / anaérobie Coggan (42 derniers jours)</p>
+        </header>
+        <section class="p-4">
+          <div class="h-64"><canvas id="zones"></canvas></div>
+        </section>
+      </div>
     </div>
 
+    <div class="grid gap-6 items-start lg:grid-cols-5">
       <div class="card lg:col-span-2">
         <header class="p-4 border-b">
           <h3 class="text-base font-semibold">Profil de puissance (90j)</h3>
@@ -1755,31 +1738,7 @@ if ($p === 'dashboard') {
           </div>
         </section>
       </div>
-    </div>
-
-    <div class="grid lg:grid-cols-2 gap-6">
-      <div class="card">
-        <header class="p-4 border-b">
-          <h3 class="text-base font-semibold">TSS hebdomadaire différencié</h3>
-          <p class="text-xs text-muted-foreground">Répartition de la charge par sport (12 dernières semaines)</p>
-        </header>
-        <section class="p-4">
-          <div class="h-64"><canvas id="weekly"></canvas></div>
-        </section>
-      </div>
-
-      <div class="card">
-        <header class="p-4 border-b">
-          <h3 class="text-base font-semibold">Temps par zone de puissance (Vélo)</h3>
-          <p class="text-xs text-muted-foreground">Distribution aérobie / anaérobie Coggan (42 derniers jours)</p>
-        </header>
-        <section class="p-4">
-          <div class="h-64"><canvas id="zones"></canvas></div>
-        </section>
-      </div>
-    </div>
-
-    <div class="<?= !empty($races) ? 'grid gap-6 items-start lg:grid-cols-5' : 'grid' ?>">
+      <div class="space-y-6 lg:col-span-3">
     <?php /* Prochaines courses/objectifs — les 10 à venir, avec compte à rebours J-N sur la prochaine */
     $races = [];
     try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
@@ -1794,7 +1753,7 @@ if ($p === 'dashboard') {
         $rNext = $races[0]; $rNextJ = $rJ($rNext['date']);
     ?>
 
-    <div class="card lg:col-span-3" id="racesCard">
+    <div class="card" id="racesCard">
       <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-3 min-w-0">
           <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg">🏁</span>
@@ -1834,7 +1793,7 @@ if ($p === 'dashboard') {
     </div>
     <?php endif; ?>
 
-      <div class="card lg:col-span-2">
+      <div class="card">
         <header class="p-4 border-b flex items-center justify-between">
           <div>
             <h3 class="text-base font-semibold">Séances récentes</h3>
@@ -1869,6 +1828,7 @@ if ($p === 'dashboard') {
             </table>
           </div>
         </section>
+      </div>
       </div>
     </div>
 
@@ -7533,6 +7493,46 @@ if ($p === 'progress') {
         </div>
         <?php endforeach; ?>
       </div>
+
+      <?php $heat = progress_heatmap(); $heatLvl = function (float $tss): string {
+          if ($tss <= 0) return 'bg-muted';
+          if ($tss < 100) return 'bg-emerald-500/25';
+          if ($tss < 200) return 'bg-emerald-500/45';
+          if ($tss < 350) return 'bg-emerald-500/70';
+          return 'bg-emerald-500';
+      }; ?>
+      <div class="card" id="heatCard">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Assiduité — 12 derniers mois</h3>
+          <p class="text-xs text-muted-foreground">Une case par jour, intensité selon le TSS (tous sports) · série en cours : <?= (int)$heat['streak'] ?> jour(s) · record : <?= (int)$heat['longest'] ?> jours</p>
+        </header>
+        <section class="p-4 space-y-3">
+          <div class="overflow-x-auto pb-1">
+            <div class="flex gap-[3px] w-max mx-auto sm:mx-0">
+              <?php foreach (array_chunk($heat['cells'], 7, true) as $chunk): ?>
+                <div class="flex flex-col gap-[3px]">
+                  <?php foreach ($chunk as $k => $c): ?>
+                    <span class="inline-block h-3 w-3 rounded-[3px] <?= $heatLvl($c['tss']) ?>" title="<?= h(date('d/m', strtotime($k)) . ' — ' . ($c['n'] ? $c['n'] . ' séance(s), ' . round($c['tss']) . ' TSS' : 'repos')) ?>"></span>
+                  <?php endforeach; ?>
+                </div>
+              <?php endforeach; ?>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
+            <span><?= n($heat['sessions']) ?> séances</span>
+            <span><?= n($heat['active_days']) ?> jours actifs</span>
+            <span><?= n($heat['tss']) ?> TSS cumulés</span>
+            <span class="inline-flex items-center gap-1.5 ml-auto">Moins
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-muted"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/25"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/45"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/70"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500"></span>
+            Plus</span>
+          </div>
+        </section>
+      </div>
+
 
       <!-- Alertes -->
       <div class="card" id="progressAlerts">
