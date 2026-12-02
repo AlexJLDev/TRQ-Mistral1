@@ -5780,8 +5780,48 @@ if ($p === 'calendar') {
             . '</form>'
             . '</div>';
     };
+
+    /* Phases d'entraînement par semaine (style Coros) : lues pour le mois affiché, clés = lundis */
+    $calPhaseList = ['' => t('Phase…')] + array_map(fn($l) => t($l), week_phase_list());
+    $calPhaseDot = ['' => 'bg-muted-foreground/30', 'prep' => 'bg-sky-500', 'base' => 'bg-blue-600', 'build' => 'bg-amber-500', 'peak' => 'bg-purple-500', 'race' => 'bg-red-500', 'recover' => 'bg-emerald-500'];
+    $calPhases = [];
+    try {
+        $stPh = $pdo->prepare('SELECT week_start, phase FROM calendar_weeks WHERE week_start >= ? AND week_start <= ?');
+        $stPh->execute([$monthStart->format('Y-m-d'), $monthEnd->format('Y-m-d')]);
+        foreach ($stPh->fetchAll() as $pr) $calPhases[(string)$pr['week_start']] = (string)$pr['phase'];
+    } catch (Throwable $e) { $calPhases = []; }
+
+    /* Données du graphique de charge au-dessus du calendrier : union des plages mois + semaine affichées.
+       Barres = TSS du jour (réalisé plein / prévu translucide, jamais les deux : le plan compte seulement sans réalisation), ligne = CTL (null sur le futur). */
+    $loadFrom = min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d'));
+    $loadTo = max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d'));
+    $loadLabels = []; $loadReal = []; $loadPlan = []; $loadCtl = [];
+    for ($ld = $loadFrom; $ld <= $loadTo; $ld = date('Y-m-d', strtotime($ld . ' +1 day'))) {
+        $ldData = $byDayM[$ld] ?? $byDayW[$ld] ?? [];
+        $ldReal = 0.0;
+        foreach ($ldData['acts'] ?? [] as $lac) $ldReal += (float)($lac['tss'] ?? 0);
+        $ldPlan = 0.0;
+        if (empty($ldData['acts'])) foreach ($ldData['planned'] ?? [] as $lpl) $ldPlan += (float)($lpl['tss'] ?? 0);
+        $loadLabels[] = date('j/n', strtotime($ld));
+        $loadReal[] = round($ldReal);
+        $loadPlan[] = round($ldPlan);
+        $loadCtl[] = ($ld <= $today && isset($pmAll[$ld])) ? round((float)$pmAll[$ld]['ctl'], 1) : null;
+    }
     ?>
     <div class="space-y-4">
+      <!-- Graphique de charge (style Coros) : barres TSS jour + courbe CTL sur la période affichée -->
+      <div class="card p-4">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="flex items-center gap-1.5 text-sm font-bold"><?= ico('trending-up') ?> <?= t('Charge d’entraînement') ?></h3>
+          <div class="flex items-center gap-3 text-[11px] text-muted-foreground">
+            <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500"></span> <?= t('TSS réalisé') ?></span>
+            <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500/25 border border-sky-500/40"></span> <?= t('TSS prévu') ?></span>
+            <span class="inline-flex items-center gap-1"><span class="h-0.5 w-4 rounded bg-purple-500"></span> CTL</span>
+          </div>
+        </div>
+        <div class="h-44 md:h-56"><canvas id="calLoad"></canvas></div>
+      </div>
+
       <!-- Barre de navigation : Mois (desktop) / Semaine (mobile), commutée par le responsive -->
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-muted/30 p-3 rounded-xl border">
         <div class="max-md:contents">
@@ -5800,6 +5840,9 @@ if ($p === 'calendar') {
           </div>
         </div>
         <div class="flex items-center gap-2">
+          <?php if ($calLib || $calCats): ?>
+          <button class="btn" data-variant="outline" data-size="sm" onclick="calOpenBank()" title="<?= h(t('Ouvrir la banque de séances')) ?>"><?= ico('layers') ?> <span class="hidden sm:inline"><?= t('Banque') ?></span></button>
+          <?php endif; ?>
           <button class="btn" data-size="sm" onclick="openRaceModal()"><?= ico('flag') ?> <?= t('Course') ?></button>
           <button class="btn" data-size="sm" onclick="openNoteModal()"><?= ico('pen') ?> <?= t('Note') ?></button>
           <button class="btn" data-size="sm" onclick="openWorkoutModal()">＋ <?= t('Planifier') ?></button>
@@ -5825,9 +5868,14 @@ if ($p === 'calendar') {
       uksort($calGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   // « sans rubrique » en dernier
       ?>
       <?php if ($calLib || $calCats): ?>
-      <details class="rounded-xl border bg-muted/30" id="woBank">
-        <summary class="cursor-pointer select-none px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-muted-foreground"><?= ico('layers') ?> Banque de séances <span class="text-primary"><?= count($calLib) ?></span> — glisse une séance sur un jour pour la planifier</summary>
-        <div class="px-3.5 pb-3 space-y-2">
+      <!-- Banque de séances en drawer latéral droit (fermé par défaut, ouvert via le bouton Banque de la barre de nav) -->
+      <div id="bankBackdrop" class="fixed inset-0 z-40 hidden bg-black/50" onclick="calCloseBank()" aria-hidden="true"></div>
+      <aside id="bankDrawer" class="fixed inset-y-0 right-0 z-50 flex w-full max-w-sm translate-x-full flex-col border-l bg-background shadow-2xl transition-transform duration-200" role="dialog" aria-modal="true" aria-label="<?= h(t('Banque de séances')) ?>">
+        <header class="flex items-center justify-between border-b px-4 py-3">
+          <h3 class="flex items-center gap-1.5 text-sm font-bold uppercase tracking-wider text-muted-foreground"><?= ico('layers') ?> <?= t('Banque de séances') ?> <span class="text-primary"><?= count($calLib) ?></span></h3>
+          <button type="button" class="btn" data-variant="ghost" data-size="sm" onclick="calCloseBank()" aria-label="<?= h(t('Fermer')) ?>">✕</button>
+        </header>
+        <div class="flex-1 space-y-2 overflow-y-auto px-4 py-3">
           <div class="flex flex-wrap items-center gap-2">
             <input type="search" id="bankSearch" class="input h-8 min-w-44 flex-1 text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
             <button type="button" class="btn" data-size="sm" data-variant="outline" id="bankNewCat" title="<?= h(t('Créer une nouvelle rubrique')) ?>">＋ <?= t('Rubrique') ?></button>
@@ -5878,7 +5926,8 @@ if ($p === 'calendar') {
           <p id="bankEmpty" class="hidden py-3 text-center text-sm text-muted-foreground"><?= t('Aucune séance ne correspond.') ?></p>
           </div>
         </div>
-      </details>
+        <footer class="border-t px-4 py-2 text-[11px] text-muted-foreground"><?= t('Glisse une séance sur un jour du calendrier pour la planifier.') ?></footer>
+      </aside>
       <?php endif; ?>
 
       <?php /* ===================== VUE SEMAINE (mobile) ===================== */ ?>
@@ -5920,6 +5969,13 @@ if ($p === 'calendar') {
           <div class="flex items-center justify-between border-b pb-2 mb-3">
             <span class="text-xs font-bold uppercase tracking-wider text-muted-foreground">Semaine <?= h($weekStart->format('W')) ?></span>
             <span class="text-xl font-black text-primary tabular-nums"><?= round(array_sum(array_map($dayTssOf, $byDayW))) ?> TSS</span>
+          </div>
+          <?php $mWsKey = $weekStart->format('Y-m-d'); $mCurPhase = $calPhases[$mWsKey] ?? ''; ?>
+          <div class="mb-3 flex items-center gap-1.5">
+            <span class="cal-phase-dot size-2 shrink-0 rounded-full <?= $calPhaseDot[$mCurPhase] ?? 'bg-muted-foreground/30' ?>" data-week="<?= $mWsKey ?>"></span>
+            <select class="cal-phase-sel w-full min-w-0 rounded-md border bg-background px-1.5 py-1 text-xs font-semibold text-foreground" data-week="<?= $mWsKey ?>" onchange="calSetPhase(this)" title="<?= h(t('Phase d’entraînement de la semaine')) ?>">
+              <?php foreach ($calPhaseList as $pk => $pl): ?><option value="<?= h($pk) ?>" <?= $pk === $mCurPhase ? 'selected' : '' ?>><?= h($pl) ?></option><?php endforeach; ?>
+            </select>
           </div>
           <?php
           $wt = ['dur' => 0, 'ride' => 0.0, 'rideT' => 0, 'run' => 0.0, 'runT' => 0, 'swim' => 0.0];
@@ -6009,6 +6065,13 @@ if ($p === 'calendar') {
                   <span class="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Sem. <?= $weekNum ?></span>
                   <span class="text-base font-black text-primary tabular-nums"><?= round($weekTss) ?></span>
                 </div>
+                <?php $wsKey = $wActs[0]['date']; $curPhase = $calPhases[$wsKey] ?? ''; ?>
+                <div class="mb-2 flex items-center gap-1.5">
+                  <span class="cal-phase-dot size-2 shrink-0 rounded-full <?= $calPhaseDot[$curPhase] ?? 'bg-muted-foreground/30' ?>" data-week="<?= $wsKey ?>"></span>
+                  <select class="cal-phase-sel w-full min-w-0 rounded-md border bg-background px-1 py-0.5 text-[11px] font-semibold text-foreground" data-week="<?= $wsKey ?>" onchange="calSetPhase(this)" title="<?= h(t('Phase d’entraînement de la semaine')) ?>">
+                    <?php foreach ($calPhaseList as $pk => $pl): ?><option value="<?= h($pk) ?>" <?= $pk === $curPhase ? 'selected' : '' ?>><?= h($pl) ?></option><?php endforeach; ?>
+                  </select>
+                </div>
                 <div class="space-y-2 text-xs">
                   <div class="flex items-center justify-between gap-1"><span class="text-muted-foreground">Volume</span><span class="font-bold tabular-nums"><?= fmt_dur($weekDuration) ?></span></div>
                   <?php if ($weekTssPlan > 0): ?><div class="flex items-center justify-between gap-1"><span class="text-muted-foreground">Prévu</span><span class="font-semibold text-sky-600 dark:text-sky-400 tabular-nums"><?= round($weekTssPlan) ?> TSS</span></div><?php endif; ?>
@@ -6075,6 +6138,7 @@ if ($p === 'calendar') {
         if (st.type === 'wo') {
           document.querySelectorAll('.bank-folder').forEach(f => { if (!f.contains(st.el)) f.classList.add('cal-cat-active'); });
         }
+        if (window.bankDim) window.bankDim(true);   // estompe le drawer banque s'il est ouvert (laisse voir les jours)
       }
       function end(cancelled) {
         if (st.timer) { clearTimeout(st.timer); st.timer = null; }
@@ -6082,6 +6146,7 @@ if ($p === 'calendar') {
         if (st.el) st.el.style.opacity = '';
         document.querySelectorAll('.cal-drop-active').forEach(c => c.classList.remove('cal-drop-active'));
         document.querySelectorAll('.cal-cat-active').forEach(c => c.classList.remove('cal-cat-active'));
+        if (window.bankDim) window.bankDim(false);
         const cell = cancelled ? null : st.over;
         const folder = cancelled ? null : st.overFolder;
         const wasActive = st.active, type = st.type, id = st.id;
@@ -6129,6 +6194,7 @@ if ($p === 'calendar') {
       });
       window.calStartMove = function (type, id, title) {
         if (st.active) return;
+        if (window.calCloseBank) window.calCloseBank();   // mode "jour cible" : referme le drawer pour voir les jours
         move = { type, id, title: title || '' };
         const txt = document.getElementById('calMoveTxt');
         if (txt) txt.textContent = (type === 'wo' ? 'Touche le jour où planifier' : 'Touche le jour de destination') + ' : ' + (title || '') + ' (Annuler en touchant ailleurs)';
@@ -6175,6 +6241,79 @@ if ($p === 'calendar') {
       document.addEventListener('pointercancel', e => { if (st.el) end(true); });
       document.addEventListener('keydown', e => { if (e.key === 'Escape' && st.el) end(true); });
     })();
+    </script>
+    <script>
+    /* ===== Graphique de charge (mois affiché) + drawer banque + phase d'entraînement par semaine ===== */
+    (function () {
+      const el = document.getElementById('calLoad');
+      if (el && window.Chart) {
+        const css = getComputedStyle(document.documentElement);
+        const txt = css.getPropertyValue('--muted-foreground').trim() || '#71717a';
+        new Chart(el, {
+          type: 'bar',
+          data: {
+            labels: <?= json_encode($loadLabels) ?>,
+            datasets: [
+              { type: 'line', label: 'CTL', data: <?= json_encode($loadCtl) ?>, borderColor: '#8b5cf6', borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, cubicInterpolationMode: 'monotone', spanGaps: true, order: 1, stack: 'ctl' },
+              { label: 'TSS réalisé', data: <?= json_encode($loadReal) ?>, backgroundColor: '#0ea5e9', borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 3, stack: 'tss' },
+              { label: 'TSS prévu', data: <?= json_encode($loadPlan) ?>, backgroundColor: 'rgba(14,165,233,.25)', borderColor: 'rgba(14,165,233,.55)', borderWidth: 1, borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 4, stack: 'tss' },
+            ]
+          },
+          options: {
+            maintainAspectRatio: false, animation: false,
+            interaction: { mode: 'index', intersect: false },
+            scales: {
+              x: { stacked: true, grid: { display: false }, border: { display: false }, ticks: { color: txt, font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 14 } },
+              y: { stacked: true, beginAtZero: true, grid: { display: false }, border: { display: false }, ticks: { color: txt, font: { size: 10 }, maxTicksLimit: 6 } },
+            },
+            plugins: {
+              legend: { display: false },
+              tooltip: { callbacks: { label: c => ' ' + c.dataset.label + ' : ' + (c.parsed.y === null || c.parsed.y === undefined ? '–' : c.parsed.y) } },
+            },
+          },
+        });
+      }
+    })();
+
+    function calOpenBank() {
+      const d = document.getElementById('bankDrawer'); if (!d) return;
+      d.classList.remove('translate-x-full');
+      const b = document.getElementById('bankBackdrop'); if (b) b.classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+      const s = document.getElementById('bankSearch'); if (s) setTimeout(() => s.focus(), 220);
+    }
+    function calCloseBank() {
+      const d = document.getElementById('bankDrawer'); if (!d) return;
+      d.classList.add('translate-x-full');
+      const b = document.getElementById('bankBackdrop'); if (b) b.classList.add('hidden');
+      document.body.style.overflow = '';
+    }
+    /* Pendant un drag depuis le drawer : on l'estompe et on masque le backdrop pour que
+       elementFromPoint atteigne les cases du calendrier en dessous (mobile comme desktop). */
+    function bankDim(on) {
+      const d = document.getElementById('bankDrawer'); if (!d) return;
+      d.classList.toggle('opacity-40', on);
+      d.classList.toggle('pointer-events-none', on);
+      const b = document.getElementById('bankBackdrop');
+      if (b) b.classList.toggle('hidden', on || d.classList.contains('translate-x-full'));
+    }
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') calCloseBank(); });
+
+    const CAL_PHASE_DOT = <?= json_encode($calPhaseDot) ?>;
+    async function calSetPhase(sel) {
+      const wk = sel.dataset.week || '', ph = sel.value || '';
+      try {
+        const r = await fetch('sync.php', { method: 'POST', body: new URLSearchParams({ action: 'week_phase_set', week: wk, phase: ph }) });
+        let j = null; try { j = await r.json(); } catch (e) {}
+        if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+        document.querySelectorAll('.cal-phase-dot[data-week="' + wk + '"]').forEach(d => {
+          d.className = 'cal-phase-dot size-2 shrink-0 rounded-full ' + (CAL_PHASE_DOT[ph] || CAL_PHASE_DOT['']);
+        });
+      } catch (e) {
+        alert('Phase non enregistrée : ' + e.message);
+        location.reload();
+      }
+    }
     </script>
     <script>
     /* ===== Banque de séances : recherche live, rubriques (+/suppression/déplacement/renommage) ===== */

@@ -135,6 +135,12 @@ function db(): PDO {
         );
         CREATE INDEX IF NOT EXISTS idx_races_date ON races(date);
 
+        /* Phase d'entraînement choisie pour chaque semaine du calendrier (une ligne par lundi) */
+        CREATE TABLE IF NOT EXISTS calendar_weeks(
+            week_start TEXT PRIMARY KEY,
+            phase TEXT DEFAULT ''
+        );
+
         CREATE TABLE IF NOT EXISTS workouts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT, sport TEXT DEFAULT 'ride', mode TEXT DEFAULT 'power', unit TEXT DEFAULT 'pct',
@@ -1511,6 +1517,38 @@ function wo_cat_set(int $woId, ?string $cat): void {
     $cat = $cat === null ? null : trim(mb_substr($cat, 0, 60));
     if ($cat === '') $cat = null;
     db()->prepare('UPDATE workouts SET category = ? WHERE id = ?')->execute([$cat, $woId]);
+}
+
+/* ---------- Phases d'entraînement par semaine (calendrier, style Coros) ---------- */
+
+/** Liste ordonnée des phases disponibles (clé => libellé). */
+function week_phase_list(): array {
+    return [
+        'prep'    => 'Préparation',
+        'base'    => 'Base',
+        'build'   => 'Développement',
+        'peak'    => 'Affûtage',
+        'race'    => 'Course',
+        'recover' => 'Récupération',
+    ];
+}
+
+/** Phase enregistrée pour la semaine commençant le $weekStart (chaîne vide si jamais choisie). */
+function week_phase(string $weekStart): string {
+    try {
+        $st = db()->prepare('SELECT phase FROM calendar_weeks WHERE week_start = ?');
+        $st->execute([$weekStart]);
+        $p = $st->fetchColumn();
+        return $p === false ? '' : (string)$p;
+    } catch (Throwable $e) { return ''; }
+}
+
+/** Enregistre la phase d'une semaine (upsert par lundi de semaine). */
+function week_phase_set(string $weekStart, string $phase): void {
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $weekStart)) throw new RuntimeException('Semaine invalide.');
+    if ($phase !== '' && !array_key_exists($phase, week_phase_list())) throw new RuntimeException('Phase inconnue.');   // '' = aucune phase (retour au select vide)
+    db()->prepare('INSERT INTO calendar_weeks(week_start, phase) VALUES (?, ?) ON CONFLICT(week_start) DO UPDATE SET phase = excluded.phase')
+        ->execute([$weekStart, $phase]);
 }
 
 /** Renomme une rubrique : les séances suivent le nouveau nom. */
