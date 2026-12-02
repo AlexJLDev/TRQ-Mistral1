@@ -360,9 +360,10 @@ try {
         echo json_encode(['ok' => true]);
 
     } elseif ($action === 'act_race') {
-        /* Coche « course » d'une séance réalisée (page d'analyse) : chip rouge + drapeau dans le calendrier */
-        $id = (int)($_POST['id'] ?? 0);
-        if ($id <= 0) throw new RuntimeException('Séance introuvable.');
+        /* Coche « course » d'une séance réalisée (page d'analyse) : chip rouge + drapeau dans le calendrier.
+           activities.id est une clé TEXT (ids non numériques possibles selon la source), on ne cast jamais en int */
+        $id = (string)($_POST['id'] ?? '');
+        if ($id === '') throw new RuntimeException('Séance introuvable.');
         db()->prepare('UPDATE activities SET is_race = ? WHERE id = ?')->execute([!empty($_POST['val']) ? 1 : 0, $id]);
         echo json_encode(['ok' => true]);
 
