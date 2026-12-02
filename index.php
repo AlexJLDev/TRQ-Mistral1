@@ -5791,32 +5791,53 @@ if ($p === 'calendar') {
         foreach ($stPh->fetchAll() as $pr) $calPhases[(string)$pr['week_start']] = (string)$pr['phase'];
     } catch (Throwable $e) { $calPhases = []; }
 
-    /* Données du graphique de charge au-dessus du calendrier : union des plages mois + semaine affichées.
-       Barres = TSS du jour (réalisé plein / prévu translucide, jamais les deux : le plan compte seulement sans réalisation), ligne = CTL (null sur le futur). */
-    $loadFrom = min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d'));
-    $loadTo = max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d'));
-    $loadLabels = []; $loadReal = []; $loadPlan = []; $loadCtl = [];
-    for ($ld = $loadFrom; $ld <= $loadTo; $ld = date('Y-m-d', strtotime($ld . ' +1 day'))) {
-        $ldData = $byDayM[$ld] ?? $byDayW[$ld] ?? [];
-        $ldReal = 0.0;
-        foreach ($ldData['acts'] ?? [] as $lac) $ldReal += (float)($lac['tss'] ?? 0);
-        $ldPlan = 0.0;
-        if (empty($ldData['acts'])) foreach ($ldData['planned'] ?? [] as $lpl) $ldPlan += (float)($lpl['tss'] ?? 0);
-        $loadLabels[] = date('j/n', strtotime($ld));
-        $loadReal[] = round($ldReal);
-        $loadPlan[] = round($ldPlan);
-        $loadCtl[] = ($ld <= $today && isset($pmAll[$ld])) ? round((float)$pmAll[$ld]['ctl'], 1) : null;
-    }
+    /* Données du graphique de charge : TSS réalisé/prévu par jour sur ~1 an (agrégé en SQL),
+       puis découpé en 3 plages (semaine affichée / mois affiché / 1 an) que le JS bascule sans reload.
+       Barres = TSS du jour (réalisé plein / prévu translucide, jamais les deux : le plan compte seulement les jours sans séance réalisée), ligne = CTL (null sur le futur). */
+    $gLo = min(date('Y-m-d', strtotime($monthEnd->format('Y-m-d') . ' -364 days')), $weekStart->format('Y-m-d'));
+    $gHi = max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d'));
+    $yReal = []; $yPlan = [];
+    try {
+        $stY = $pdo->prepare('SELECT substr(date,1,10) d, SUM(tss) s FROM activities WHERE date >= ? AND date <= ? GROUP BY d');
+        $stY->execute([$gLo . 'T00:00:00', $gHi . 'T23:59:59']);
+        foreach ($stY->fetchAll() as $yr) $yReal[(string)$yr['d']] = (float)$yr['s'];
+        $stY = $pdo->prepare('SELECT date d, SUM(tss) s FROM planned_workouts WHERE date >= ? AND date <= ? GROUP BY d');
+        $stY->execute([$gLo, $gHi]);
+        foreach ($stY->fetchAll() as $yr) $yPlan[(string)$yr['d']] = (float)$yr['s'];
+    } catch (Throwable $e) { $yReal = []; $yPlan = []; }
+    $loadSlice = function (string $from, string $to) use ($yReal, $yPlan, $pmAll, $today): array {
+        $out = ['labels' => [], 'real' => [], 'plan' => [], 'ctl' => []];
+        $guard = 0;
+        for ($d = $from; $d <= $to; $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
+            if (++$guard > 800) break;
+            $hasActs = array_key_exists($d, $yReal);
+            $out['labels'][] = date('j/n', strtotime($d));
+            $out['real'][] = round($hasActs ? (float)$yReal[$d] : 0);
+            $out['plan'][] = round($hasActs ? 0 : (float)($yPlan[$d] ?? 0));
+            $out['ctl'][] = ($d <= $today && isset($pmAll[$d])) ? round((float)$pmAll[$d]['ctl'], 1) : null;
+        }
+        return $out;
+    };
+    $loadWeek = $loadSlice($weekStart->format('Y-m-d'), $weekEnd->format('Y-m-d'));
+    $loadMonth = $loadSlice(min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d')), max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d')));
+    $loadYear = $loadSlice($gLo, $gHi);
     ?>
     <div class="space-y-4">
       <!-- Graphique de charge (style Coros) : barres TSS jour + courbe CTL sur la période affichée -->
       <div class="card p-4">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 class="flex items-center gap-1.5 text-sm font-bold"><?= ico('trending-up') ?> <?= t('Charge d’entraînement') ?></h3>
-          <div class="flex items-center gap-3 text-[11px] text-muted-foreground">
-            <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500"></span> <?= t('TSS réalisé') ?></span>
-            <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500/25 border border-sky-500/40"></span> <?= t('TSS prévu') ?></span>
-            <span class="inline-flex items-center gap-1"><span class="h-0.5 w-4 rounded bg-purple-500"></span> CTL</span>
+          <div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+            <div class="flex items-center gap-3 text-[11px] text-muted-foreground">
+              <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500"></span> <?= t('TSS réalisé') ?></span>
+              <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500/25 border border-sky-500/40"></span> <?= t('TSS prévu') ?></span>
+              <span class="inline-flex items-center gap-1"><span class="h-0.5 w-4 rounded bg-purple-500"></span> CTL</span>
+            </div>
+            <div id="calLoadRange" class="flex items-center gap-1" role="group" aria-label="<?= h(t('Période du graphique')) ?>">
+              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="week"><?= t('Semaine') ?></button>
+              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="month"><?= t('Mois') ?></button>
+              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="year">1 an</button>
+            </div>
           </div>
         </div>
         <div class="h-44 md:h-56"><canvas id="calLoad"></canvas></div>
@@ -6246,19 +6267,26 @@ if ($p === 'calendar') {
     /* ===== Graphique de charge (mois affiché) + drawer banque + phase d'entraînement par semaine ===== */
     (function () {
       const el = document.getElementById('calLoad');
-      if (el && window.Chart) {
-        const css = getComputedStyle(document.documentElement);
-        const txt = css.getPropertyValue('--muted-foreground').trim() || '#71717a';
-        new Chart(el, {
+      if (!el || !window.Chart) return;
+      const RANGES = {
+        week: <?= json_encode($loadWeek) ?>,
+        month: <?= json_encode($loadMonth) ?>,
+        year: <?= json_encode($loadYear) ?>,
+      };
+      const css = getComputedStyle(document.documentElement);
+      const txt = css.getPropertyValue('--muted-foreground').trim() || '#71717a';
+      const ds = r => [
+        { type: 'line', label: 'CTL', data: r.ctl, borderColor: '#8b5cf6', borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, cubicInterpolationMode: 'monotone', spanGaps: true, order: 1, stack: 'ctl' },
+        { label: 'TSS réalisé', data: r.real, backgroundColor: '#0ea5e9', borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 3, stack: 'tss' },
+        { label: 'TSS prévu', data: r.plan, backgroundColor: 'rgba(14,165,233,.25)', borderColor: 'rgba(14,165,233,.55)', borderWidth: 1, borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 4, stack: 'tss' },
+      ];
+      let chart = null;
+      function build(key) {
+        const r = RANGES[key] || RANGES.month;
+        if (chart) { chart.data = { labels: r.labels, datasets: ds(r) }; chart.update(); return; }
+        chart = new Chart(el, {
           type: 'bar',
-          data: {
-            labels: <?= json_encode($loadLabels) ?>,
-            datasets: [
-              { type: 'line', label: 'CTL', data: <?= json_encode($loadCtl) ?>, borderColor: '#8b5cf6', borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, cubicInterpolationMode: 'monotone', spanGaps: true, order: 1, stack: 'ctl' },
-              { label: 'TSS réalisé', data: <?= json_encode($loadReal) ?>, backgroundColor: '#0ea5e9', borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 3, stack: 'tss' },
-              { label: 'TSS prévu', data: <?= json_encode($loadPlan) ?>, backgroundColor: 'rgba(14,165,233,.25)', borderColor: 'rgba(14,165,233,.55)', borderWidth: 1, borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 4, stack: 'tss' },
-            ]
-          },
+          data: { labels: r.labels, datasets: ds(r) },
           options: {
             maintainAspectRatio: false, animation: false,
             interaction: { mode: 'index', intersect: false },
@@ -6273,6 +6301,21 @@ if ($p === 'calendar') {
           },
         });
       }
+      function mark(key) {
+        document.querySelectorAll('#calLoadRange button').forEach(b => {
+          if (b.dataset.range === key) b.removeAttribute('data-variant'); else b.dataset.variant = 'outline';
+        });
+      }
+      document.querySelectorAll('#calLoadRange button').forEach(b => b.addEventListener('click', () => {
+        const key = b.dataset.range;
+        if (!RANGES[key]) return;
+        try { localStorage.calLoadRange = key; } catch (e) {}
+        build(key); mark(key);
+      }));
+      let init = 'month';
+      try { init = localStorage.calLoadRange || 'month'; } catch (e) {}
+      if (!RANGES[init]) init = 'month';
+      build(init); mark(init);
     })();
 
     function calOpenBank() {
