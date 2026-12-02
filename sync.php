@@ -352,6 +352,13 @@ try {
         week_phase_set(trim((string)($_POST['week'] ?? '')), trim((string)($_POST['phase'] ?? '')));
         echo json_encode(['ok' => true]);
 
+    } elseif ($action === 'plan_race') {
+        /* Coche « course » d'une séance planifiée : drapeau rouge + fond rouge dans le calendrier */
+        $id = (int)($_POST['id'] ?? 0);
+        if ($id <= 0) throw new RuntimeException('Séance planifiée introuvable.');
+        db()->prepare('UPDATE planned_workouts SET is_race = ? WHERE id = ?')->execute([!empty($_POST['val']) ? 1 : 0, $id]);
+        echo json_encode(['ok' => true]);
+
     } elseif ($action === 'account_password') {
         if (!auth_enabled()) throw new RuntimeException(t('Authentification désactivée.'));
         if ((string)($_POST['new'] ?? '') !== (string)($_POST['new2'] ?? '')) throw new RuntimeException('Les deux mots de passe ne correspondent pas.');

@@ -334,9 +334,10 @@ if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $dist = (float)($_POST['distance_km'] ?? 0) * 1000;
     $tss = !empty($_POST['tss']) ? (float)$_POST['tss'] : 50.0;
     $notes = trim($_POST['notes'] ?? '');
+    $isRace = !empty($_POST['is_race']) ? 1 : 0;
 
-    $ins = $pdo->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, notes) VALUES (?,?,?,?,?,?,?)');
-    $ins->execute([$d, $sport, $title, $dur, $dist, $tss, $notes]);
+    $ins = $pdo->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, notes, is_race) VALUES (?,?,?,?,?,?,?,?)');
+    $ins->execute([$d, $sport, $title, $dur, $dist, $tss, $notes, $isRace]);
     header("Location: ?p=calendar&saved=1&m=" . substr($d, 0, 7));
     exit;
 }
@@ -1020,6 +1021,11 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') trqSheet(fal
           <label class="text-xs font-medium">Description / Notes & Consignes</label>
           <textarea class="textarea text-sm" name="notes" rows="2" placeholder="Cibles de puissance, fractionné, RPE…"></textarea>
         </div>
+
+        <label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-sm">
+          <input type="checkbox" name="is_race" value="1" class="size-4 accent-red-500">
+          <span class="inline-flex items-center gap-1.5 font-medium"><?= ico('flag') ?> <?= t('C’est une course (compétition)') ?></span>
+        </label>
 
         <footer class="flex items-center justify-end gap-2 pt-2 border-t">
           <button class="btn" data-variant="outline" type="button" onclick="this.closest('dialog').close()">Annuler</button>
@@ -5743,7 +5749,8 @@ if ($p === 'calendar') {
     $renderPlan = function (array $pl, bool $big) use ($cmpByPlan, $lvlChip, $gmPushed): string {
         $hasStruct = !empty($pl['profile']);
         $canDrag = empty($pl['activity_id'] ?? null) && !isset($cmpByPlan[$pl['id']]);   // déjà réalisée = non déplaçable
-        $out = '<div class="group/pl relative p-2 rounded-lg border border-dashed border-muted-foreground/40 bg-muted/20 ' . ($big ? 'text-sm' : 'text-xs') . ' leading-tight' . ($canDrag ? ' draggable-plan cursor-grab active:cursor-grabbing' : '') . '"'
+        $isRace = !empty($pl['is_race']);
+        $out = '<div class="group/pl relative p-2 rounded-lg border ' . ($isRace ? 'border-red-500/50 bg-red-500/10' : 'border-dashed border-muted-foreground/40 bg-muted/20') . ' ' . ($big ? 'text-sm' : 'text-xs') . ' leading-tight' . ($canDrag ? ' draggable-plan cursor-grab active:cursor-grabbing' : '') . '"'
              . ($canDrag ? ' data-plan-id="' . (int)$pl['id'] . '" title="Glisser vers un autre jour pour déplacer la séance"' : '') . '>';
         if (!empty($pl['icu_text']) && cfg('api_key')) {
             $sent = !empty($pl['icu_event_id']);
@@ -5757,6 +5764,13 @@ if ($p === 'calendar') {
         if (isset($gmPushed[(int)$pl['id']])) {
             $out .= '<span class="absolute left-1 top-1 flex size-5 items-center justify-center rounded font-bold text-[11px] group-hover/pl:hidden" style="color:#007cc3" title="Planifiée sur Garmin Connect (calendrier → montre à la synchro)">◉</span>';
         }
+        /* Coche « course » : drapeau rouge affiché si cochée (masqué au survol), bouton de bascule au survol à la même place */
+        $raceLeft = isset($gmPushed[(int)$pl['id']]) ? 'left-7' : 'left-1';
+        $raceTip = $isRace ? t('Séance course — cliquer pour retirer') : t('Marquer comme course');
+        if ($isRace) {
+            $out .= '<span class="absolute ' . $raceLeft . ' top-1 flex size-5 items-center justify-center rounded text-xs text-red-500 group-hover/pl:hidden" title="' . h($raceTip) . '">' . ico('flag') . '</span>';
+        }
+        $out .= '<button type="button" class="absolute ' . $raceLeft . ' top-1 hidden size-5 items-center justify-center rounded text-xs hover:bg-muted ' . ($isRace ? 'text-red-500' : 'text-muted-foreground') . ' group-hover/pl:flex" onclick="togglePlanRace(' . (int)$pl['id'] . ', ' . ($isRace ? 0 : 1) . ')" title="' . h($raceTip) . '" aria-label="' . h(t('Course')) . '">' . ico('flag') . '</button>';
         if ($hasStruct) {
             $out .= '<a href="?p=workouts&plan=' . (int)$pl['id'] . '" class="block truncate pr-8 font-semibold hover:underline" title="Ouvrir dans le builder">' . ico('grid') . ' ' . h($pl['title']) . '</a>'
                   . '<div class="mt-1">' . workout_mini_svg(json_decode($pl['profile'], true) ?: [], ($pl['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power', 160, 26) . '</div>';
@@ -6510,6 +6524,9 @@ if ($p === 'calendar') {
     </script>
     <script>
     /* ===== Banque de séances : recherche live, rubriques (+/suppression/déplacement/renommage) ===== */
+    async function togglePlanRace(id, v) {
+      try { await call('plan_race', { id, val: v }); location.reload(); } catch (e) { alert(e.message); }
+    }
     async function bankRenameCat(btn) {
       const cat = btn.dataset.cat || '';
       const name = prompt('Nouveau nom de la rubrique :', cat);
