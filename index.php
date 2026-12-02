@@ -5838,18 +5838,20 @@ if ($p === 'calendar') {
     /* Phases d'entraînement par semaine (style Coros) : lues pour le mois affiché, clés = lundis */
     $calPhaseList = ['' => t('Phase…')] + array_map(fn($l) => t($l), week_phase_list());
     $calPhaseDot = ['' => 'bg-muted-foreground/30', 'prep' => 'bg-sky-500', 'base' => 'bg-blue-600', 'build' => 'bg-amber-500', 'peak' => 'bg-purple-500', 'race' => 'bg-red-500', 'recover' => 'bg-emerald-500'];
+    /* Plage globale du graphique de charge (~6 mois) : alignée sur les lundis pour que chaque bande de fond couvre une semaine entière */
+    $gLo = min(date('Y-m-d', strtotime($monthEnd->format('Y-m-d') . ' -179 days')), $weekStart->format('Y-m-d'));
+    if ((int)(new DateTime($gLo))->format('N') > 1) $gLo = date('Y-m-d', strtotime($gLo . ' previous monday'));
+    $gHi = max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d'));
     $calPhases = [];
     try {
         $stPh = $pdo->prepare('SELECT week_start, phase FROM calendar_weeks WHERE week_start >= ? AND week_start <= ?');
-        $stPh->execute([$monthStart->format('Y-m-d'), $monthEnd->format('Y-m-d')]);
+        $stPh->execute([$gLo, $gHi]);
         foreach ($stPh->fetchAll() as $pr) $calPhases[(string)$pr['week_start']] = (string)$pr['phase'];
     } catch (Throwable $e) { $calPhases = []; }
 
-    /* Données du graphique de charge : TSS réalisé/prévu par jour sur ~1 an (agrégé en SQL),
-       puis découpé en 3 plages (semaine affichée / mois affiché / 1 an) que le JS bascule sans reload.
+    /* Données du graphique de charge : TSS réalisé/prévu par jour sur ~6 mois (agrégé en SQL),
+       puis découpé en 3 plages (semaine affichée / mois affiché / 6 mois) que le JS bascule sans reload.
        Barres = TSS du jour (réalisé plein / prévu translucide, jamais les deux : le plan compte seulement les jours sans séance réalisée), ligne = CTL (null sur le futur). */
-    $gLo = min(date('Y-m-d', strtotime($monthEnd->format('Y-m-d') . ' -179 days')), $weekStart->format('Y-m-d'));
-    $gHi = max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d'));
     $yReal = []; $yPlan = [];
     try {
         $stY = $pdo->prepare('SELECT substr(date,1,10) d, SUM(tss) s FROM activities WHERE date >= ? AND date <= ? GROUP BY d');
@@ -5875,6 +5877,22 @@ if ($p === 'calendar') {
     $loadWeek = $loadSlice($weekStart->format('Y-m-d'), $weekEnd->format('Y-m-d'));
     $loadMonth = $loadSlice(min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d')), max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d')));
     $loadHalf = $loadSlice($gLo, $gHi);
+
+    /* Couleur de fond des semaines dans le graphique : teinte très légère de la phase choisie (null = pas de phase).
+       Toutes les plages commencent un lundi et finissent un dimanche : une bande = 7 index. */
+    $calPhaseBg = ['' => null, 'prep' => 'rgba(14, 165, 233, 0.08)', 'base' => 'rgba(37, 99, 235, 0.08)', 'build' => 'rgba(245, 158, 11, 0.10)', 'peak' => 'rgba(168, 85, 247, 0.09)', 'race' => 'rgba(239, 68, 68, 0.09)', 'recover' => 'rgba(16, 185, 129, 0.09)'];
+    $phaseBandsFor = function (string $from, int $n) use ($calPhases, $calPhaseBg): array {
+        $out = []; $ws = $from;
+        for ($k = 0; $k * 7 < $n; $k++) {
+            $ph = $calPhases[$ws] ?? '';
+            $out[] = $calPhaseBg[$ph] ?? null;
+            $ws = date('Y-m-d', strtotime($ws . ' +7 days'));
+        }
+        return $out;
+    };
+    $loadWeek['bands'] = $phaseBandsFor($weekStart->format('Y-m-d'), count($loadWeek['labels']));
+    $loadMonth['bands'] = $phaseBandsFor(min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d')), count($loadMonth['labels']));
+    $loadHalf['bands'] = $phaseBandsFor($gLo, count($loadHalf['labels']));
     ?>
     <div class="space-y-4">
       <!-- Graphique de charge (style Coros) : barres TSS jour + courbe CTL sur la période affichée -->
@@ -6350,12 +6368,35 @@ if ($p === 'calendar') {
         { label: 'TSS réalisé', data: r.real, backgroundColor: '#0ea5e9', borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 3, stack: 'tss' },
         { label: 'TSS prévu', data: r.plan, backgroundColor: 'rgba(14,165,233,.25)', borderColor: 'rgba(14,165,233,.55)', borderWidth: 1, borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 4, stack: 'tss' },
       ];
+      /* Bandes de fond par semaine : teinte de la phase d'entraînement (7 index par bande, dessinées sous les données) */
+      const phaseBgPlugin = {
+        id: 'phaseBg',
+        beforeDatasetsDraw(chart) {
+          const bands = chart.options.plugins && chart.options.plugins.phaseBg && chart.options.plugins.phaseBg.bands;
+          if (!bands || !bands.length) return;
+          const area = chart.chartArea, x = chart.scales && chart.scales.x;
+          if (!area || !x) return;
+          const n = chart.data.labels.length; if (!n) return;
+          const per = (area.right - area.left) / n;
+          const ctx = chart.ctx;
+          ctx.save();
+          bands.forEach((c, k) => {
+            if (!c) return;
+            const i0 = 7 * k; if (i0 >= n) return;
+            const i1 = Math.min(n, i0 + 7);
+            ctx.fillStyle = c;
+            ctx.fillRect(area.left + i0 * per, area.top, (i1 - i0) * per, area.bottom - area.top);
+          });
+          ctx.restore();
+        },
+      };
       let chart = null;
       function build(key) {
         const r = RANGES[key] || RANGES.month;
-        if (chart) { chart.data = { labels: r.labels, datasets: ds(r) }; chart.update(); return; }
+        if (chart) { chart.data = { labels: r.labels, datasets: ds(r) }; chart.options.plugins.phaseBg = { bands: r.bands || [] }; chart.update(); return; }
         chart = new Chart(el, {
           type: 'bar',
+          plugins: [phaseBgPlugin],
           data: { labels: r.labels, datasets: ds(r) },
           options: {
             maintainAspectRatio: false, animation: false,
@@ -6365,6 +6406,7 @@ if ($p === 'calendar') {
               y: { stacked: true, beginAtZero: true, grid: { display: false }, border: { display: false }, ticks: { color: txt, font: { size: 10 }, maxTicksLimit: 6 } },
             },
             plugins: {
+              phaseBg: { bands: r.bands || [] },
               legend: { display: false },
               tooltip: { callbacks: { label: c => ' ' + c.dataset.label + ' : ' + (c.parsed.y === null || c.parsed.y === undefined ? '–' : c.parsed.y) } },
             },
