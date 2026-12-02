@@ -6328,7 +6328,8 @@ if ($p === 'workouts') {
           <section class="space-y-4 p-4">
             <p id="woWarn" class="text-xs text-amber-600 dark:text-amber-400"></p>
             <div id="woTiles" class="grid grid-cols-2 gap-3 sm:grid-cols-4"></div>
-            <div id="woChart" class="relative w-full">
+            <div class="relative w-full">
+              <div id="woChart" class="w-full"></div>
               <div id="woTip" class="pointer-events-none absolute z-10 rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md" style="display:none"></div>
             </div>
             <div id="woZones"></div>
