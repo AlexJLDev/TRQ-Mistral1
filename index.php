@@ -2388,6 +2388,38 @@ if ($p === 'activity') {
         if ($planPair) { $planCmp = pc_compare($planPair, $a, $S, (float)$ftp, (float)cfg('lthr', 0)); plan_cmp_store($planPair, $a, $planCmp); }
         else $planCand = plan_candidates($a);
     } catch (Throwable $e) { error_log('plan_compare: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine()); }
+    /* Plan prévu en overlay des graphiques (gris clair) : séries bas/haut de la séance structurée liée,
+       converties en unités réelles (% FTP pour la puissance, % LTHR pour la FC) et alignées sur le pas des flux */
+    $planPwrLo = []; $planPwrHi = []; $planHrLo = []; $planHrHi = [];
+    try {
+        if ($planPair && !empty($planPair['structure'])) {
+            $pSegs = pc_expand(json_decode((string)$planPair['structure'], true) ?: []);
+            $planSeriesFor = function (int $n, float $thr) use ($pSegs, $step): array {
+                $lo = array_fill(0, $n, null); $hi = array_fill(0, $n, null);
+                if ($thr <= 0 || !$pSegs || $n <= 0 || $step <= 0) return [$lo, $hi];
+                $start = 0.0;
+                foreach ($pSegs as $g) {
+                    $d = (float)($g['dur'] ?? 0); if ($d <= 0) continue;
+                    $gLo = (float)$g['lo']; $gHi = (float)$g['hi']; if ($gLo > $gHi) { $t2 = $gLo; $gLo = $gHi; $gHi = $t2; }
+                    $i0 = max(0, (int)floor($start / $step));
+                    $i1 = min($n - 1, (int)floor(($start + $d) / $step));
+                    for ($i = $i0; $i <= $i1; $i++) {
+                        $f = max(0.0, min(1.0, (($i + 0.5) * $step - $start) / $d));
+                        if (!empty($g['ramp'])) { $lo[$i] = round(($gLo + ($gHi - $gLo) * $f) * $thr / 100, 1); $hi[$i] = $lo[$i]; }
+                        else { $lo[$i] = round($gLo * $thr / 100, 1); $hi[$i] = round($gHi * $thr / 100, 1); }
+                    }
+                    $start += $d;
+                    if ($start / $step > $n) break;
+                }
+                return [$lo, $hi];
+            };
+            if (pc_mode($planPair) === 'hr') {
+                if ($hrSeries && (float)cfg('lthr', 0) > 0) [$planHrLo, $planHrHi] = $planSeriesFor(count($hrSeries), (float)cfg('lthr', 0));
+            } elseif ($powerSeries && (float)$ftp > 0) {
+                [$planPwrLo, $planPwrHi] = $planSeriesFor(count($powerSeries), (float)$ftp);
+            }
+        }
+    } catch (Throwable $e) { $planPwrLo = $planPwrHi = $planHrLo = $planHrHi = []; }
     // Carte : trace déjà stockée, sinon récupération à la volée (une seule fois) via sync.php?action=fetch_gps
     $gpsPayload = !empty($S['latlng']) ? gps_payload($S) : null;
     $showMap = $gpsPayload !== null || (!empty($S) && empty($S['gps_checked']));
@@ -4031,6 +4063,22 @@ if ($p === 'activity') {
     const step = <?= $step ?>;
     const ftpValue = <?= (float)$ftp ?>;
 
+    /* ---------- Plan prévu (séance structurée liée) : bande grise très légère derrière la courbe ----------
+       Deux séries (borne basse / borne haute) remplies entre elles ; les rampes donnent une seule ligne. */
+    const planPwrLo = <?= json_encode($planPwrLo) ?>;
+    const planPwrHi = <?= json_encode($planPwrHi) ?>;
+    const planHrLo = <?= json_encode($planHrLo) ?>;
+    const planHrHi = <?= json_encode($planHrHi) ?>;
+    const planBand = (lo, hi, yId) => {
+        if (!lo.length || !hi.length) return [];
+        const base = { pointRadius: 0, borderWidth: 1, borderDash: [6, 4], tension: 0, spanGaps: true, plan: true };
+        const ax = yId ? { yAxisID: yId } : {};
+        return [
+            { ...base, ...ax, label: 'Plan prévu (min)', data: lo, borderColor: 'rgba(148, 163, 184, 0.45)', fill: false },
+            { ...base, ...ax, label: 'Plan prévu (max)', data: hi, borderColor: 'rgba(148, 163, 184, 0.55)', backgroundColor: 'rgba(148, 163, 184, 0.13)', fill: '-1' },
+        ];
+    };
+
     const baseSeries = [powerData, hrData, spdData, altData, cadData].find(s => s.length) || [];
     const labels = baseSeries.map((_, i) => (i * step / 60).toFixed(0) + ' min');
 
@@ -4087,6 +4135,8 @@ if ($p === 'activity') {
         ...(gradeData.length ? [{ label: 'Pente (%)', data: gradeData, borderColor: '#14b8a6', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y6', metric: 'grade' }] : []),
         ...(tempData.length ? [{ label: 'Température (°C)', data: tempData, borderColor: '#f97316', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y7', metric: 'temp' }] : []),
         ...(torqueData.length ? [{ label: 'Couple (N·m)', data: torqueData, borderColor: '#d946ef', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y8', metric: 'torque' }] : []),
+        ...planBand(planPwrLo, planPwrHi, 'y'),
+        ...planBand(planHrLo, planHrHi, 'y1'),
     ];
 
     // =============================================================
@@ -4411,6 +4461,7 @@ if ($p === 'activity') {
         [chartInstance, ...stackedCharts].forEach(c => {
             if (!c || !c.data) return;
             c.data.datasets.forEach(ds => {
+                if (ds.plan) { ds.tension = 0; return; }              // le plan prévu reste une marche nette, jamais lissée
                 ds.tension = smoothLvl > 0 ? 0.35 : 0;
                 if (!ds.data || !ds.data.length) return;
                 if (typeof ds.data.find(v => v !== null && v !== undefined) !== 'number') return;   /* ne touche pas aux séries {x,y} */
@@ -4500,6 +4551,7 @@ if ($p === 'activity') {
                     fill: false
                 });
             }
+            pwrDatasets.push(...planBand(planPwrLo, planPwrHi, null));
             stackedCharts.push(new Chart(elPwr, {
                 type: 'line',
                 plugins: [zoneBandPlugin],
@@ -4541,6 +4593,7 @@ if ($p === 'activity') {
                     fill: false
                 });
             }
+            hrDatasets.push(...planBand(planHrLo, planHrHi, null));
             stackedCharts.push(new Chart(elHr, {
                 type: 'line',
                 plugins: [zoneBandPlugin],
