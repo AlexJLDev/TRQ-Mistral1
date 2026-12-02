@@ -14,7 +14,7 @@ const RIDE_TYPES = ['Ride', 'VirtualRide', 'MountainBikeRide', 'GravelRide', 'EB
 const RUN_TYPES = ['Run', 'TrailRun', 'VirtualRun'];
 const SWIM_TYPES = ['Swim'];
 /** Colonnes d'une activité SANS le flux binaire (évite de charger des Mo par ligne dans les listes). */
-const ACT_COLS = 'id,date,type,sport,name,duration,distance,elev,avg_hr,max_hr,avg_speed,avg_w,np,if_,tss,tss_type,vi,ef,decoupling,kj,cadence,icu_load,mmp,zones,hr_zones,intervals,wko_metrics,laps,synced';
+const ACT_COLS = 'id,date,type,sport,name,duration,distance,elev,avg_hr,max_hr,avg_speed,avg_w,np,if_,tss,tss_type,vi,ef,decoupling,kj,cadence,icu_load,mmp,zones,hr_zones,intervals,wko_metrics,laps,synced,is_race';
 
 /**
  * Gestion d'erreurs : plus jamais de page blanche.
@@ -186,6 +186,7 @@ function db(): PDO {
         if (!in_array('feel', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN feel TEXT");
         if (!in_array('name_custom', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN name_custom INTEGER DEFAULT 0");
         if (!in_array('notes', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN notes TEXT");
+        if (!in_array('is_race', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN is_race INTEGER DEFAULT 0");
         $pcols = array_column($pdo->query("PRAGMA table_info(planned_workouts)")->fetchAll(), 'name');
         foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT', 'is_race' => 'INTEGER DEFAULT 0'] as $c => $t)
             if (!in_array($c, $pcols, true)) $pdo->exec("ALTER TABLE planned_workouts ADD COLUMN $c $t");

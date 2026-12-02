@@ -2486,13 +2486,18 @@ if ($p === 'activity') {
         <div>
           <div class="flex items-center gap-1.5">
             <h1 class="text-2xl font-bold tracking-tight" id="actName"><?= h($a['name'] ?: $a['type']) ?></h1>
+            <span id="actRaceBadge" style="display: <?= !empty($a['is_race']) ? 'inline-flex' : 'none' ?>" class="items-center gap-1 rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-xs font-semibold text-red-600 dark:text-red-400"><?= ico('flag') ?> <?= t('Course') ?></span>
             <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Renommer la séance" title="Renommer la séance" onclick="actEditName()">
               <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg>
             </button>
           </div>
-          <p class="text-xs text-muted-foreground mt-1">
-            <?= h($a['date']) ?> · Analysée le <?= date('Y-m-d') ?>
-          </p>
+          <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span><?= h($a['date']) ?> · Analysée le <?= date('Y-m-d') ?></span>
+            <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium hover:text-foreground" title="Marquer cette séance comme une course (chip rouge + drapeau dans le calendrier)">
+              <input type="checkbox" id="actRaceChk" class="size-3.5 accent-red-500" <?= !empty($a['is_race']) ? 'checked' : '' ?> onchange="toggleActRace(this)">
+              <span class="inline-flex items-center gap-1"><?= ico('flag') ?> <?= t('Course') ?></span>
+            </label>
+          </div>
           <div id="actNameEdit" class="hidden mt-1.5 flex items-center gap-2">
             <input id="actNameInput" class="input h-8 w-64 text-sm" maxlength="120" value="<?= h($a['name']) ?>" placeholder="Nom de la séance"
                    onkeydown="if (event.key === 'Enter') { event.preventDefault(); actSaveName(); } else if (event.key === 'Escape') { actCancelName(); }">
@@ -2514,6 +2519,14 @@ if ($p === 'activity') {
       </div>
 
       <script>
+      async function toggleActRace(chk) {
+        const v = chk.checked ? 1 : 0;
+        try {
+          await call('act_race', {id: <?= json_encode($a['id']) ?>, val: v});
+          const b = document.getElementById('actRaceBadge');
+          if (b) b.style.display = v ? 'inline-flex' : 'none';
+        } catch (e) { chk.checked = !chk.checked; alert(e.message); }
+      }
       async function actResync(btn) {
         if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; }
         try {
@@ -5713,16 +5726,22 @@ if ($p === 'calendar') {
     $lvlChip = fn(?array $sm) => $sm ? ['good' => 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300', 'warn' => 'bg-amber-500/15 text-amber-700 dark:text-amber-300', 'bad' => 'bg-red-500/15 text-red-700 dark:text-red-300', 'info' => 'bg-muted text-muted-foreground'][$sm['level']] ?? 'bg-muted text-muted-foreground' : 'bg-muted text-muted-foreground';
 
     $renderChip = function (array $a, bool $big) use ($cmpByAct, $lvlChip): string {
-        $color = match ($a['sport']) {
-            'ride' => 'border-l-sky-500 bg-sky-500/10 hover:bg-sky-500/15 dark:text-sky-100 text-sky-950',
-            'run' => 'border-l-emerald-500 bg-emerald-500/10 hover:bg-emerald-500/15 dark:text-emerald-100 text-emerald-950',
-            'swim' => 'border-l-cyan-500 bg-cyan-500/10 hover:bg-cyan-500/15 dark:text-cyan-100 text-cyan-950',
-            default => 'border-l-purple-500 bg-purple-500/10 hover:bg-purple-500/15 dark:text-purple-100 text-purple-950',
-        };
-        $ico = match ($a['sport']) {
-            'ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'),
-            default => ico('bolt'),
-        };
+        /* Séance marquée « course » (page d'analyse) : même langage visuel rouge + drapeau que les courses planifiées */
+        $isRace = !empty($a['is_race']);
+        $color = $isRace
+            ? 'border-l-red-500 bg-red-500/10 hover:bg-red-500/15 dark:text-red-100 text-red-950'
+            : match ($a['sport']) {
+                'ride' => 'border-l-sky-500 bg-sky-500/10 hover:bg-sky-500/15 dark:text-sky-100 text-sky-950',
+                'run' => 'border-l-emerald-500 bg-emerald-500/10 hover:bg-emerald-500/15 dark:text-emerald-100 text-emerald-950',
+                'swim' => 'border-l-cyan-500 bg-cyan-500/10 hover:bg-cyan-500/15 dark:text-cyan-100 text-cyan-950',
+                default => 'border-l-purple-500 bg-purple-500/10 hover:bg-purple-500/15 dark:text-purple-100 text-purple-950',
+            };
+        $ico = $isRace
+            ? ico('flag')
+            : match ($a['sport']) {
+                'ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'),
+                default => ico('bolt'),
+            };
         $titleSize = $big ? 'text-sm' : 'text-xs';
         $out = '<a href="?p=activity&id=' . h($a['id']) . '" class="block p-2 rounded-lg border-l-[3px] ' . $color . ' transition shadow-2xs">';
         $out .= '<div class="flex items-center justify-between font-semibold leading-snug ' . $titleSize . '"><span class="truncate">' . $ico . ' ' . h($a['name'] ?: $a['type']) . '</span>'
