@@ -1249,17 +1249,27 @@ function wo_zone_color(float $pct, string $mode): string {
     return $pct > 150 ? '#a855f7' : ($pct > 120 ? '#f43f5e' : ($pct > 105 ? '#f97316' : ($pct > 90 ? '#f59e0b' : ($pct > 75 ? '#10b981' : ($pct > 55 ? '#0ea5e9' : '#94a3b8')))));
 }
 
-/** Miniature SVG du profil. $profile = [[durée_s, début_%, fin_%], ...] */
+/** Miniature SVG du profil. $profile = [[durée_s, début_%, fin_%] ou [durée_s, début_%, fin_%, ramp], ...] */
 function workout_mini_svg(array $profile, string $mode = 'power', int $w = 150, int $h = 34): string {
     $total = 0; $max = 100.0;
     foreach ($profile as $s) { $total += (float)$s[0]; $max = max($max, (float)$s[1], (float)$s[2]); }
     if ($total <= 0) return '';
     $max *= 1.08; $x = 0.0; $out = '';
     foreach ($profile as $s) {
+        $lo = (float)$s[1]; $hi = (float)$s[2];
         $x1 = $x + (float)$s[0] / $total * $w;
-        $ya = $h - (float)$s[1] / $max * $h; $yb = $h - (float)$s[2] / $max * $h;
-        $col = wo_zone_color(((float)$s[1] + (float)$s[2]) / 2, $mode);
-        $out .= sprintf('<polygon points="%.1f,%d %.1f,%.1f %.1f,%.1f %.1f,%d" fill="%s"/>', $x, $h, $x, $ya, $x1, $yb, $x1, $h, $col);
+        $ya = $h - $lo / $max * $h; $yb = $h - $hi / $max * $h;
+        $col = wo_zone_color(($lo + $hi) / 2, $mode);
+        /* profil ancien (3 valeurs) : une plage lo–hi était dessinée en trapèze ; sinon le 4e val marque la rampe */
+        $ramp = count($s) > 3 ? !empty($s[3]) : abs($hi - $lo) > 0.5;
+        if ($ramp) {
+            $out .= sprintf('<polygon points="%.1f,%d %.1f,%.1f %.1f,%.1f %.1f,%d" fill="%s"/>', $x, $h, $x, $ya, $x1, $yb, $x1, $h, $col);
+        } else {
+            /* plage cible (type zones intervals.icu) : plein sous la borne basse, bande translucide jusqu'à la borne haute */
+            $out .= sprintf('<polygon points="%.1f,%d %.1f,%.1f %.1f,%.1f %.1f,%d" fill="%s"/>', $x, $h, $x, $ya, $x1, $ya, $x1, $h, $col);
+            if ($hi - $lo > 0.5)
+                $out .= sprintf('<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s" opacity="0.45"/>', $x, $ya, $x, $yb, $x1, $yb, $x1, $ya, $col);
+        }
         $x = $x1;
     }
     return '<svg viewBox="0 0 ' . $w . ' ' . $h . '" width="100%" height="' . $h . '" preserveAspectRatio="none" aria-hidden="true" style="display:block;border-radius:3px">' . $out . '</svg>';
@@ -1311,7 +1321,7 @@ function workout_import_icu(string $name, string $raw): int {
             $rep = isset($b['steps']) ? max(1, (int)($b['reps'] ?? 1)) : 1;
             $steps = isset($b['steps']) && is_array($b['steps']) ? $b['steps'] : [$b];
             for ($r = 0; $r < $rep; $r++) foreach ($steps as $st) {
-                $profile[] = [(int)($st['dur'] ?? 0), (float)($st['lo'] ?? 100), (float)($st['hi'] ?? ($st['lo'] ?? 100))];
+                $profile[] = [(int)($st['dur'] ?? 0), (float)($st['lo'] ?? 100), (float)($st['hi'] ?? ($st['lo'] ?? 100)), !empty($st['ramp']) ? 1 : 0];
             }
         }
         $total = array_sum(array_map(fn($p) => (int)$p[0], $profile));
@@ -1361,7 +1371,9 @@ function workout_import_icu(string $name, string $raw): int {
         elseif ($last && $avg < 60) $kind = 'cooldown';
         elseif ($avg < 60) $kind = 'steady';
         else $kind = 'work';
-        return ['kind' => $kind, 'dur' => $dur, 'lo' => $lo, 'hi' => $hi, 'ramp' => ($hi - $lo) > 8.0];
+        /* une plage de zones (power_zone) est une bande plate, pas une rampe : intervals.icu l'affiche à plat */
+        return ['kind' => $kind, 'dur' => $dur, 'lo' => $lo, 'hi' => $hi,
+                'ramp' => $units !== 'power_zone' && ($hi - $lo) > 8.0];
     };
 
     $top = array_values((array)($j['steps'] ?? []));
@@ -1390,7 +1402,7 @@ function workout_import_icu(string $name, string $raw): int {
         $rep = isset($b['steps']) ? max(1, (int)$b['reps']) : 1;
         $steps = isset($b['steps']) && is_array($b['steps']) ? $b['steps'] : [$b];
         for ($r = 0; $r < $rep; $r++) foreach ($steps as $st) {
-            $profile[] = [(int)$st['dur'], (float)$st['lo'], (float)$st['hi']];
+            $profile[] = [(int)$st['dur'], (float)$st['lo'], (float)$st['hi'], !empty($st['ramp']) ? 1 : 0];
             $total += (int)$st['dur'];
             $wsum += (int)$st['dur'] * ((float)$st['lo'] + (float)$st['hi']) / 2.0;
         }
