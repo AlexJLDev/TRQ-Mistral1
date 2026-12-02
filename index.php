@@ -5721,16 +5721,17 @@ if ($p === 'calendar') {
         return $out . '</div>';
     };
 
+    /* Données de santé du jour : note cliquable (sommeil, FC repos, HRV…) qui ouvre une popup de détail au lieu d'afficher les chiffres en vrac dans la case */
+    $healthByDay = [];
+    foreach ([$byDayM, $byDayW] as $hRange) {
+        foreach ($hRange as $hDate => $hData) {
+            if (!empty($hData['well'])) $healthByDay[(string)$hDate] = $hData['well'];
+        }
+    }
     $renderWell = function (array $w): string {
-        $cell = function (string $ico, $v, string $unit = '') {
-            return '<span class="inline-flex items-center gap-1 rounded-md bg-muted/60 border border-border/60 px-1.5 py-0.5 tabular-nums text-[11px]"><span aria-hidden="true">' . $ico . '</span>' . ($v !== null && $v !== '' ? $v . $unit : '–') . '</span>';
-        };
-        return '<div class="mb-2 flex flex-wrap items-center gap-1">'
-            . $cell(ico('moon'), !empty($w['sleep_sec']) ? round((float)$w['sleep_sec'] / 3600, 1) : null, 'h')
-            . $cell(ico('heart'), !empty($w['hrv']) ? round((float)$w['hrv']) : null, ' ms')
-            . $cell(ico('pulse'), !empty($w['resting_hr']) ? round((float)$w['resting_hr']) : null, ' bpm')
-            . $cell(ico('scale'), !empty($w['weight']) ? round((float)$w['weight'], 1) : null, ' kg')
-            . '</div>';
+        $d = h(substr((string)($w['date'] ?? ''), 0, 10));
+        return '<button type="button" class="mb-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium transition hover:opacity-80" onclick="openHealthModal(\'' . $d . '\')" title="' . h(t('Voir les données de santé du jour')) . '">'
+            . ico('heart') . ' <span class="truncate">' . t('Donnée de santé') . '</span></button>';
     };
 
     $renderNote = function (array $nr) use ($NOTE_TYPES): string {
@@ -5794,7 +5795,7 @@ if ($p === 'calendar') {
     /* Données du graphique de charge : TSS réalisé/prévu par jour sur ~1 an (agrégé en SQL),
        puis découpé en 3 plages (semaine affichée / mois affiché / 1 an) que le JS bascule sans reload.
        Barres = TSS du jour (réalisé plein / prévu translucide, jamais les deux : le plan compte seulement les jours sans séance réalisée), ligne = CTL (null sur le futur). */
-    $gLo = min(date('Y-m-d', strtotime($monthEnd->format('Y-m-d') . ' -364 days')), $weekStart->format('Y-m-d'));
+    $gLo = min(date('Y-m-d', strtotime($monthEnd->format('Y-m-d') . ' -179 days')), $weekStart->format('Y-m-d'));
     $gHi = max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d'));
     $yReal = []; $yPlan = [];
     try {
@@ -5820,7 +5821,7 @@ if ($p === 'calendar') {
     };
     $loadWeek = $loadSlice($weekStart->format('Y-m-d'), $weekEnd->format('Y-m-d'));
     $loadMonth = $loadSlice(min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d')), max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d')));
-    $loadYear = $loadSlice($gLo, $gHi);
+    $loadHalf = $loadSlice($gLo, $gHi);
     ?>
     <div class="space-y-4">
       <!-- Graphique de charge (style Coros) : barres TSS jour + courbe CTL sur la période affichée -->
@@ -5836,7 +5837,7 @@ if ($p === 'calendar') {
             <div id="calLoadRange" class="flex items-center gap-1" role="group" aria-label="<?= h(t('Période du graphique')) ?>">
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="week"><?= t('Semaine') ?></button>
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="month"><?= t('Mois') ?></button>
-              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="year">1 an</button>
+              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="half">6 mois</button>
             </div>
           </div>
         </div>
@@ -5950,6 +5951,22 @@ if ($p === 'calendar') {
         <footer class="border-t px-4 py-2 text-[11px] text-muted-foreground"><?= t('Glisse une séance sur un jour du calendrier pour la planifier.') ?></footer>
       </aside>
       <?php endif; ?>
+
+      <!-- Popup détail des données de santé d'un jour (ouverte par les notes "Donnée de santé" des cases) -->
+      <dialog class="dialog" id="modal-health"
+              onpointerdown="this.dataset.backdropPress = event.target === this"
+              onclick="if (event.target === this && this.dataset.backdropPress === 'true') this.close()">
+        <div class="w-full sm:max-w-sm">
+          <header class="mb-4 flex items-center justify-between border-b pb-3">
+            <div>
+              <h3 class="text-base font-semibold"><?= t('Donnée de santé') ?></h3>
+              <p class="text-xs text-muted-foreground" id="healthDate"></p>
+            </div>
+            <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
+          </header>
+          <section id="healthBody" class="grid grid-cols-2 gap-2"></section>
+        </div>
+      </dialog>
 
       <?php /* ===================== VUE SEMAINE (mobile) ===================== */ ?>
       <div class="md:hidden space-y-3">
@@ -6271,7 +6288,7 @@ if ($p === 'calendar') {
       const RANGES = {
         week: <?= json_encode($loadWeek) ?>,
         month: <?= json_encode($loadMonth) ?>,
-        year: <?= json_encode($loadYear) ?>,
+        half: <?= json_encode($loadHalf) ?>,
       };
       const css = getComputedStyle(document.documentElement);
       const txt = css.getPropertyValue('--muted-foreground').trim() || '#71717a';
@@ -6312,11 +6329,49 @@ if ($p === 'calendar') {
         try { localStorage.calLoadRange = key; } catch (e) {}
         build(key); mark(key);
       }));
-      let init = 'month';
-      try { init = localStorage.calLoadRange || 'month'; } catch (e) {}
-      if (!RANGES[init]) init = 'month';
+      let init = 'half';
+      try { init = localStorage.calLoadRange || 'half'; } catch (e) {}
+      if (!RANGES[init]) init = 'half';
       build(init); mark(init);
     })();
+
+    /* ===== Popup "Donnée de santé" d'un jour du calendrier ===== */
+    const HEALTH_ICONS = { moon: '<?= ico('moon') ?>', heart: '<?= ico('heart') ?>', pulse: '<?= ico('pulse') ?>', scale: '<?= ico('scale') ?>', gauge: '<?= ico('gauge') ?>', battery: '<?= ico('battery') ?>', alert: '<?= ico('alert') ?>', bolt: '<?= ico('bolt') ?>', pen: '<?= ico('pen') ?>' };
+    const HEALTH_DATA = <?= json_encode($healthByDay) ?>;
+    function openHealthModal(dateStr) {
+      const d = document.getElementById('modal-health'); if (!d) return;
+      const w = HEALTH_DATA[dateStr] || null;
+      const t = document.getElementById('healthDate');
+      if (t) { try { t.textContent = new Date(dateStr + 'T00:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { t.textContent = dateStr; } }
+      const b = document.getElementById('healthBody');
+      if (b) {
+        if (!w) {
+          b.innerHTML = '<p class="col-span-2 py-4 text-center text-sm text-muted-foreground"><?= t('Aucune donnée de santé pour ce jour.') ?></p>';
+        } else {
+          const has = v => v !== null && v !== undefined && v !== '';
+          const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+          const items = [
+            [HEALTH_ICONS.moon, 'Sommeil', has(w.sleep_sec) ? String(Math.round(w.sleep_sec / 360) / 10).replace('.', ',') + ' h' + (has(w.sleep_score) ? ' · score ' + Math.round(w.sleep_score) : '') : null],
+            [HEALTH_ICONS.pulse, 'FC repos', has(w.resting_hr) ? Math.round(w.resting_hr) + ' bpm' : null],
+            [HEALTH_ICONS.heart, 'HRV', has(w.hrv) ? Math.round(w.hrv) + ' ms' : null],
+            [HEALTH_ICONS.scale, 'Poids', has(w.weight) ? String(Math.round(w.weight * 10) / 10).replace('.', ',') + ' kg' : null],
+            [HEALTH_ICONS.gauge, 'Readiness', has(w.readiness) ? Math.round(w.readiness) + '/100' : null],
+            [HEALTH_ICONS.battery, 'Fatigue', has(w.fatigue) ? w.fatigue + '/5' : null],
+            [HEALTH_ICONS.alert, 'Stress', has(w.stress) ? w.stress + '/5' : null],
+            [HEALTH_ICONS.bolt, 'Courbatures', has(w.soreness) ? w.soreness + '/4' : null],
+          ];
+          let html = '';
+          items.forEach(it => {
+            if (it[2] === null) return;
+            html += '<div class="rounded-lg border p-2.5"><p class="flex items-center gap-1 text-[11px] text-muted-foreground">' + it[0] + ' ' + it[1] + '</p><p class="mt-0.5 font-bold tabular-nums">' + it[2] + '</p></div>';
+          });
+          if (w.comments) html += '<div class="col-span-2 rounded-lg border p-2.5"><p class="flex items-center gap-1 text-[11px] text-muted-foreground">' + HEALTH_ICONS.pen + ' Sensations / Notes</p><p class="mt-0.5 text-sm">' + esc(w.comments) + '</p></div>';
+          if (!html) html = '<p class="col-span-2 py-4 text-center text-sm text-muted-foreground"><?= t('Aucune donnée de santé pour ce jour.') ?></p>';
+          b.innerHTML = html;
+        }
+      }
+      d.showModal();
+    }
 
     function calOpenBank() {
       const d = document.getElementById('bankDrawer'); if (!d) return;
