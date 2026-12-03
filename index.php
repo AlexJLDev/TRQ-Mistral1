@@ -8239,7 +8239,7 @@ if ($p === 'settings') {
     $f = fn($k, $d = '') => h(cfg($k, $d));
     $gs = garmin_status();
     $zs = zepp_status();
-    $isAdm = !auth_enabled() || (($cu['role'] ?? '') === 'admin');
+    $isAdm = !auth_enabled() || is_admin();
     $icuOk = trim((string)cfg('api_key', '')) !== '';
     ?>
     <div class="space-y-6">
