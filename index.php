@@ -8362,7 +8362,7 @@ if ($p === 'settings') {
             <p class="text-xs text-muted-foreground">Un service par carte : séances, données de santé, envoi des entraînements structurés</p>
           </div>
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <div id="connexion-icu" class="card p-6 space-y-4 scroll-mt-20">
+        <div id="connexion-icu" class="card p-5 space-y-3 scroll-mt-20">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-orange-500/15 font-bold text-orange-500"><svg viewBox="0 0 24 24" class="size-6" fill="currentColor"><circle cx="12" cy="5" r="2.2"/><rect x="10.2" y="9.5" width="3.6" height="11" rx="1.8"/></svg></span>
@@ -8414,7 +8414,7 @@ if ($p === 'settings') {
         </div>
         <?php endif; ?>
 
-        <div id="connexion-garmin" class="card p-6 space-y-4 scroll-mt-20 md:col-span-2 xl:col-span-4">
+        <div id="connexion-garmin" class="card p-5 space-y-3 scroll-mt-20">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-[#007cc3]/15 text-[#007cc3] dark:text-[#4db2ff]"><svg viewBox="0 0 24 24" class="size-6" fill="currentColor"><path d="M12 3.2 21.8 20.8H2.2Z"/></svg></span>
@@ -8442,8 +8442,8 @@ if ($p === 'settings') {
           <!-- Une ligne par flux (à la intervals.icu) -->
           <div class="rounded-lg border divide-y">
             <div class="p-3">
-              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir les données de santé &amp; activités</p>
-              <p class="text-xs text-muted-foreground">Push Garmin → TRQ (séances + fichier .FIT complet, sommeil, FC repos, HRV, poids). Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['res']['activities']) || !empty($gs['webhook_last']['res']['wellness']) || !empty($gs['webhook_last']['res']['files'])): ?> · <?= (int)$gs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$gs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($gs['webhook_last']['res']['files']) ? ', ' . (int)$gs['webhook_last']['res']['files'] . ' fichier(s) FIT analysé(s)' : '' ?><?= !empty($gs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($gs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
+              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir (push)</p>
+              <p class="text-xs text-muted-foreground">Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['res']['activities']) || !empty($gs['webhook_last']['res']['wellness']) || !empty($gs['webhook_last']['res']['files'])): ?> · <?= (int)$gs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$gs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($gs['webhook_last']['res']['files']) ? ', ' . (int)$gs['webhook_last']['res']['files'] . ' FIT' : '' ?><?= !empty($gs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($gs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
               <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
               <p class="mt-1 text-[11px] text-muted-foreground break-all">URL à enregistrer dans le portail Garmin sur <b>tous</b> les endpoints push — <b>y compris « Activity Files » et « Activity Details »</b> (c'est eux qui livrent le fichier .FIT analysé) : <code class="rounded bg-muted px-1" id="garminWebhookUri"><?= h(garmin_webhook_uri()) ?></code></p>
               <?php else: ?>
@@ -8452,8 +8452,8 @@ if ($p === 'settings') {
             </div>
             <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
-                <p class="text-sm font-medium"><?= ico('upload') ?> Envoyer les entraînements planifiés</p>
-                <p class="text-xs text-muted-foreground">Séances structurées TRQ → calendrier Garmin Connect → montre à la synchro suivante</p>
+                <p class="text-sm font-medium"><?= ico('upload') ?> Envoyer les séances planifiées</p>
+                <p class="text-xs text-muted-foreground">Séances structurées → calendrier Garmin → montre</p>
                 <p class="text-xs text-destructive whitespace-pre-line" id="garminPushMsg"></p>
               </div>
               <div class="flex items-center gap-2 shrink-0">
@@ -8504,7 +8504,7 @@ if ($p === 'settings') {
           <?php endif; ?>
         </div>
 
-        <div id="connexion-zepp" class="card p-6 space-y-4 scroll-mt-20 md:col-span-2 xl:col-span-4">
+        <div id="connexion-zepp" class="card p-5 space-y-3 scroll-mt-20">
           <header class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="flex size-9 items-center justify-center rounded-lg bg-amber-500/15 text-sm font-black text-amber-600 dark:text-amber-400" aria-hidden="true">Z</span>
@@ -8530,16 +8530,16 @@ if ($p === 'settings') {
 
           <div class="rounded-lg border divide-y">
             <div class="p-3">
-              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir les données en push (webhook)</p>
-              <p class="text-xs text-muted-foreground">Dernière réception : <?= !empty($zs['webhook_last']['when']) ? date('d/m H:i', (int)$zs['webhook_last']['when']) : '— en attente du premier événement' ?><?php if (!empty($zs['webhook_last']['res']['activities']) || !empty($zs['webhook_last']['res']['wellness']) || !empty($zs['webhook_last']['res']['files'])): ?> · <?= (int)$zs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$zs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($zs['webhook_last']['res']['files']) ? ', ' . (int)$zs['webhook_last']['res']['files'] . ' fichier(s) FIT analysé(s)' : '' ?><?= !empty($zs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($zs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
+              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir (push)</p>
+              <p class="text-xs text-muted-foreground">Dernière réception : <?= !empty($zs['webhook_last']['when']) ? date('d/m H:i', (int)$zs['webhook_last']['when']) : '— en attente du premier événement' ?><?php if (!empty($zs['webhook_last']['res']['activities']) || !empty($zs['webhook_last']['res']['wellness']) || !empty($zs['webhook_last']['res']['files'])): ?> · <?= (int)$zs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$zs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($zs['webhook_last']['res']['files']) ? ', ' . (int)$zs['webhook_last']['res']['files'] . ' FIT' : '' ?><?= !empty($zs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($zs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
               <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
               <p class="mt-1 text-[11px] text-muted-foreground break-all">URL « Data Callback » à enregistrer dans le portail Zepp : <code class="rounded bg-muted px-1" id="zeppWebhookUri"><?= h(zepp_webhook_uri()) ?></code></p>
               <?php endif; ?>
             </div>
             <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
-                <p class="text-sm font-medium"><?= ico('upload') ?> Tirer les données maintenant</p>
-                <p class="text-xs text-muted-foreground">Séances + sommeil des 90 derniers jours (l'API Zepp se tire par blocs de 30 j)</p>
+                <p class="text-sm font-medium"><?= ico('upload') ?> Tirer les données</p>
+                <p class="text-xs text-muted-foreground">Séances + sommeil des 90 derniers jours</p>
                 <p class="text-xs text-destructive whitespace-pre-line" id="zeppSyncMsg"></p>
               </div>
               <button type="button" class="btn shrink-0" data-size="sm" id="zeppSyncBtn" <?= $zs['connected'] ? '' : 'disabled' ?>>Synchroniser</button>
