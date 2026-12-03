@@ -3155,9 +3155,9 @@ if ($p === 'activity') {
               </div>
             <?php endif; ?>
             <?php if ($pc['steps']): ?>
-              <div>
-                <p class="mb-2 text-xs font-medium text-muted-foreground">Détail par étape (<?= count($pc['steps']) ?>)</p>
-                <div class="overflow-x-auto"><table class="table text-xs"><thead><tr><th>Étape</th><th>Début</th><th>Durée</th><th>Cible</th><th>Réalisé</th><th>Écart</th><th class="text-right">Respect</th></tr></thead><tbody>
+              <details>
+                <summary class="cursor-pointer select-none text-sm font-semibold hover:text-foreground">Détail par étape (<?= count($pc['steps']) ?>)</summary>
+                <div class="mt-2 overflow-x-auto"><table class="table text-xs"><thead><tr><th>Étape</th><th>Début</th><th>Durée</th><th>Cible</th><th>Réalisé</th><th>Écart</th><th class="text-right">Respect</th></tr></thead><tbody>
                   <?php foreach ($pc['steps'] as $stp): $sp = (int)round($stp['score'] * 100); ?>
                     <tr><td class="whitespace-nowrap font-medium"><?= h($stp['label']) ?><?= $stp['rep'] ? ' <span class="text-muted-foreground">(' . h($stp['rep']) . ')</span>' : '' ?></td>
                       <td class="tabular-nums"><?= fmt_dur((int)$stp['start']) ?></td><td class="tabular-nums"><?= fmt_dur((int)$stp['dur']) ?></td>
@@ -3166,7 +3166,7 @@ if ($p === 'activity') {
                       <td class="tabular-nums <?= abs($stp['dev_pct']) >= 5 ? ($stp['dev_pct'] < 0 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400') : 'text-muted-foreground' ?>"><?= $stp['dev_pct'] == 0 ? 'dans la cible' : ($stp['dev_pct'] > 0 ? '+' : '−') . abs($stp['dev_pct']) . '%' ?></td>
                       <td class="text-right font-semibold tabular-nums" style="color:<?= $barCol($sp) ?>"><?= $sp ?>%</td></tr>
                   <?php endforeach; ?></tbody></table></div>
-              </div>
+              </details>
             <?php endif; ?>
             <details>
               <summary class="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">Comment est calculé le pourcentage de respect ?</summary>
