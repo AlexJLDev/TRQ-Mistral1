@@ -415,6 +415,19 @@ try {
         $a = icu_get('/athlete/' . athlete_id());
         echo json_encode(['ok' => true, 'name' => (string)($a['name'] ?? ($a['firstname'] ?? 'athlète')), 'ssl_verify' => cfg('ssl_verify', '1') !== '0']);
 
+    } elseif ($action === 'zepp_test') {
+        /* Vérifie la connexion Zepp : profil du compte (api-open.zepp.com/users/-/profile). */
+        if (!zepp_status()['connected']) throw new RuntimeException('Zepp : compte non connecté.');
+        $p = zepp_api_get('/users/-/profile');
+        echo json_encode(['ok' => true, 'user_id' => (string)($p['userId'] ?? ''), 'name' => (string)($p['nickName'] ?? 'athlète')]);
+
+    } elseif ($action === 'zepp_sync') {
+        /* Pull manuel Zepp : séances (/users/-/sports) + sommeil (/users/-/sleep) sur $days jours. */
+        $days = max(1, min(365, (int)($_POST['days'] ?? 90)));
+        if (!zepp_status()['connected']) throw new RuntimeException('Zepp : compte non connecté.');
+        $res = zepp_sync_all($days);
+        echo json_encode(['ok' => true, 'res' => $res]);
+
     } elseif ($action === 'garmin_test') {
         /* Vérifie les permissions consenties + récupère le userId Garmin + sonde les chemins Training API (diagnostic RouteFailed). */
         if (!garmin_status()['configured']) throw new RuntimeException("Garmin : renseignez d'abord client_id et client_secret dans les Paramètres.");

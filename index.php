@@ -92,6 +92,13 @@ if ($p === 'settings' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if (array_key_exists('garmin_client_secret', $_POST) && trim((string)$_POST['garmin_client_secret']) !== '') {
             gcfg_set('garmin_client_secret', trim((string)$_POST['garmin_client_secret']));
         }
+        /* Identifiants OAuth Zepp / Amazfit (Zepp Open Platform — devopen.zepp.com) : mêmes règles */
+        if (array_key_exists('zepp_client_id', $_POST)) {
+            gcfg_set('zepp_client_id', trim((string)$_POST['zepp_client_id']));
+        }
+        if (array_key_exists('zepp_client_secret', $_POST) && trim((string)$_POST['zepp_client_secret']) !== '') {
+            gcfg_set('zepp_client_secret', trim((string)$_POST['zepp_client_secret']));
+        }
     }
     /* SSL : champ présent uniquement dans le POST quand le bloc SSL est affiché (administrateur) */
     if (array_key_exists('ca_bundle', $_POST)) {
@@ -8216,6 +8223,7 @@ if ($p === 'settings') {
     $pt = (int)cfg('run_thr_pace', 0);
     $f = fn($k, $d = '') => h(cfg($k, $d));
     $gs = garmin_status();
+    $zs = zepp_status();
     ?>
     <div class="space-y-6">
       <div>
@@ -8482,6 +8490,100 @@ if ($p === 'settings') {
             <?php endif; ?>
           </div>
         </div>
+
+        <div id="connexion-zepp" class="card p-6 space-y-4 scroll-mt-20 md:col-span-2 xl:col-span-4">
+          <header class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-amber-500/15 text-sm font-black text-amber-600 dark:text-amber-400" aria-hidden="true">Z</span>
+              <div>
+                <h3 class="text-base font-semibold">Zepp / Amazfit</h3>
+                <p class="text-xs text-muted-foreground">Zepp Open Platform — séances .FIT en push, sommeil &amp; santé, synchronisation à la demande</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="<?= $zs['connected'] ? 'default' : 'outline' ?>"><?= $zs['connected'] ? '✓ Connecté' : ($zs['configured'] ? 'Prêt à connecter' : 'Clés à renseigner') ?></span>
+          </header>
+
+          <?php if ($zs['connected']): ?>
+          <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
+            <span>Compte lié : <b><?= $zs['display'] !== '' ? h($zs['display']) : 'Zepp' ?></b><?= $zs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($zs['user_id']) . '</span>' : '' ?></span>
+            <span class="text-xs text-muted-foreground">Le token d'accès dure 1 h — TRQ le renouvelle tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
+            <?php if (!empty($zs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($zs['token_note']) ?></span><?php endif; ?>
+            <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_zepp.php?disconnect=1">Déconnecter</a>
+          </div>
+          <?php endif; ?>
+
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('bike') ?> Séances .FIT</p><p class="text-xs text-muted-foreground">Zepp annonce la séance (ping) → TRQ télécharge le fichier .FIT complet : FC, GPS, altitude… dans la page d'analyse.</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('moon') ?> Sommeil</p><p class="text-xs text-muted-foreground">Durée (stades) et score de chaque nuit → données de santé du calendrier.</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('refresh') ?> Synchronisation à la demande</p><p class="text-xs text-muted-foreground">Bouton « Synchroniser » : séances + sommeil des 90 derniers jours (l'API Zepp se tire par blocs de 30 j).</p></div>
+            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('alert') ?> Prérequis</p><p class="text-xs text-muted-foreground">Compte développeur Zepp + vérification entreprise + permissions de données (devopen.zepp.com) pour obtenir Client ID / Secret.</p></div>
+          </div>
+
+          <?php if (!$zs['connected']): ?>
+          <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+          <div class="grid gap-4 sm:grid-cols-2 rounded-lg border p-3" id="zeppKeys">
+            <div class="field">
+              <label class="text-xs font-medium">Client ID (portail Zepp Open Platform)</label>
+              <input class="input text-sm" type="text" name="zepp_client_id" value="<?= h($zs['client_id']) ?>" autocomplete="off" placeholder="ex : 8f3c1a…">
+            </div>
+            <div class="field">
+              <label class="text-xs font-medium">Client Secret</label>
+              <input class="input text-sm" type="password" name="zepp_client_secret" value="" autocomplete="new-password" placeholder="<?= $zs['configured'] ? 'déjà enregistré — laisser vide pour conserver' : 'à renseigner' ?>">
+              <p class="text-[11px] text-muted-foreground">Champ write-only : ne le remplis que pour définir/remplacer le secret. Puis « Enregistrer » en bas de page, et « Connecter mon compte Zepp ».</p>
+            </div>
+          </div>
+          <?php endif; ?>
+          <?php endif; ?>
+
+          <div class="rounded-lg border divide-y">
+            <div class="p-3">
+              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir les données en push (webhook)</p>
+              <p class="text-xs text-muted-foreground">Dernière réception : <?= !empty($zs['webhook_last']['when']) ? date('d/m H:i', (int)$zs['webhook_last']['when']) : '— en attente du premier événement' ?><?php if (!empty($zs['webhook_last']['res']['activities']) || !empty($zs['webhook_last']['res']['wellness']) || !empty($zs['webhook_last']['res']['files'])): ?> · <?= (int)$zs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$zs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($zs['webhook_last']['res']['files']) ? ', ' . (int)$zs['webhook_last']['res']['files'] . ' fichier(s) FIT analysé(s)' : '' ?><?= !empty($zs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($zs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
+              <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+              <p class="mt-1 text-[11px] text-muted-foreground break-all">URL « Data Callback » à enregistrer dans le portail Zepp : <code class="rounded bg-muted px-1" id="zeppWebhookUri"><?= h(zepp_webhook_uri()) ?></code></p>
+              <?php endif; ?>
+            </div>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('upload') ?> Tirer les données maintenant</p>
+                <p class="text-xs text-muted-foreground">Séances + sommeil des 90 derniers jours (l'API Zepp se tire par blocs de 30 j)</p>
+                <p class="text-xs text-destructive whitespace-pre-line" id="zeppSyncMsg"></p>
+              </div>
+              <button type="button" class="btn shrink-0" data-size="sm" id="zeppSyncBtn" <?= $zs['connected'] ? '' : 'disabled' ?>>Synchroniser</button>
+            </div>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('key') ?> Connexion Zepp</p>
+                <p class="text-xs text-muted-foreground" id="zeppTestTxt"><?= $zs['connected'] ? 'compte lié' : 'non connecté' ?></p>
+              </div>
+              <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="zeppTestBtn" <?= $zs['connected'] ? '' : 'disabled' ?>>Vérifier</button>
+            </div>
+          </div>
+
+          <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+          <details class="rounded-lg border p-3">
+            <summary class="cursor-pointer text-sm font-medium">Statut technique</summary>
+            <ul class="mt-2 space-y-1 text-xs text-muted-foreground">
+              <li>Clés d'application Zepp : <?= $zs['configured'] ? '✓ configurées' : 'à renseigner ci-dessus' ?></li>
+              <li>Liaison du compte : <?= $zs['connected'] ? '✓ connecté' : 'pas encore liée' ?></li>
+              <li>URL de rappel OAuth à enregistrer chez Zepp : <code class="rounded bg-muted px-1"><?= h(zepp_redirect_uri()) ?></code> (OAuth 2.0, refresh token via <code>token=["access","refresh"]</code>)</li>
+              <li>URL Data Callback (séances ping-pull + santé push) : <code class="rounded bg-muted px-1">zepp_webhook.php?token=…</code></li>
+              <li>Limites connues : 90 j max par requête API (TRQ découpe en blocs de 30 j) · le pull /sports ne renvoie que les types « simples » (course, marche…) — le reste arrive par le webhook FIT · backfill historique : 30 j max/requête, 50 req/h par application.</li>
+            </ul>
+          </details>
+          <?php endif; ?>
+
+          <div class="flex items-center gap-3 flex-wrap">
+            <?php if ($zs['configured']): ?>
+            <button type="button" class="btn" id="zeppConnectBtn">Connecter mon compte Zepp</button>
+            <a class="text-xs text-muted-foreground underline decoration-dotted" href="oauth_zepp.php" target="_blank" rel="noopener">ou ouvrir dans un nouvel onglet</a>
+            <?php elseif (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+            <a class="btn" data-variant="outline" href="oauth_zepp.php">Voir l'état de la connexion</a>
+            <?php endif; ?>
+            <a class="text-xs text-muted-foreground underline decoration-dotted" href="https://devopen.zepp.com/docs/getting-started/partner-onboarding" target="_blank" rel="noopener">doc Zepp Open Platform</a>
+          </div>
+        </div>
+
         <?php /* Futures connexions — cartes indicatives, à activer au fil des intégrations */ ?>
         <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
           <div class="flex items-center justify-between gap-3">
@@ -8628,6 +8730,34 @@ if ($p === 'settings') {
           document.getElementById('garminConnectBtn')?.addEventListener('click', () => {
             const w = window.open('oauth_garmin.php?popup=1', 'garminOauth', 'width=520,height=760,menubar=no,toolbar=no');
             if (!w) location.href = 'oauth_garmin.php';
+          });
+          /* Zepp / Amazfit : mêmes patterns — pop-up OAuth, vérif profil, pull manuel */
+          document.getElementById('zeppConnectBtn')?.addEventListener('click', () => {
+            const w = window.open('oauth_zepp.php?popup=1', 'zeppOauth', 'width=520,height=760,menubar=no,toolbar=no');
+            if (!w) location.href = 'oauth_zepp.php';
+          });
+          document.getElementById('zeppTestBtn')?.addEventListener('click', async () => {
+            const el = document.getElementById('zeppTestTxt');
+            el.textContent = 'vérification…';
+            try {
+              const r = await call('zepp_test', {});
+              el.textContent = '✓ ' + (r.name || 'compte Zepp') + (r.user_id ? ' — userId ' + r.user_id : '');
+            } catch (e) { el.textContent = '✗ ' + e.message; }
+          });
+          document.getElementById('zeppSyncBtn')?.addEventListener('click', async () => {
+            const el = document.getElementById('zeppSyncMsg');
+            el.textContent = 'synchronisation Zepp… (séances + sommeil, quelques secondes)';
+            try {
+              const r = await call('zepp_sync', {days: 90});
+              const res = r.res || {};
+              let txt = res.activities + ' séance(s), ' + res.wellness + ' nuit(s)/résumé(s), ' + (res.skipped || 0) + ' déjà présent(s).';
+              if ((res.errors || []).length) txt += '\nErreurs :\n' + res.errors.slice(0, 3).join('\n');
+              el.textContent = txt;
+            } catch (e) { el.textContent = '✗ ' + e.message; }
+          });
+          const zwu = document.getElementById('zeppWebhookUri');
+          zwu?.addEventListener('click', async () => {
+            try { await navigator.clipboard.writeText(zwu.textContent.trim()); zwu.title = '✓ copié'; } catch (e) {}
           });
         })();
         </script>
