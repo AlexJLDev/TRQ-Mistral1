@@ -3084,35 +3084,44 @@ if ($p === 'activity') {
         </div>
       <?php endif; ?>
 
-      <!-- Prévu vs réalisé -->
+      <!-- Prévu vs réalisé · analyse d'adhérence -->
       <?php $lvCol = ['good' => '#10b981', 'warn' => '#f59e0b', 'bad' => '#ef4444', 'info' => 'var(--primary)']; ?>
       <?php if (!empty($planCmp)): $pc = $planCmp; $pp = $planPair; $lc = $lvCol[$pc['level']] ?? 'var(--primary)';
             $pctOf = fn($v) => $v === null ? '–' : $v . '%'; $barCol = fn($v) => $v === null ? 'var(--muted)' : ($v >= 90 ? '#10b981' : ($v >= 75 ? '#84cc16' : ($v >= 60 ? '#f59e0b' : '#ef4444'))); ?>
         <div class="card" id="planCard">
           <header class="p-4 border-b flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0">
-              <p class="text-xs font-medium text-muted-foreground">Séance planifiée du <?= h(date('d/m/Y', strtotime($pp['date']))) ?></p>
+              <p class="text-xs font-medium text-muted-foreground">Analyse d’adhérence · séance du <?= h(date('d/m/Y', strtotime($pp['date']))) ?></p>
               <h3 class="truncate text-base font-semibold"><?php if (!empty($pp['structure'])): ?><a class="hover:underline" href="?p=workouts&plan=<?= (int)$pp['id'] ?>" title="Ouvrir dans le builder"><?= ico('grid') ?> <?= h($pp['title']) ?></a><?php else: ?><?= ico('pen') ?> <?= h($pp['title']) ?><?php endif; ?></h3>
-              <p class="text-xs text-muted-foreground tabular-nums">Prévu : <?= fmt_dur((int)$pc['dur']['planned']) ?> · <?= round($pc['tss']['planned']) ?> TSS · cibles en <?= $pc['mode'] === 'hr' ? 'fréquence cardiaque' : 'puissance' ?></p>
+              <p class="text-xs text-muted-foreground tabular-nums">Prévu <?= fmt_dur((int)$pc['dur']['planned']) ?> · <?= round($pc['tss']['planned']) ?> TSS · cibles en <?= $pc['mode'] === 'hr' ? 'fréquence cardiaque' : 'puissance' ?></p>
             </div>
-            <div class="flex items-center gap-3">
-              <div class="text-right"><p class="text-3xl font-bold leading-none tabular-nums" style="color:<?= $lc ?>"><?= (int)$pc['score'] ?>%</p><p class="mt-1 text-xs text-muted-foreground"><?= h($pc['verdict']) ?></p></div>
-              <?php if (!empty($pp['activity_id'])): ?><button type="button" class="btn" data-variant="ghost" data-size="sm" onclick="planUnlink(<?= (int)$pp['id'] ?>)" title="Dissocier cette sortie de la séance planifiée">Délier</button><?php endif; ?>
-            </div>
+            <?php if (!empty($pp['activity_id'])): ?><button type="button" class="btn" data-variant="ghost" data-size="sm" onclick="planUnlink(<?= (int)$pp['id'] ?>)" title="Dissocier cette sortie de la séance planifiée">Délier</button><?php endif; ?>
           </header>
           <section class="space-y-4 p-4">
-            <?php if ($pc['summary']): ?><p class="text-sm font-medium"><?= h($pc['summary']) ?></p><?php endif; ?>
-            <?php if ($pc['note']): ?><p class="text-xs text-muted-foreground"><?= h($pc['note']) ?></p><?php endif; ?>
             <?php $qDur = $pc['dur']['planned'] > 0 ? $pc['dur']['actual'] / $pc['dur']['planned'] : null;
                   $qTss = $pc['tss']['planned'] > 0 ? $pc['tss']['actual'] / $pc['tss']['planned'] : null;
                   $dSub = function ($q, float $lo, float $hi): string {
                       if ($q === null || ($q >= $lo && $q <= $hi)) return '';
                       return ' (' . ($q > 1 ? '+' : '−') . round(abs($q - 1) * 100) . '% ' . t('du plan') . ')';
                   }; ?>
+            <div class="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+              <div class="relative size-24 shrink-0" role="img" aria-label="Score de respect <?= (int)$pc['score'] ?> %">
+                <svg viewBox="0 0 100 100" class="size-full -rotate-90" aria-hidden="true">
+                  <circle cx="50" cy="50" r="44" fill="none" stroke="var(--muted)" stroke-width="7"/>
+                  <circle cx="50" cy="50" r="44" fill="none" stroke="<?= $lc ?>" stroke-width="7" stroke-linecap="round" stroke-dasharray="<?= round(2 * M_PI * 44, 2) ?>" stroke-dashoffset="<?= round(2 * M_PI * 44 * (1 - max(0, min(100, (int)$pc['score'])) / 100), 2) ?>"/>
+                </svg>
+                <div class="absolute inset-0 grid place-items-center"><span class="text-2xl font-bold tabular-nums" style="color:<?= $lc ?>"><?= (int)$pc['score'] ?>%</span></div>
+              </div>
+              <div class="min-w-0">
+                <p class="text-sm font-semibold" style="color:<?= $lc ?>"><?= h($pc['verdict']) ?></p>
+                <?php if ($pc['summary']): ?><p class="text-sm text-muted-foreground"><?= h($pc['summary']) ?></p><?php endif; ?>
+                <?php if ($pc['note']): ?><p class="text-xs text-muted-foreground"><?= h($pc['note']) ?></p><?php endif; ?>
+              </div>
+            </div>
             <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <?php foreach ([['Respect des cibles', $pc['parts']['structure'], $pc['parts']['structure'] === null ? 'non évalué' : 'étape par étape'],
+              <?php foreach ([['Respect cibles', $pc['parts']['structure'], $pc['parts']['structure'] === null ? 'non évalué' : 'étape par étape'],
                               ['Durée', $pc['parts']['duration'], fmt_dur((int)$pc['dur']['planned']) . ' → ' . fmt_dur((int)$pc['dur']['actual']) . $dSub($qDur, 0.95, 1.10)],
-                              ['Charge (TSS)', $pc['parts']['load'], round($pc['tss']['planned']) . ' → ' . round($pc['tss']['actual']) . $dSub($qTss, 0.9, 1.1)]] as [$lbl, $val, $sub]): ?>
+                              ['Charge TSS', $pc['parts']['load'], round($pc['tss']['planned']) . ' → ' . round($pc['tss']['actual']) . $dSub($qTss, 0.9, 1.1)]] as [$lbl, $val, $sub]): ?>
                 <div class="rounded-lg border p-3">
                   <p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= $lbl ?></p>
                   <p class="text-xl font-semibold tabular-nums" style="color:<?= $barCol($val) ?>"><?= $pctOf($val) ?></p>
@@ -3122,7 +3131,7 @@ if ($p === 'activity') {
               <?php endforeach; ?>
               <div class="rounded-lg border p-3">
                 <p class="text-[10px] uppercase tracking-wide text-muted-foreground">Départ</p>
-                <p class="text-xl font-semibold tabular-nums"><?= $pc['chart'] ? ($pc['offset'] >= 0 ? '+' : '−') . fmt_dur(abs((int)$pc['offset'])) : '–' ?></p>
+                <p class="text-xl font-semibold tabular-nums" style="color:<?= $pc['chart'] ? (abs((int)$pc['offset']) <= 60 ? '#10b981' : '#f59e0b') : 'var(--muted)' ?>"><?= $pc['chart'] ? ($pc['offset'] >= 0 ? '+' : '−') . fmt_dur(abs((int)$pc['offset'])) : '–' ?></p>
                 <p class="mt-1 text-[11px] text-muted-foreground"><?= $pc['offset'] === 0
                   ? ($pc['mode'] === 'hr' ? 'départ aligné (latence FC incluse)' : 'départ aligné sur le plan')
                   : ($pc['mode'] === 'hr' ? 'décalage détecté (latence FC incluse)' : 'décalage détecté avec le plan') ?></p>
@@ -3146,18 +3155,18 @@ if ($p === 'activity') {
               </div>
             <?php endif; ?>
             <?php if ($pc['steps']): ?>
-              <details>
-                <summary class="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">Détail par étape (<?= count($pc['steps']) ?>)</summary>
-                <div class="mt-2 overflow-x-auto"><table class="table text-xs"><thead><tr><th>Étape</th><th>Début</th><th>Durée</th><th>Cible</th><th>Réalisé</th><th>Écart</th><th class="w-32">Respect</th></tr></thead><tbody>
+              <div>
+                <p class="mb-2 text-xs font-medium text-muted-foreground">Détail par étape (<?= count($pc['steps']) ?>)</p>
+                <div class="overflow-x-auto"><table class="table text-xs"><thead><tr><th>Étape</th><th>Début</th><th>Durée</th><th>Cible</th><th>Réalisé</th><th>Écart</th><th class="text-right">Respect</th></tr></thead><tbody>
                   <?php foreach ($pc['steps'] as $stp): $sp = (int)round($stp['score'] * 100); ?>
                     <tr><td class="whitespace-nowrap font-medium"><?= h($stp['label']) ?><?= $stp['rep'] ? ' <span class="text-muted-foreground">(' . h($stp['rep']) . ')</span>' : '' ?></td>
                       <td class="tabular-nums"><?= fmt_dur((int)$stp['start']) ?></td><td class="tabular-nums"><?= fmt_dur((int)$stp['dur']) ?></td>
                       <td class="whitespace-nowrap tabular-nums"><?= h($stp['target']) ?></td>
                       <td class="tabular-nums"><?= $stp['actual'] === null ? '–' : (int)$stp['actual'] . ' ' . h($pc['unit']) ?></td>
                       <td class="tabular-nums <?= abs($stp['dev_pct']) >= 5 ? ($stp['dev_pct'] < 0 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400') : 'text-muted-foreground' ?>"><?= $stp['dev_pct'] == 0 ? 'dans la cible' : ($stp['dev_pct'] > 0 ? '+' : '−') . abs($stp['dev_pct']) . '%' ?></td>
-                      <td><div class="flex items-center gap-2"><div class="h-1.5 w-20 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full" style="width:<?= $sp ?>%;background:<?= $barCol($sp) ?>"></div></div><span class="w-8 tabular-nums"><?= $sp ?>%</span></div></td></tr>
+                      <td class="text-right font-semibold tabular-nums" style="color:<?= $barCol($sp) ?>"><?= $sp ?>%</td></tr>
                   <?php endforeach; ?></tbody></table></div>
-              </details>
+              </div>
             <?php endif; ?>
             <details>
               <summary class="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">Comment est calculé le pourcentage de respect ?</summary>
