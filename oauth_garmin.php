@@ -77,6 +77,7 @@ if (isset($_GET['code'])) {
     try {
         if (!$gs['configured']) throw new RuntimeException('Connexion Garmin non configurée.');
         garmin_exchange_code((string)$_GET['code']);
+        cfg_set('garmin_linked_at', (string)time());
         /* userId + permissions consenties (non bloquant si l'endpoint n'est pas encore actif côté Starter) */
         try { garmin_permissions(); } catch (Throwable $pe) { try { cfg_set('garmin_permissions', json_encode(['err' => $pe->getMessage()], JSON_UNESCAPED_UNICODE)); } catch (Throwable $pe2) {} }
 

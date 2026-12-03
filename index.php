@@ -79,8 +79,14 @@ if ($p === 'settings' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Location: ?p=settings&saved=1');
         exit;
     }
+    $prevIcuKey = (string)cfg('api_key', '');
     foreach (['api_key', 'athlete_id', 'ftp', 'lthr', 'max_hr', 'rest_hr', 'base_hrv', 'weight', 'body_fat'] as $k) {
         cfg_set($k, trim($_POST[$k] ?? ''));
+    }
+    /* Date de première liaison intervals.icu (affichée « connecté depuis ») : première clé non vide enregistrée */
+    $newIcuKey = trim((string)($_POST['api_key'] ?? ''));
+    if ($newIcuKey !== '' && $newIcuKey !== $prevIcuKey && (string)cfg('icu_linked_at', '0') === '0') {
+        cfg_set('icu_linked_at', (string)time());
     }
     /* Identifiants OAuth Garmin : réglages APPLICATION (partagés par tous les comptes, table app_cfg
        d'auth.sqlite) — champs présents uniquement dans le POST quand le bloc est affiché (administrateur) */
@@ -8233,6 +8239,8 @@ if ($p === 'settings') {
     $f = fn($k, $d = '') => h(cfg($k, $d));
     $gs = garmin_status();
     $zs = zepp_status();
+    $isAdm = !auth_enabled() || (($cu['role'] ?? '') === 'admin');
+    $icuOk = trim((string)cfg('api_key', '')) !== '';
     ?>
     <div class="space-y-6">
       <div>
@@ -8363,9 +8371,11 @@ if ($p === 'settings') {
                 <p class="text-xs text-muted-foreground">Séances, TSS, calendrier — la source principale de tes données d'entraînement</p>
               </div>
             </div>
-            <span class="badge" data-variant="<?= trim((string)cfg('api_key', '')) !== '' ? 'default' : 'outline' ?>"><?= trim((string)cfg('api_key', '')) !== '' ? '✓ Connecté' : 'Clé à renseigner' ?></span>
+            <span class="badge" data-variant="<?= $icuOk ? 'default' : 'outline' ?>"><?= $icuOk ? '✓ Connecté' : 'Clé à renseigner' ?></span>
           </header>
-          <div class="grid gap-4">
+          <?php if ($icuOk): ?><p class="text-sm"><?= (int)cfg('icu_linked_at', '0') > 0 ? 'Connecté depuis le <b>' . h(date('d/m/Y', (int)cfg('icu_linked_at', '0'))) . '</b>' : 'Connecté' ?><?= (string)cfg('athlete_id', '0') !== '0' ? ' <span class="text-xs text-muted-foreground">· athlète #' . h(cfg('athlete_id', '0')) . '</span>' : '' ?></p><?php endif; ?>
+          <?php $icuFold = $icuOk && !$isAdm; ?>
+          <?php if ($icuFold): ?><details class="rounded-lg border p-3"><summary class="cursor-pointer text-sm font-medium">Modifier la clé API ou l’ID athlète</summary><div class="mt-3 grid gap-4"><?php else: ?><div class="grid gap-4"><?php endif; ?>
             <div class="field">
               <label class="text-xs font-medium">Clé API intervals.icu</label>
               <input class="input text-sm" type="password" name="api_key" value="<?= $f('api_key') ?>" autocomplete="off" placeholder="ex: 123456789abcdef">
@@ -8375,7 +8385,7 @@ if ($p === 'settings') {
               <input class="input text-sm" type="text" name="athlete_id" value="<?= $f('athlete_id', '0') ?>" inputmode="numeric">
               <p class="text-[11px] text-muted-foreground">Nombre seul, sans « i » ni espaces (ex : 12345 — depuis une URL intervals.icu/athlete/<b>i12345</b>, ne gardez que 12345).</p>
             </div>
-          </div>
+          <?php if ($icuFold): ?></div></details><?php else: ?></div><?php endif; ?>
         </div>
 
         <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
@@ -8413,36 +8423,19 @@ if ($p === 'settings') {
                 <p class="text-xs text-muted-foreground">Accès Starter activé — santé &amp; activités en push, envoi des séances structurées vers la montre</p>
               </div>
             </div>
-            <span class="badge" data-variant="<?= $gs['connected'] ? 'default' : 'outline' ?>"><?= $gs['connected'] ? '✓ Connecté' : ($gs['configured'] ? 'Prêt à connecter' : 'Clés à renseigner') ?></span>
+            <span class="badge" data-variant="<?= $gs['connected'] ? 'default' : 'outline' ?>"><?= $gs['connected'] ? '✓ Connecté' : ($gs['configured'] ? 'Prêt à connecter' : ($isAdm ? 'Clés à renseigner' : 'Bientôt disponible')) ?></span>
           </header>
 
           <?php if ($gs['connected']): ?>
           <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
-            <span>Compte lié : <b><?= $gs['display'] !== '' ? h($gs['display']) : 'Garmin Connect' ?></b><?= $gs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($gs['user_id']) . '</span>' : '' ?></span>
-            <span class="text-xs text-muted-foreground">Connexion permanente — le token se renouvelle tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
+            <span><?= $gs['linked_at'] > 0 ? 'Connecté depuis le <b>' . h(date('d/m/Y', (int)$gs['linked_at'])) . '</b>' : 'Compte lié' ?> : <b><?= $gs['display'] !== '' ? h($gs['display']) : 'Garmin Connect' ?></b><?= $gs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($gs['user_id']) . '</span>' : '' ?></span>
+            <span class="text-xs text-muted-foreground">Connexion permanente — le token se renouvelle tout seul (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
             <?php if (!empty($gs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($gs['token_note']) ?></span><?php endif; ?>
             <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_garmin.php?disconnect=1">Déconnecter</a>
           </div>
           <?php else: ?>
-          <div class="grid gap-3 sm:grid-cols-2">
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('bike') ?> Séances détaillées</p><p class="text-xs text-muted-foreground">Fichier .FIT de la montre téléchargé et analysé : puissance, FC, vitesse, cadence, couple, altitude, GPS… tous les capteurs dans la page d'analyse.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('moon') ?> Sommeil & bien-être</p><p class="text-xs text-muted-foreground">Sommeil et récupération issus de la montre, en complément d'intervals.icu.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('heart') ?> FC repos & HRV rMSSD</p><p class="text-xs text-muted-foreground">Alimente la baseline de récupération utilisée par la forme du jour.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('refresh') ?> Push temps réel</p><p class="text-xs text-muted-foreground">Garmin pousse chaque séance et chaque résumé santé dès la synchro de la montre (mode Starter).</p></div>
-          </div>
-          <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
-          <div class="grid gap-4 sm:grid-cols-2 rounded-lg border p-3" id="garminKeys">
-            <div class="field">
-              <label class="text-xs font-medium">Client ID (portail développeur Garmin)</label>
-              <input class="input text-sm" type="text" name="garmin_client_id" value="<?= h(garmin_client_creds()[0]) ?>" autocomplete="off" placeholder="ex : 4a2b8c…">
-            </div>
-            <div class="field">
-              <label class="text-xs font-medium">Client Secret</label>
-              <input class="input text-sm" type="password" name="garmin_client_secret" value="" autocomplete="new-password" placeholder="<?= $gs['configured'] ? 'déjà enregistré — laisser vide pour conserver' : 'à renseigner' ?>">
-              <p class="text-[11px] text-muted-foreground">Champ write-only : ne le remplis que pour définir/remplacer le secret. Puis « Enregistrer » en bas de page, et « Connecter mon compte Garmin ».</p>
-            </div>
-          </div>
-          <?php endif; ?>
+          <p class="text-sm text-muted-foreground">Fichier .FIT complet analysé (puissance, FC, GPS, couple…), sommeil &amp; FC repos/HRV en push, et envoi des séances structurées vers la montre.</p>
+          <?php if (!$gs['configured'] && !$isAdm): ?><p class="text-xs text-muted-foreground">La connexion Garmin sera disponible dès que l’administrateur aura renseigné les clés de l’application.</p><?php endif; ?>
           <p class="text-[11px] text-muted-foreground">Données stockées uniquement dans ta base TRQ locale. Liaison révocable à tout moment depuis cette carte.</p>
           <?php endif; ?>
 
@@ -8468,6 +8461,7 @@ if ($p === 'settings') {
                 <button type="button" class="btn" data-size="sm" id="garminPushBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Envoyer (7 j)</button>
               </div>
             </div>
+            <?php if ($isAdm): ?>
             <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
                 <p class="text-sm font-medium"><?= ico('key') ?> Autorisations Garmin</p>
@@ -8475,12 +8469,24 @@ if ($p === 'settings') {
               </div>
               <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="garminTestBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Vérifier</button>
             </div>
+            <?php endif; ?>
           </div>
 
-          <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+          <?php if ($isAdm): ?>
           <details class="rounded-lg border p-3">
-            <summary class="cursor-pointer text-sm font-medium">Statut technique</summary>
-            <ul class="mt-2 space-y-1 text-xs text-muted-foreground">
+            <summary class="cursor-pointer text-sm font-medium">Paramètres développeur &amp; statut technique</summary>
+            <div class="mt-3 grid gap-4 sm:grid-cols-2" id="garminKeys">
+              <div class="field">
+                <label class="text-xs font-medium">Client ID (portail développeur Garmin)</label>
+                <input class="input text-sm" type="text" name="garmin_client_id" value="<?= h(garmin_client_creds()[0]) ?>" autocomplete="off" placeholder="ex : 4a2b8c…">
+              </div>
+              <div class="field">
+                <label class="text-xs font-medium">Client Secret</label>
+                <input class="input text-sm" type="password" name="garmin_client_secret" value="" autocomplete="new-password" placeholder="<?= $gs['configured'] ? 'déjà enregistré — laisser vide pour conserver' : 'à renseigner' ?>">
+                <p class="text-[11px] text-muted-foreground">Champ write-only : ne le remplis que pour définir/remplacer le secret. Puis « Enregistrer » en bas de page, et « Se connecter ».</p>
+              </div>
+            </div>
+            <ul class="mt-3 space-y-1 text-xs text-muted-foreground">
               <li>Clés développeur Garmin : <?= $gs['configured'] ? '✓ configurées' : 'à renseigner ci-dessus' ?></li>
               <li>Liaison du compte : <?= $gs['connected'] ? '✓ connecté' : 'pas encore liée' ?></li>
               <li>URL de rappel OAuth à enregistrer chez Garmin : <code class="rounded bg-muted px-1"><?= h(garmin_redirect_uri()) ?></code> (OAuth 2.0 + PKCE)</li>
@@ -8490,14 +8496,12 @@ if ($p === 'settings') {
           </details>
           <?php endif; ?>
 
+          <?php if (!$gs['connected'] && $gs['configured']): ?>
           <div class="flex items-center gap-3 flex-wrap">
-            <?php if ($gs['configured']): ?>
-            <button type="button" class="btn" id="garminConnectBtn">Connecter mon compte Garmin</button>
+            <button type="button" class="btn" id="garminConnectBtn">Se connecter</button>
             <a class="text-xs text-muted-foreground underline decoration-dotted" href="oauth_garmin.php" target="_blank" rel="noopener">ou ouvrir dans un nouvel onglet</a>
-            <?php elseif (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
-            <a class="btn" data-variant="outline" href="oauth_garmin.php">Voir l'état de la connexion</a>
-            <?php endif; ?>
           </div>
+          <?php endif; ?>
         </div>
 
         <div id="connexion-zepp" class="card p-6 space-y-4 scroll-mt-20 md:col-span-2 xl:col-span-4">
@@ -8509,39 +8513,19 @@ if ($p === 'settings') {
                 <p class="text-xs text-muted-foreground">Zepp Open Platform — séances .FIT en push, sommeil &amp; santé, synchronisation à la demande</p>
               </div>
             </div>
-            <span class="badge" data-variant="<?= $zs['connected'] ? 'default' : 'outline' ?>"><?= $zs['connected'] ? '✓ Connecté' : ($zs['configured'] ? 'Prêt à connecter' : 'Clés à renseigner') ?></span>
+            <span class="badge" data-variant="<?= $zs['connected'] ? 'default' : 'outline' ?>"><?= $zs['connected'] ? '✓ Connecté' : ($zs['configured'] ? 'Prêt à connecter' : ($isAdm ? 'Clés à renseigner' : 'Bientôt disponible')) ?></span>
           </header>
 
           <?php if ($zs['connected']): ?>
           <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
-            <span>Compte lié : <b><?= $zs['display'] !== '' ? h($zs['display']) : 'Zepp' ?></b><?= $zs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($zs['user_id']) . '</span>' : '' ?></span>
-            <span class="text-xs text-muted-foreground">Le token d'accès dure 1 h — TRQ le renouvelle tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
+            <span><?= $zs['linked_at'] > 0 ? 'Connecté depuis le <b>' . h(date('d/m/Y', (int)$zs['linked_at'])) . '</b>' : 'Compte lié' ?> : <b><?= $zs['display'] !== '' ? h($zs['display']) : 'Zepp' ?></b><?= $zs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($zs['user_id']) . '</span>' : '' ?></span>
+            <span class="text-xs text-muted-foreground">Token renouvelé tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
             <?php if (!empty($zs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($zs['token_note']) ?></span><?php endif; ?>
             <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_zepp.php?disconnect=1">Déconnecter</a>
           </div>
-          <?php endif; ?>
-
-          <div class="grid gap-3 sm:grid-cols-2">
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('bike') ?> Séances .FIT</p><p class="text-xs text-muted-foreground">Zepp annonce la séance (ping) → TRQ télécharge le fichier .FIT complet : FC, GPS, altitude… dans la page d'analyse.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('moon') ?> Sommeil</p><p class="text-xs text-muted-foreground">Durée (stades) et score de chaque nuit → données de santé du calendrier.</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('refresh') ?> Synchronisation à la demande</p><p class="text-xs text-muted-foreground">Bouton « Synchroniser » : séances + sommeil des 90 derniers jours (l'API Zepp se tire par blocs de 30 j).</p></div>
-            <div class="rounded-lg border p-3"><p class="text-sm font-medium"><?= ico('alert') ?> Prérequis</p><p class="text-xs text-muted-foreground">Compte développeur Zepp + vérification entreprise + permissions de données (devopen.zepp.com) pour obtenir Client ID / Secret.</p></div>
-          </div>
-
-          <?php if (!$zs['connected']): ?>
-          <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
-          <div class="grid gap-4 sm:grid-cols-2 rounded-lg border p-3" id="zeppKeys">
-            <div class="field">
-              <label class="text-xs font-medium">Client ID (portail Zepp Open Platform)</label>
-              <input class="input text-sm" type="text" name="zepp_client_id" value="<?= h($zs['client_id']) ?>" autocomplete="off" placeholder="ex : 8f3c1a…">
-            </div>
-            <div class="field">
-              <label class="text-xs font-medium">Client Secret</label>
-              <input class="input text-sm" type="password" name="zepp_client_secret" value="" autocomplete="new-password" placeholder="<?= $zs['configured'] ? 'déjà enregistré — laisser vide pour conserver' : 'à renseigner' ?>">
-              <p class="text-[11px] text-muted-foreground">Champ write-only : ne le remplis que pour définir/remplacer le secret. Puis « Enregistrer » en bas de page, et « Connecter mon compte Zepp ».</p>
-            </div>
-          </div>
-          <?php endif; ?>
+          <?php else: ?>
+          <p class="text-sm text-muted-foreground">Séances .FIT complètes en push (FC, GPS, altitude…), sommeil, et synchronisation à la demande des 90 derniers jours.</p>
+          <?php if (!$zs['configured'] && !$isAdm): ?><p class="text-xs text-muted-foreground">La connexion Zepp sera disponible dès que l’administrateur aura renseigné les clés de l’application.</p><?php endif; ?>
           <?php endif; ?>
 
           <div class="rounded-lg border divide-y">
@@ -8560,6 +8544,7 @@ if ($p === 'settings') {
               </div>
               <button type="button" class="btn shrink-0" data-size="sm" id="zeppSyncBtn" <?= $zs['connected'] ? '' : 'disabled' ?>>Synchroniser</button>
             </div>
+            <?php if ($isAdm): ?>
             <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
                 <p class="text-sm font-medium"><?= ico('key') ?> Connexion Zepp</p>
@@ -8567,30 +8552,39 @@ if ($p === 'settings') {
               </div>
               <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="zeppTestBtn" <?= $zs['connected'] ? '' : 'disabled' ?>>Vérifier</button>
             </div>
+            <?php endif; ?>
           </div>
 
-          <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+          <?php if ($isAdm): ?>
           <details class="rounded-lg border p-3">
-            <summary class="cursor-pointer text-sm font-medium">Statut technique</summary>
-            <ul class="mt-2 space-y-1 text-xs text-muted-foreground">
+            <summary class="cursor-pointer text-sm font-medium">Paramètres développeur &amp; statut technique</summary>
+            <div class="mt-3 grid gap-4 sm:grid-cols-2" id="zeppKeys">
+              <div class="field">
+                <label class="text-xs font-medium">Client ID (portail Zepp Open Platform)</label>
+                <input class="input text-sm" type="text" name="zepp_client_id" value="<?= h($zs['client_id']) ?>" autocomplete="off" placeholder="ex : 8f3c1a…">
+              </div>
+              <div class="field">
+                <label class="text-xs font-medium">Client Secret</label>
+                <input class="input text-sm" type="password" name="zepp_client_secret" value="" autocomplete="new-password" placeholder="<?= $zs['configured'] ? 'déjà enregistré — laisser vide pour conserver' : 'à renseigner' ?>">
+                <p class="text-[11px] text-muted-foreground">Champ write-only : ne le remplis que pour définir/remplacer le secret. Puis « Enregistrer » en bas de page, et « Se connecter ».</p>
+              </div>
+            </div>
+            <ul class="mt-3 space-y-1 text-xs text-muted-foreground">
               <li>Clés d'application Zepp : <?= $zs['configured'] ? '✓ configurées' : 'à renseigner ci-dessus' ?></li>
               <li>Liaison du compte : <?= $zs['connected'] ? '✓ connecté' : 'pas encore liée' ?></li>
               <li>URL de rappel OAuth à enregistrer chez Zepp : <code class="rounded bg-muted px-1"><?= h(zepp_redirect_uri()) ?></code> (OAuth 2.0, refresh token via <code>token=["access","refresh"]</code>)</li>
               <li>URL Data Callback (séances ping-pull + santé push) : <code class="rounded bg-muted px-1">zepp_webhook.php?token=…</code></li>
-              <li>Limites connues : 90 j max par requête API (TRQ découpe en blocs de 30 j) · le pull /sports ne renvoie que les types « simples » (course, marche…) — le reste arrive par le webhook FIT · backfill historique : 30 j max/requête, 50 req/h par application.</li>
+              <li>Limites connues : 90 j max par requête API (TRQ découpe en blocs de 30 j) · le pull /sports ne renvoie que les types « simples » (course, marche…) — le reste arrive par le webhook FIT · backfill historique : 30 j max/requête, 50 req/h par application · prérequis : compte développeur + vérification entreprise (<a class="underline decoration-dotted" href="https://devopen.zepp.com/docs/getting-started/partner-onboarding" target="_blank" rel="noopener">doc Zepp Open Platform</a>).</li>
             </ul>
           </details>
           <?php endif; ?>
 
+          <?php if (!$zs['connected'] && $zs['configured']): ?>
           <div class="flex items-center gap-3 flex-wrap">
-            <?php if ($zs['configured']): ?>
-            <button type="button" class="btn" id="zeppConnectBtn">Connecter mon compte Zepp</button>
+            <button type="button" class="btn" id="zeppConnectBtn">Se connecter</button>
             <a class="text-xs text-muted-foreground underline decoration-dotted" href="oauth_zepp.php" target="_blank" rel="noopener">ou ouvrir dans un nouvel onglet</a>
-            <?php elseif (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
-            <a class="btn" data-variant="outline" href="oauth_zepp.php">Voir l'état de la connexion</a>
-            <?php endif; ?>
-            <a class="text-xs text-muted-foreground underline decoration-dotted" href="https://devopen.zepp.com/docs/getting-started/partner-onboarding" target="_blank" rel="noopener">doc Zepp Open Platform</a>
           </div>
+          <?php endif; ?>
         </div>
 
         <?php /* Futures connexions — cartes indicatives, à activer au fil des intégrations */ ?>

@@ -192,6 +192,7 @@ function garmin_status(): array {
         'client_id'    => $clientId,
         'expires_at'   => $expReload,
         'token_note'   => $note,
+        'linked_at'    => (int)cfg('garmin_linked_at', '0'),
         'display'      => (string)cfg('garmin_user_display', ''),
         'user_id'      => (string)cfg('garmin_user_id', ''),
         'permissions'  => json_decode((string)cfg('garmin_permissions', '[]'), true) ?: [],

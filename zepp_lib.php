@@ -130,6 +130,7 @@ function zepp_status(): array {
         'client_id'    => $clientId,
         'expires_at'   => $expReload,
         'token_note'   => $note,
+        'linked_at'    => (int)cfg('zepp_linked_at', '0'),
         'display'      => (string)cfg('zepp_user_display', ''),
         'user_id'      => (string)cfg('zepp_user_id', ''),
         'webhook_last' => json_decode((string)cfg('zepp_webhook_last', '[]'), true) ?: [],

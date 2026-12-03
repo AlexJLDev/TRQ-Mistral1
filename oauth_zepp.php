@@ -77,6 +77,7 @@ if (isset($_GET['code'])) {
     try {
         if (!$zs['configured']) throw new RuntimeException('Connexion Zepp non configurée.');
         zepp_exchange_code((string)$_GET['code']);
+        cfg_set('zepp_linked_at', (string)time());
         /* identité du compte (non bloquant) */
         try {
             $p = zepp_api_get('/users/-/profile');
