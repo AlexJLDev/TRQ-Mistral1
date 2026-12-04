@@ -345,7 +345,12 @@ function garmin_backfill_activities(int $days = 30): array {
         $res['triggered'] = true;
     } catch (Throwable $e) {
         $res['triggered'] = strpos($e->getMessage(), 'HTTP 409') !== false;
-        if (!$res['triggered']) $res['errors'][] = $e->getMessage();
+        if (!$res['triggered']) {
+            /* HTTP 412 : permission HISTORICAL_DATA_EXPORT non activée pour l'app côté portail développeur. */
+            if (strpos($e->getMessage(), 'HISTORICAL_DATA_EXPORT') !== false)
+                $res['errors'][] = "permission HISTORICAL_DATA_EXPORT manquante — active « Historical Data Export » dans le portail développeur Garmin (produits/permissions de ton app), puis redéconnecte/reconnecte le compte";
+            else $res['errors'][] = $e->getMessage();
+        }
     }
     if ($res['triggered']) {
         try { cfg_set('garmin_backfill_requested_at', (string)time()); } catch (Throwable $e) {}
