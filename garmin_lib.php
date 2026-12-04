@@ -624,8 +624,11 @@ function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
     try {
         $last = (int)garmin_db_setting($pdo, 'garmin_backfill_requested_at');
         if ($last !== 0 && time() - $last < 1200) { garmin_diag_log($label . ' : backfill déjà demandé il y a ' . round((time() - $last) / 60) . ' min — en attente du push Garmin'); return ''; }
+        $tried = (int)garmin_db_setting($pdo, 'garmin_backfill_tried_at');
+        if ($tried !== 0 && time() - $tried < 900) return '';   // throttle : même échoué, on retente max toutes les 15 min
         $tok = garmin_db_setting($pdo, 'garmin_access_token');
         if ($tok === '') { garmin_diag_log($label . ' : pas de token — backfill impossible'); return ''; }
+        try { garmin_cfg_set($pdo, 'garmin_backfill_tried_at', (string)time()); } catch (Throwable $e2) {}
         garmin_http_raw('GET', GARMIN_API_BASE . '/wellness-api/rest/backfill/activities?' . http_build_query([
             'summaryStartTimeInSeconds' => time() - 30 * 86400, 'summaryEndTimeInSeconds' => time(),
         ]), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
