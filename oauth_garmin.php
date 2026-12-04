@@ -26,7 +26,7 @@ $popupFlag   = !empty($_SESSION['garmin_oauth_popup']) || str_starts_with($state
 
 /* Mini-page autonome rendue DANS la pop-up (thème sombre cohérent avec TRQ). */
 function garmin_popup_page(string $title, string $msg, string $color, bool $success): void {
-    $goBack = "?p=settings" . ($success ? '&garmin=1' : '') . "#connexion-garmin";
+    $goBack = "index.php?p=settings" . ($success ? '&garmin=1' : '') . "#connexion-garmin";
     header('Content-Type: text/html; charset=utf-8');
     ?><!doctype html>
 <html lang="fr">
@@ -68,7 +68,7 @@ function garmin_popup_page(string $title, string $msg, string $color, bool $succ
 if (isset($_GET['disconnect'])) {
     unset($_SESSION['garmin_oauth_popup']);
     garmin_disconnect();
-    header('Location: ?p=settings&garmin=0');
+    header('Location: index.php?p=settings&garmin=0');
     exit;
 }
 
@@ -84,12 +84,12 @@ if (isset($_GET['code'])) {
         if ($popupFlag) garmin_popup_page('✓ Connexion Garmin réussie', 'Ton compte Garmin Connect est maintenant lié à TRQ.', '#34d399', true);
 
         unset($_SESSION['garmin_oauth_popup']);
-        header('Location: ?p=settings&garmin=1#connexion-garmin');
+        header('Location: index.php?p=settings&garmin=1#connexion-garmin');
     } catch (Throwable $e) {
         if ($popupFlag) garmin_popup_page('✗ Connexion Garmin échouée', $e->getMessage(), '#f87171', false);
 
         unset($_SESSION['garmin_oauth_popup']);
-        header('Location: ?p=settings&err=' . urlencode($e->getMessage()));
+        header('Location: index.php?p=settings&err=' . urlencode($e->getMessage()));
     }
     exit;
 }
@@ -99,7 +99,7 @@ if (isset($_GET['error'])) {
     if ($popupFlag) garmin_popup_page('✗ Connexion Garmin annulée', 'Tu as refusé l’autorisation côté Garmin — aucune donnée n’a été partagée.', '#f87171', false);
 
     unset($_SESSION['garmin_oauth_popup']);
-    header('Location: ?p=settings&err=' . urlencode('Connexion Garmin annulée.'));
+    header('Location: index.php?p=settings&err=' . urlencode('Connexion Garmin annulée.'));
     exit;
 }
 

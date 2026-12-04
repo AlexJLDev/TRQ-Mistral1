@@ -26,7 +26,7 @@ $popupFlag   = !empty($_SESSION['zepp_oauth_popup']) || str_starts_with($state, 
 
 /* Mini-page autonome rendue DANS la pop-up (thème sombre cohérent avec TRQ). */
 function zepp_popup_page(string $title, string $msg, string $color, bool $success): void {
-    $goBack = "?p=settings" . ($success ? '&zepp=1' : '') . "#connexion-zepp";
+    $goBack = "index.php?p=settings" . ($success ? '&zepp=1' : '') . "#connexion-zepp";
     header('Content-Type: text/html; charset=utf-8');
     ?><!doctype html>
 <html lang="fr">
@@ -68,7 +68,7 @@ function zepp_popup_page(string $title, string $msg, string $color, bool $succes
 if (isset($_GET['disconnect'])) {
     unset($_SESSION['zepp_oauth_popup']);
     zepp_disconnect();
-    header('Location: ?p=settings&zepp=0');
+    header('Location: index.php?p=settings&zepp=0');
     exit;
 }
 
@@ -85,7 +85,7 @@ if (isset($_GET['code'])) {
             if (!empty($p['nickName'])) cfg_set('zepp_user_display', (string)$p['nickName']);
         } catch (Throwable $e) {}
         if ($popupFlag) zepp_popup_page('Zepp connecté', 'Compte Zepp lié à TRQ.', '#34d399', true);
-        header('Location: ?p=settings&zepp=1#connexion-zepp');
+        header('Location: index.php?p=settings&zepp=1#connexion-zepp');
         exit;
     } catch (Throwable $e) {
         if ($popupFlag) zepp_popup_page('Échec de connexion Zepp', $e->getMessage(), '#f87171', false);
