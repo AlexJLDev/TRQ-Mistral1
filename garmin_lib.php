@@ -931,7 +931,10 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
     /* Routage : base résolue par token, sauf si le payload désigne un autre utilisateur Garmin */
     if ($uid !== '') {
         try { $st = $pdo->prepare("SELECT v FROM settings WHERE k='garmin_user_id'"); $st->execute(); $curUid = (string)$st->fetchColumn(); } catch (Throwable $e) { $curUid = ''; }
-        if ($curUid !== $uid) $pdo = garmin_find_db($uid) ?: $pdo;
+        if ($curUid !== $uid) {
+            if ($curUid === '') { try { garmin_cfg_set($pdo, 'garmin_user_id', $uid); } catch (Throwable $e) {} }   // l'ID Garmin se mémorise au 1er push (utile si /user/permissions indisponible)
+            $pdo = garmin_find_db($uid) ?: $pdo;
+        }
     }
 
     $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => []];

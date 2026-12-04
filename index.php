@@ -8418,8 +8418,9 @@ if ($p === 'settings') {
     $pt = (int)cfg('run_thr_pace', 0);
     $f = fn($k, $d = '') => h(cfg($k, $d));
     $gs = garmin_status();
+    $gsUidErr = '';
     if ($gs['connected'] && $gs['user_id'] === '') {
-        try { garmin_permissions(); $gs['user_id'] = (string)cfg('garmin_user_id', ''); $gs['display'] = (string)cfg('garmin_user_display', ''); } catch (Throwable $e) {}
+        try { garmin_permissions(); $gs['user_id'] = (string)cfg('garmin_user_id', ''); $gs['display'] = (string)cfg('garmin_user_display', ''); } catch (Throwable $e) { $gsUidErr = $e->getMessage(); }
     }
     $zs = zepp_status();
     $isAdm = !auth_enabled() || is_admin();
@@ -8612,7 +8613,8 @@ if ($p === 'settings') {
           <?php if ($gs['connected']): ?>
           <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
             <span><?= $gs['linked_at'] > 0 ? 'Connecté depuis le <b>' . h(date('d/m/Y', (int)$gs['linked_at'])) . '</b>' : 'Compte lié' ?> : <b><?= $gs['display'] !== '' ? h($gs['display']) : 'Garmin Connect' ?></b></span>
-            <?php if ($gs['user_id'] !== ''): ?><span class="text-xs text-muted-foreground">ID Garmin : <code class="text-foreground" id="garminUid"><?= h($gs['user_id']) ?></code> <button type="button" class="underline decoration-dotted hover:text-foreground" onclick="navigator.clipboard.writeText('<?= h($gs['user_id']) ?>').then(()=>{this.textContent='Copié ✓';setTimeout(()=>this.textContent='Copier',1500)})">Copier</button> <span class="opacity-60">(identifiant du routage des push webhook)</span></span><?php endif; ?>
+            <?php if ($gs['user_id'] !== ''): ?><span class="text-xs text-muted-foreground">ID Garmin : <code class="text-foreground" id="garminUid"><?= h($gs['user_id']) ?></code> <button type="button" class="underline decoration-dotted hover:text-foreground" onclick="navigator.clipboard.writeText('<?= h($gs['user_id']) ?>').then(()=>{this.textContent='Copié ✓';setTimeout(()=>this.textContent='Copier',1500)})">Copier</button> <span class="opacity-60">(identifiant du routage des push webhook)</span></span>
+            <?php else: ?><span class="text-xs text-amber-600 dark:text-amber-400">ID Garmin indisponible<?= $gsUidErr !== '' ? ' — ' . h($gsUidErr) : '' ?>. Il se remplira automatiquement au prochain push webhook, ou via « Tester la connexion ».</span><?php endif; ?>
             <span class="text-xs text-muted-foreground">Connexion permanente — le token se renouvelle tout seul (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
             <?php if (!empty($gs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($gs['token_note']) ?></span><?php endif; ?>
             <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_garmin.php?disconnect=1">Déconnecter</a>
