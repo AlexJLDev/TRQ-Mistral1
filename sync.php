@@ -434,6 +434,20 @@ try {
         $res = garmin_backfill_activities(max(1, min(30, (int)($_POST['days'] ?? 30))));
         echo json_encode(['ok' => true, 'res' => $res]);
 
+    } elseif ($action === 'garmin_claim_uid') {
+        /* Attribue un userId Garmin vu par le webhook (push en attente, install multi-comptes) au compte connecté courant. */
+        $uid = trim((string)($_POST['uid'] ?? ''));
+        if (strlen($uid) < 6) throw new RuntimeException('userId Garmin manquant.');
+        if (!garmin_status()['connected']) throw new RuntimeException('Connecte d\'abord ton compte Garmin.');
+        if (trim((string)cfg('garmin_user_id', '')) !== '') throw new RuntimeException('Ce compte TRQ a déjà un userId Garmin lié (' . substr((string)cfg('garmin_user_id', ''), 0, 8) . '…). Déconnecte/reconnecte Garmin pour changer.');
+        garmin_cfg_set($pdo, 'garmin_user_id', $uid);
+        try {
+            $l = json_decode((string)gcfg('garmin_pending_uids', '[]'), true) ?: [];
+            $l = array_values(array_filter($l, fn($x) => ($x['uid'] ?? '') !== $uid));
+            gcfg_set('garmin_pending_uids', json_encode($l, JSON_UNESCAPED_UNICODE));
+        } catch (Throwable $e) {}
+        echo json_encode(['ok' => true, 'uid' => $uid]);
+
     } elseif ($action === 'garmin_simulate') {
         /* Simule un push Garmin (activité manuelle) directement dans le pipeline de traitement —
            isole un problème de traitement d'un problème de réception (portail Garmin). */

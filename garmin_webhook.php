@@ -40,6 +40,18 @@ function garmin_wh_fail(int $code, string $msg): void {
     exit;
 }
 
+/* UserId Garmin en attente d'attribution (install multi-comptes : plusieurs comptes Garmin connectés,
+   le webhook ne peut pas deviner à quel compte TRQ lier le push). Affiché dans la carte Garmin avec
+   bouton « Attribuer » — le claim stocke garmin_user_id et le prochain push (retry horaire) s'importe. */
+function garmin_wh_pending_uid(string $uid): void {
+    try {
+        $l = json_decode((string)gcfg('garmin_pending_uids', '[]'), true) ?: [];
+        $l = array_values(array_filter($l, fn($x) => ($x['uid'] ?? '') !== $uid));
+        array_unshift($l, ['uid' => $uid, 'when' => time()]);
+        gcfg_set('garmin_pending_uids', json_encode(array_slice($l, 0, 10), JSON_UNESCAPED_UNICODE));
+    } catch (Throwable $e) {}
+}
+
 /* Journal brut des 20 derniers appels du webhook (tout push, tout rejet, auto-test) —
    consultable dans la carte Garmin (bloc admin) : montre si Garmin pousse réellement et ce qu'il envoie. */
 function garmin_wh_ring(string $outcome, array $extra = []): void {
@@ -100,7 +112,7 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
     $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
     if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
     $pdo = garmin_find_db_or_adopt($guserId);
-    if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé'));
+    if (!$pdo) { garmin_wh_pending_uid($guserId); garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé')); }
 } else {
     $pdo = garmin_db_for_webhook_token($tok);
     if (!$pdo) {
@@ -112,7 +124,7 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
         if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
         garmin_wh_ring('push sans token/signature — accepté (userId ' . substr($guserId, 0, 8) . '…)');
         $pdo = garmin_find_db_or_adopt($guserId);
-        if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé'));
+        if (!$pdo) { garmin_wh_pending_uid($guserId); garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé')); }
     }
 }
 
