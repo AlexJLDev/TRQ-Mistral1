@@ -532,11 +532,32 @@ window.__CSRF = document.querySelector('meta[name=csrf-token]').content;
 <script src="assets/vendor/chart.umd.js"></script>
 <script>
 // Filet de sécurité : toute erreur JavaScript s'affiche au lieu de laisser un écran vide
-window.addEventListener('error', function (e) {
-  var d = document.getElementById('jsErr') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'jsErr'}));
-  d.style.cssText = 'position:fixed;right:12px;bottom:12px;max-width:min(32rem,90vw);z-index:99999;padding:10px 14px;border-radius:10px;background:#7f1d1d;color:#fff;font:12px/1.4 system-ui';
-  d.textContent = 'Erreur JavaScript : ' + e.message + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : '');
-});
+(function () {
+  function jsShow(txt, bg) {
+    var d = document.getElementById('jsErr') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'jsErr'}));
+    d.style.cssText = 'position:fixed;right:12px;bottom:12px;max-width:min(32rem,90vw);z-index:99999;padding:10px 14px;border-radius:10px;background:' + (bg || '#7f1d1d') + ';color:#fff;font:12px/1.4 system-ui';
+    d.textContent = txt;
+  }
+  function jsPage() { return location.pathname.split('/').pop() + location.search; }
+  // capture=true : intercepte aussi les échecs de chargement (script/css/img), qui ne remontent pas en bubbling
+  window.addEventListener('error', function (e) {
+    var t = e.target;
+    if (t && t !== window && t.tagName) {
+      if (t.tagName === 'IMG' && /tile|osm|openstreetmap|opentopomap|cyclosm/i.test(t.src || '')) return; // tuiles de carte hors ligne : pas d'alerte
+      var url = (t.src || t.href || '').split('/').pop() || '(sans url)';
+      jsShow('Ressource introuvable : <' + t.tagName.toLowerCase() + '> ' + url + ' — page : ' + jsPage(), '#92400e');
+      return;
+    }
+    var msg = e.message || 'Script error.';
+    var loc = e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + (e.colno ? ':' + e.colno : '') + ')' : '';
+    if (msg === 'Script error.') loc += ' — origine masquée (extension navigateur ?)';
+    jsShow('Erreur JavaScript : ' + msg + loc + ' — page : ' + jsPage());
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e.reason;
+    jsShow('Erreur (promesse rejetée) : ' + ((r && (r.stack || r.message)) || String(r)).split('\n')[0] + ' — page : ' + jsPage(), '#92400e');
+  });
+})();
 </script>
 <script>
 /* Style global des graphiques : moderne, sans grille de fond, courbes lissées, tooltips arrondis */
