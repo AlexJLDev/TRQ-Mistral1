@@ -453,6 +453,7 @@ function head(string $title, string $active): void {
         'power' => [t('Courbes de puissance'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>'],
         'workouts' => [t('Entraînements'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h.01M3 12h.01M3 17h.01"/><path d="M8 7h13M8 12h13M8 17h13"/></svg>'],
         'admin' => [t('Administration'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>'],
+        'diag' => [t('Diagnostic'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>'],
         'wellness' => [t('Wellness & Santé'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>'],
         'nutrition' => [t('Nutrition'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>'],
         'progress' => [t('Progression'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>'],
@@ -765,7 +766,7 @@ $groups = [
     t('Analyse')     => ['dashboard', 'activities', 'calendar'],
     t('Performance') => ['records', 'power', 'workouts', 'zones', 'progress'],
     t('Santé')       => ['wellness', 'nutrition'],
-    t('Compte')      => array_merge(['settings'], (auth_enabled() && is_admin()) ? ['admin'] : []),
+    t('Compte')      => array_merge(['settings'], (auth_enabled() && is_admin()) ? ['admin'] : [], (!auth_enabled() || is_admin()) ? ['diag'] : []),
 ];
 if (coach_enabled() && coach_is_coach()) $groups[t('Pilotage')] = ['coach'];   // module coach : onglet réservé au rôle coach
 ?>
@@ -5381,6 +5382,66 @@ if ($p === 'records') {
         </div>
       </div>
     </div>
+    <?php foot(); exit;
+}
+
+/* ========================================================
+   DIAGNOSTIC (état du déploiement + logs serveur — admin)
+   ======================================================== */
+if ($p === 'diag') {
+    head(t('Diagnostic'), 'diag');
+    if (auth_enabled() && !is_admin()) {
+        echo '<div class="max-w-3xl mx-auto px-4 py-8"><div class="card p-5 text-sm">Accès réservé aux administrateurs.</div></div>';
+        foot(); exit;
+    }
+    $diagFiles = ['index.php', 'lib.php', 'auth_lib.php', 'garmin_webhook.php', 'garmin_lib.php', 'sync.php', 'oauth_garmin.php'];
+    $diagTail = function (string $f, int $n = 60): string {
+        if (!is_file($f)) return '(fichier absent — rien enregistré)';
+        $lines = @file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+        if (!$lines) return '(vide)';
+        return implode("\n", array_slice($lines, -$n));
+    };
+    $diagWh = ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '') . rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/\\') . '/garmin_webhook.php';
+    $diagLast = json_decode((string)gcfg('garmin_webhook_last', ''), true);
+?>
+      <div class="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h1 class="text-2xl font-bold tracking-tight">Diagnostic</h1>
+          <p class="text-sm text-muted-foreground">État du déploiement + logs serveur (php-error.log, fatals webhook) — tout ce qui est normalement caché dans data/</p>
+        </div>
+        <a class="btn" data-variant="outline" data-size="sm" href="?p=diag">Rafraîchir</a>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="card p-5">
+          <h2 class="text-base font-semibold">Déploiement</h2>
+          <p class="mt-1 text-xs text-muted-foreground">PHP <?= h(PHP_VERSION) ?> · <?= h(PHP_OS) ?> · date serveur <?= date('d/m H:i') ?></p>
+          <table class="mt-3 w-full text-xs">
+            <tbody>
+            <?php foreach ($diagFiles as $df): $mt = @filemtime(__DIR__ . '/' . $df); ?>
+              <tr class="border-t"><td class="py-1 pr-2 font-mono"><?= h($df) ?></td><td class="py-1 text-right tabular-nums <?= $mt && (time() - $mt) < 86400 ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-muted-foreground' ?>"><?= $mt ? date('d/m H:i', $mt) : 'absent' ?></td></tr>
+            <?php endforeach; ?>
+            </tbody>
+          </table>
+          <p class="mt-2 text-xs text-muted-foreground">Vert = modifié il y a moins de 24 h. Si un fichier vient d'être poussé mais reste ancien ici, le déploiement n'est pas passé.</p>
+        </div>
+        <div class="card p-5">
+          <h2 class="text-base font-semibold">Webhook Garmin</h2>
+          <p class="mt-2 text-xs break-all font-mono bg-muted rounded p-2"><?= h($diagWh) ?></p>
+          <p class="mt-2 text-xs text-muted-foreground">URL à enregistrer dans le portail (le ?token= est retiré par le portail — les push sans token sont acceptés). Ouvre-la dans un navigateur : elle doit répondre un JSON avec <code>version</code>, <code>php</code> et <code>build</code>.</p>
+          <p class="mt-3 text-xs font-medium">Dernière réception (global) :</p>
+          <pre class="mt-1 text-xs whitespace-pre-wrap bg-muted rounded p-2 max-h-40 overflow-auto"><?= h($diagLast ? json_encode($diagLast, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) : '(aucune)') ?></pre>
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <h2 class="text-base font-semibold">data/php-error.log <span class="text-xs font-normal text-muted-foreground">(60 dernières lignes)</span></h2>
+        <pre class="mt-2 text-xs whitespace-pre-wrap bg-muted rounded p-3 max-h-96 overflow-auto"><?= h($diagTail(__DIR__ . '/data/php-error.log')) ?></pre>
+      </div>
+      <div class="card p-5">
+        <h2 class="text-base font-semibold">data/garmin_webhook_fatal.log <span class="text-xs font-normal text-muted-foreground">(crashs au chargement du webhook)</span></h2>
+        <pre class="mt-2 text-xs whitespace-pre-wrap bg-muted rounded p-3 max-h-96 overflow-auto"><?= h($diagTail(__DIR__ . '/data/garmin_webhook_fatal.log')) ?></pre>
+      </div>
     <?php foot(); exit;
 }
 
