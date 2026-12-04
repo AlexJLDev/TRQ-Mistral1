@@ -149,6 +149,21 @@ if (is_array($j0)) {
 }
 $isPing = is_array($j0) && garmin_payload_is_ping($j0);
 
+/* Résumés complets contenus dans un push direct (doc §4.1 : summaryId + startTime) — exposés à
+   garmin_probe_push_owner : retrouvés via l'API pull dans les données d'un seul compte connecté →
+   appariement déterministe sans backfill. */
+$GLOBALS['garmin_wh_push_summaries'] = [];
+if (is_array($j0)) {
+    foreach (['activities', 'activityDetails', 'activityFiles', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities'] as $pk) {
+        foreach ((array)($j0[$pk] ?? []) as $it) {
+            if (!is_array($it)) continue;
+            $sid = (string)($it['summaryId'] ?? '');
+            if ($sid === '') continue;
+            $GLOBALS['garmin_wh_push_summaries'][] = ['sid' => $sid, 'start' => (int)($it['startTimeInSeconds'] ?? ($it['summary']['startTimeInSeconds'] ?? 0))];
+        }
+    }
+}
+
 $tok = trim((string)($_GET['token'] ?? ''));
 $pdo = null;
 $gtok = trim((string)gcfg('garmin_webhook_token', ''));

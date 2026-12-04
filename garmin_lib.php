@@ -640,10 +640,47 @@ function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
     return '';
 }
 
+/** Sonde d'appariement par DONNÉES (push direct, doc §4.1 : le push contient les résumés complets
+    avec summaryId) : on interroge l'API pull de chaque compte connecté avec SON token (permissions
+    standard déjà accordées — pas de backfill ni HISTORICAL_DATA_EXPORT requis). Le summaryId du
+    push ne peut apparaître que dans les données du compte Garmin qui les a produites → attribution
+    déterministe, même avec plusieurs comptes connectés. */
+function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
+    $items = $GLOBALS['garmin_wh_push_summaries'] ?? [];
+    $sids = [];
+    $minStart = 0;
+    foreach ($items as $it) {
+        if (empty($it['sid'])) continue;
+        $sids[$it['sid']] = true;
+        if (!empty($it['start']) && ($minStart === 0 || $it['start'] < $minStart)) $minStart = (int)$it['start'];
+    }
+    if (!$sids) return null;
+    $q = http_build_query(['uploadStartTimeInSeconds' => $minStart - 7 * 86400, 'uploadEndTimeInSeconds' => time() + 3600]);
+    foreach ($unknown as $c) {
+        $tok = garmin_db_setting($c['pdo'], 'garmin_access_token');
+        if ($tok === '') continue;
+        $seen = [];
+        foreach (['/wellness-api/rest/activities', '/wellness-api/rest/manuallyUpdatedActivities', '/wellness-api/rest/activityDetails'] as $ep) {
+            try {
+                $j = garmin_http_raw('GET', GARMIN_API_BASE . $ep . '?' . $q, null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
+                foreach ((array)$j as $s) { $sid = (string)($s['summaryId'] ?? ''); if ($sid !== '') $seen[$sid] = true; }
+            } catch (Throwable $e) { garmin_diag_log($c['label'] . ' : sonde données ' . $ep . ' — ' . $e->getMessage()); }
+        }
+        if ($hit = array_intersect_key($seen, $sids)) {
+            try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
+            garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde données — summaryId ' . array_key_first($hit) . ' trouvé dans ses activités)');
+            return $c['pdo'];
+        }
+        garmin_diag_log($c['label'] . ' : sonde données — ' . count($seen) . ' résumé(s) pull, aucun des ' . count($sids) . ' du push');
+    }
+    return null;
+}
+
 /** Comme garmin_find_db, mais si AUCUNE base ne connaît encore ce userId (1er push — œuf/poule :
     /user/permissions ne renvoie plus l'userId dans le programme OAuth 2.0), le routage se fait
-    automatiquement : une seule base connectée sans ID connu → adoptée ; plusieurs → l'userId de
-    chacune est résolu via l'API backfill puis comparé au push. Aucun choix utilisateur. */
+    automatiquement : sonde par données (les résumés du push retrouvés dans les données d'un seul
+    compte via l'API pull), sonde Bearer sur la callbackURL des pings, adoption si un seul compte
+    sans ID, backfill en dernier recours. Aucun choix utilisateur. */
 function garmin_find_db_or_adopt(string $guserId): ?PDO {
     $found = garmin_find_db($guserId);
     if ($found) return $found;
@@ -667,7 +704,12 @@ function garmin_find_db_or_adopt(string $guserId): ?PDO {
         return $unknown[0]['pdo'];
     }
     if (count($unknown) > 1) {     // plusieurs comptes sans ID connu : appariement automatique
-        /* 1) Sonde : rappeler la callbackURL du ping avec le Bearer de chaque base — seule la base
+        /* 0) Sonde par données : les résumés du push ne peuvent venir que du bon compte — pull API
+              standard (activités de chaque compte avec son token), marche pour les push directs
+              (nouvelles activités) sans dépendre du backfill/HISTORICAL_DATA_EXPORT. */
+        $owner = garmin_probe_push_owner($guserId, $unknown);
+        if ($owner) return $owner;
+        /* 1) Sonde ping : rappeler la callbackURL du ping avec le Bearer de chaque base — seule la base
               dont le token appartient à CET utilisateur Garmin obtient 200 (les autres 401/403). */
         global $garmin_wh_probe_url;
         if (!empty($garmin_wh_probe_url)) {
@@ -701,7 +743,7 @@ function garmin_find_db_or_adopt(string $guserId): ?PDO {
         usort($unknown, fn ($a, $b) => (int)garmin_db_setting($b['pdo'], 'garmin_linked_at') <=> (int)garmin_db_setting($a['pdo'], 'garmin_linked_at'));
         garmin_resolve_uid_db($unknown[0]['pdo'], $unknown[0]['label']);
     }
-    $GLOBALS['garmin_adopt_err'] = 'plusieurs comptes Garmin connectés côté TRQ — appariement auto en cours (backfill déclenché), le prochain push sera routé ; détail dans le journal ci-dessous';
+    $GLOBALS['garmin_adopt_err'] = 'plusieurs comptes Garmin connectés côté TRQ — appariement auto en cours (sonde des données puis backfill), le prochain push sera routé ; détail dans le journal ci-dessous';
     return null;
 }
 
