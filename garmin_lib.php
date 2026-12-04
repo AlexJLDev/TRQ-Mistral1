@@ -297,6 +297,16 @@ function garmin_permissions(): array {
     Diagnostique l'erreur « RouteFailed » (HTTP 500) : chemin inexistant OU Training API non activée pour l'app dans le portail. */
 function garmin_probe_training(): array {
     $out = [];
+    /* Verdict lisible : 405/404 de test = endpoint PRÉSENT (route active), 401/403 = permission, autre = route inactive. */
+    $verdict = function (Throwable $e): string {
+        $m = $e->getMessage();
+        if (!preg_match('/HTTP (\d{3})/', $m, $mm)) return mb_substr($m, 0, 200);
+        $c = (int)$mm[1];
+        if ($c === 405) return 'endpoint présent (méthode refusée — attendu en sonde GET)';
+        if ($c === 404) return 'endpoint présent (objet de test inexistant — attendu)';
+        if ($c === 401 || $c === 403) return 'HTTP ' . $c . ' — permission manquante ou token invalide';
+        return 'HTTP ' . $c . ' — route probablement inactive : ' . mb_substr($m, 0, 140);
+    };
     foreach ([
         '/training-api/workout',
         '/training-api/workout/v2/1',
@@ -305,7 +315,7 @@ function garmin_probe_training(): array {
             $r = garmin_api('GET', $p);
             $out[$p] = 'OK ' . mb_substr(json_encode($r, JSON_UNESCAPED_UNICODE), 0, 120);
         } catch (Throwable $e) {
-            $out[$p] = mb_substr($e->getMessage(), 0, 200);
+            $out[$p] = $verdict($e) . ' · ' . mb_substr($e->getMessage(), 0, 120);
         }
     }
     /* POST de routage totalement inoffensif : id 0 n'existe pas → 404/400 = route OK, RouteFailed = route morte. */
@@ -313,7 +323,7 @@ function garmin_probe_training(): array {
         garmin_api('POST', '/training-api/workout/0/schedule', ['calendarDate' => date('Y-m-d')]);
         $out['POST /training-api/workout/0/schedule'] = 'OK (inattendu)';
     } catch (Throwable $e) {
-        $out['POST /training-api/workout/0/schedule'] = mb_substr($e->getMessage(), 0, 200);
+        $out['POST /training-api/workout/0/schedule'] = $verdict($e) . ' · ' . mb_substr($e->getMessage(), 0, 120);
     }
     return $out;
 }
