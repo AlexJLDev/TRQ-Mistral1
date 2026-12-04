@@ -590,15 +590,28 @@ function garmin_find_db(string $guserId): ?PDO {
 
 /** Comme garmin_find_db, mais si AUCUNE base ne connaît encore ce userId (1er push — œuf/poule :
     /user/permissions ne renvoie plus l'userId dans le programme OAuth 2.0), adopte l'unique base
-    utilisateur existante (installation mono-utilisateur) et y mémorise l'ID. */
+    dont le compte Garmin est RÉELLEMENT connecté (token OAuth présent — pas « la seule base
+    existante » : une install multi-comptes contient souvent plusieurs bases dont des vides). */
 function garmin_find_db_or_adopt(string $guserId): ?PDO {
     $found = garmin_find_db($guserId);
     if ($found) return $found;
-    $cands = array_values(array_filter(array_merge(glob(data_dir() . '/users/u*.sqlite') ?: [], is_file(data_dir() . '/app.sqlite') ? [data_dir() . '/app.sqlite'] : [])));
-    if (count($cands) !== 1) return null;
-    $pdo = garmin_open_db($cands[0]);
-    if ($pdo) { try { garmin_cfg_set($pdo, 'garmin_user_id', $guserId); } catch (Throwable $e) {} }
-    return $pdo;
+    $paths = array_merge(glob(data_dir() . '/users/u*.sqlite') ?: [], is_file(data_dir() . '/app.sqlite') ? [data_dir() . '/app.sqlite'] : []);
+    $connected = [];
+    foreach (array_slice($paths, 0, 200) as $p) {
+        $pdo = garmin_open_db($p);
+        if (!$pdo) continue;
+        $tok = '';
+        try { $tok = trim((string)$pdo->query("SELECT v FROM settings WHERE k='garmin_access_token'")->fetchColumn()); } catch (Throwable $e) {}
+        if ($tok === '') continue;
+        try { if (dec_secret($tok) !== '') { $connected[] = $pdo; continue; } } catch (Throwable $e) {}
+        $connected[] = $pdo;   // token non chiffré (vieille install) : présent = connecté
+    }
+    if (count($connected) !== 1) { $GLOBALS['garmin_adopt_err'] = count($connected) > 1 ? 'plusieurs comptes Garmin connectés côté TRQ' : 'aucun compte Garmin connecté côté TRQ'; return null; }
+    try {
+        $cur = trim((string)$connected[0]->query("SELECT v FROM settings WHERE k='garmin_user_id'")->fetchColumn());
+        if ($cur === '') garmin_cfg_set($connected[0], 'garmin_user_id', $guserId);   // mémorisé au 1er push, jamais écrasé (évite le clignotement si 2 userIds poussent)
+    } catch (Throwable $e) {}
+    return $connected[0];
 }
 
 /** Répartit une liste de résumés push (activities / dailies / sleeps / hrvs…) dans la base. */
