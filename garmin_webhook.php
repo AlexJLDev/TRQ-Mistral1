@@ -44,9 +44,16 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
     $guserId = '';
     if (is_array($j)) {
         $guserId = (string)($j['userId'] ?? '');
+        /* Activity API 2.1 : le userId est placé DANS chaque résumé, pas à la racine du push
+           (ex. {"activityFiles":[{"userId":…,…}]}) — on le cherche donc aussi dans les listes connues. */
+        if ($guserId === '') {
+            foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
+                if (!empty($j[$lk][0]['userId'])) { $guserId = (string)$j[$lk][0]['userId']; break; }
+            }
+        }
         if ($guserId === '' && isset($j[0]) && is_array($j[0])) $guserId = (string)($j[0]['userId'] ?? '');
     }
-    if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId.');
+    if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
     $pdo = garmin_find_db($guserId);
     if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
 } else {

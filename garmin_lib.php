@@ -920,6 +920,12 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
     if (!array_filter($lists)) return ['ignored' => 'aucun type connu (clés : ' . implode(', ', array_slice(array_keys($j), 0, 6)) . ')'];
 
     $uid = (string)($j['userId'] ?? '');
+    /* Activity API 2.1 : userId dans chaque résumé (pas à la racine) — repli sur le 1er item des listes connues */
+    if ($uid === '') {
+        foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
+            if (!empty($j[$lk][0]['userId'])) { $uid = (string)$j[$lk][0]['userId']; break; }
+        }
+    }
     /* Routage : base résolue par token, sauf si le payload désigne un autre utilisateur Garmin */
     if ($uid !== '') {
         try { $st = $pdo->prepare("SELECT v FROM settings WHERE k='garmin_user_id'"); $st->execute(); $curUid = (string)$st->fetchColumn(); } catch (Throwable $e) { $curUid = ''; }
