@@ -41,6 +41,7 @@ function garmin_wh_ring(string $outcome, array $extra = []): void {
             'outcome' => $outcome,
             'sig'     => trim((string)($_SERVER['HTTP_X_GARMIN_SIGNATURE'] ?? '')) !== '' ? 'oui' : 'non',
             'tok'     => trim((string)($_GET['token'] ?? '')) !== '' ? 'oui' : 'non',
+            'ip'      => (string)($_SERVER['REMOTE_ADDR'] ?? '?') . (!empty($_SERVER['HTTP_X_FORWARDED_FOR']) ? ' (xff ' . (string)$_SERVER['HTTP_X_FORWARDED_FOR'] . ')' : ''),
         ], $extra));
         gcfg_set('garmin_webhook_log', json_encode(array_slice($log, 0, 20), JSON_UNESCAPED_UNICODE));
     } catch (Throwable $e) {}
@@ -94,18 +95,13 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
 } else {
     $pdo = garmin_db_for_webhook_token($tok);
     if (!$pdo) {
-        /* Push officiel du portail : pas de token dans l'URL → signature HMAC-SHA1 du corps (client_secret). */
-        $sig = trim((string)($_SERVER['HTTP_X_GARMIN_SIGNATURE'] ?? ''));
-        $secret = '';
-        try { [, $secret] = garmin_client_creds(); } catch (Throwable $e) {}
-        $expected = $secret !== '' ? base64_encode(hash_hmac('sha1', $raw, $secret, true)) : '';
-        $got = preg_replace('~^HMAC-SHA1\s*~i', '', $sig);
-        if ($expected === '' || $got === null || !hash_equals($expected, trim($got))) {
-            garmin_wh_fail(403, $sig !== '' ? 'Signature Garmin invalide.' : 'Token de webhook invalide (et aucune signature Garmin — push non authentifié).');
-        }
+        /* Push officiel du portail Activity API 2.1 (doc §3-4) : PAS de token (le portail strip les
+           paramètres de l'URL) et PAS de signature — auth = URL déclarée + plages IP Garmin.
+           On accepte le push si JSON valide avec userId ; l'IP source est journalisée. */
         $j = json_decode($raw, true);
         $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
         if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
+        garmin_wh_ring('push sans token/signature — accepté (userId ' . substr($guserId, 0, 8) . '…)');
         $pdo = garmin_find_db_or_adopt($guserId);
         if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
     }
