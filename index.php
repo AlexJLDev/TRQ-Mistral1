@@ -5278,8 +5278,11 @@ if ($p === 'records') {
             if ($r['sport'] === 'ride') {
                 $rideCurve[$d] = max($rideCurve[$d] ?? 0, $v);
                 if (isset($durLbl[$d]) && $v > ($rideBest[$d]['v'] ?? 0)) $rideBest[$d] = ['v' => $v, 'id' => $r['id'], 'date' => $r['date'], 'name' => $r['name']];
-            } elseif ($r['sport'] === 'run' && in_array($d, $runDurs, true) && $v > ($runBest[$d]['v'] ?? 0)) {
-                $runBest[$d] = ['v' => $v, 'id' => $r['id'], 'date' => $r['date'], 'name' => $r['name']];
+            } elseif ($r['sport'] === 'run' && in_array($d, $runDurs, true)) {
+                /* Garder-fou : un flux vitesse en m/min (footpod déréglé) donne des valeurs ×60
+                   impossibles en course (> 54 km/h) — on ramène en m/s pour l'affichage. */
+                if ($v > 15) $v /= 60;
+                if ($v > ($runBest[$d]['v'] ?? 0)) $runBest[$d] = ['v' => $v, 'id' => $r['id'], 'date' => $r['date'], 'name' => $r['name']];
             }
         }
         $cand = [
@@ -5300,7 +5303,7 @@ if ($p === 'records') {
     $recVal = function (string $k) use ($rec, $fmtPace): string {
         if (!isset($rec[$k])) return '–';
         return match ($k) {
-            'dist' => round($rec[$k]['v'], 1),
+            'dist' => round($rec[$k]['v'] / 1000, 1),   // distance stockée en mètres → affichage km
             'dur' => fmt_dur((int)$rec[$k]['v']),
             'hr' => (string)(int)$rec[$k]['v'],
             'np' => (string)round($rec[$k]['v']),

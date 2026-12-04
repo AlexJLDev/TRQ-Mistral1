@@ -880,6 +880,12 @@ function analyze(array $a, array $S): array {
     $w = clean($S['watts'] ?? []);
     $hr = clean($S['heartrate'] ?? []);
     $v = clean($S['velocity_smooth'] ?? []);
+    /* Un flux vitesse en m/min (footpod déréglé, import exotique) donne des valeurs ×60 —
+       > 15 m/s (54 km/h) est impossible en course à pied → on ramène en m/s avant tout calcul
+       (IF, TSS, MMP allure, vitesse moy/max). */
+    if (($a['sport'] ?? '') === 'run' && $v && max($v) > 15) {
+        $v = array_map(fn ($x) => $x / 60, $v);
+    }
     $cad = clean($S['cadence'] ?? []);
     $alt = clean($S['altitude'] ?? []);
 
