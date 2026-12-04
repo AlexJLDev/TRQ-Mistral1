@@ -448,6 +448,7 @@ function head(string $title, string $active): void {
         'dashboard' => [t('Tableau de bord'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>'],
         'activities' => [t('Activités'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>'],
         'calendar' => [t('Calendrier'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>'],
+        'records' => [t('Records'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>'],
         'power' => [t('Courbes de puissance'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>'],
         'workouts' => [t('Entraînements'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h.01M3 12h.01M3 17h.01"/><path d="M8 7h13M8 12h13M8 17h13"/></svg>'],
         'admin' => [t('Administration'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>'],
@@ -740,7 +741,7 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
 <?php
 $groups = [
     t('Analyse')     => ['dashboard', 'activities', 'calendar'],
-    t('Performance') => ['power', 'workouts', 'zones', 'progress'],
+    t('Performance') => ['records', 'power', 'workouts', 'zones', 'progress'],
     t('Santé')       => ['wellness', 'nutrition'],
     t('Compte')      => array_merge(['settings'], (auth_enabled() && is_admin()) ? ['admin'] : []),
 ];
@@ -5204,6 +5205,159 @@ const IS_RUN_PAGE = <?= $isRun ? 'true' : 'false' ?>;
 /* ========================================================
    COURBES DE PUISSANCE WKO5 MULTI-SAISONS (PDC)
    ======================================================== */
+/* ========================================================
+   RECORDS & PERFORMANCES (records détectés + FTP détectée)
+   ======================================================== */
+/* Post : adopter la FTP détectée comme FTP de référence */
+if ($p === 'records' && $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('ftp_adopt', $_POST)) {
+    $v = (int)($_POST['ftp_val'] ?? 0);
+    if ($v >= 50 && $v <= 1000) cfg_set('ftp', (string)$v);
+    header('Location: ?p=records&ftpadopt=1');
+    exit;
+}
+
+if ($p === 'records') {
+    head(t('Records'), 'records');
+    $curFtp = (float)cfg('ftp', 250);
+    $durLbl = [5 => '5 s', 15 => '15 s', 30 => '30 s', 60 => '1 min', 120 => '2 min', 180 => '3 min', 300 => '5 min', 600 => '10 min', 1200 => '20 min', 1800 => '30 min', 3600 => '60 min'];
+    $runDurs = [60, 300, 600, 1200, 1800, 3600];
+    $rideBest = []; $runBest = []; $rideCurve = [];
+    $rec = ['dist' => null, 'elev' => null, 'dur' => null, 'hr' => null, 'tss' => null, 'np' => null];
+    $recLbl = ['dist' => 'Plus longue sortie', 'elev' => 'Plus gros D+', 'dur' => 'Sortie la plus longue', 'hr' => 'FC max observée', 'tss' => 'Plus grosse charge (TSS)', 'np' => 'Meilleure NP (vélo)'];
+    $recUnit = ['dist' => 'km', 'elev' => 'm', 'dur' => '', 'hr' => 'bpm', 'tss' => '', 'np' => ' W'];
+    foreach ($pdo->query('SELECT id,date,name,sport,duration,distance,elev,max_hr,avg_w,np,tss,mmp FROM activities ORDER BY date DESC') as $r) {
+        $m = $r['mmp'] ? (json_decode($r['mmp'], true) ?: []) : [];
+        foreach ($m as $d => $v) {
+            $d = (int)$d; $v = (float)$v;
+            if ($v <= 0) continue;
+            if ($r['sport'] === 'ride') {
+                $rideCurve[$d] = max($rideCurve[$d] ?? 0, $v);
+                if (isset($durLbl[$d]) && $v > ($rideBest[$d]['v'] ?? 0)) $rideBest[$d] = ['v' => $v, 'id' => $r['id'], 'date' => $r['date'], 'name' => $r['name']];
+            } elseif ($r['sport'] === 'run' && in_array($d, $runDurs, true) && $v > ($runBest[$d]['v'] ?? 0)) {
+                $runBest[$d] = ['v' => $v, 'id' => $r['id'], 'date' => $r['date'], 'name' => $r['name']];
+            }
+        }
+        $cand = [
+            'dist' => [(float)$r['distance'], $r], 'elev' => [(float)$r['elev'], $r], 'dur' => [(int)$r['duration'], $r],
+            'hr' => [(int)$r['max_hr'], $r], 'tss' => [(float)$r['tss'], $r], 'np' => ($r['sport'] === 'ride' ? [(float)$r['np'], $r] : [0, $r]),
+        ];
+        foreach ($cand as $k => [$v, $r2]) if ($v > 0 && $v > ($rec[$k]['v'] ?? 0)) $rec[$k] = ['v' => $v, 'id' => $r2['id'], 'date' => $r2['date'], 'name' => $r2['name']];
+    }
+    ksort($rideCurve);
+    $cp = cp_model($rideCurve);
+    $best20 = $rideBest[1200] ?? null;
+    $ftpDet = $cp['eftp'] ?? ($best20 ? round($best20['v'] * 0.95) : null);
+    $fmtPace = fn($vMs): string => $vMs > 0 ? (() => { $t = (int)round(1000 / $vMs); return floor($t / 60) . ':' . str_pad((string)($t % 60), 2, '0', STR_PAD_LEFT); })() : '–';
+    $recVal = function (string $k) use ($rec, $fmtPace): string {
+        if (!isset($rec[$k])) return '–';
+        return match ($k) {
+            'dist' => round($rec[$k]['v'], 1),
+            'dur' => fmt_dur((int)$rec[$k]['v']),
+            'hr' => (string)(int)$rec[$k]['v'],
+            'np' => (string)round($rec[$k]['v']),
+            default => (string)round($rec[$k]['v']),
+        };
+    };
+    $recent = fn(?string $d): bool => $d !== null && strtotime((string)$d) >= strtotime('-30 days');
+    ?>
+    <div class="space-y-6">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight">Records & Performances</h1>
+        <p class="text-sm text-muted-foreground">Records détectés automatiquement dans tes sorties · FTP détectée depuis ta meilleure puissance 20 min</p>
+      </div>
+      <?php if (isset($_GET['ftpadopt'])): ?><div class="alert"><h3>FTP mise à jour</h3><p class="text-xs text-muted-foreground">La nouvelle FTP est appliquée aux prochains calculs (TSS, zones, IF). Clique sur « Recalculer l’historique » dans les Paramètres pour mettre à jour les séances passées.</p></div><?php endif; ?>
+
+      <div class="grid gap-4 sm:grid-cols-3">
+        <div class="card p-5">
+          <p class="text-xs font-medium text-muted-foreground">FTP détectée</p>
+          <?php if ($ftpDet): ?>
+          <p class="mt-1 text-3xl font-bold tabular-nums"><?= (int)round($ftpDet) ?> <span class="text-sm font-medium text-muted-foreground">W</span></p>
+          <p class="mt-1 text-xs text-muted-foreground tabular-nums"><?= $best20 ? '95 % du meilleur 20 min (' . round($best20['v']) . ' W, le ' . date('d/m/Y', strtotime((string)$best20['date'])) . ')' : 'modèle CP/W’' ?></p>
+          <p class="mt-1 text-xs tabular-nums <?= abs($ftpDet - $curFtp) < 2 ? 'text-muted-foreground' : ($ftpDet > $curFtp ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400') ?>">FTP actuelle : <?= (int)$curFtp ?> W<?= abs($ftpDet - $curFtp) >= 2 ? ' · écart ' . ($ftpDet > $curFtp ? '+' : '−') . abs((int)round($ftpDet - $curFtp)) . ' W' : ' (à jour)' ?></p>
+          <?php if (abs($ftpDet - $curFtp) >= 2): ?>
+          <form method="post" class="mt-2"><input type="hidden" name="ftp_adopt" value="1"><input type="hidden" name="ftp_val" value="<?= (int)round($ftpDet) ?>"><button type="submit" class="btn" data-size="sm">Adopter comme FTP</button></form>
+          <?php endif; ?>
+          <?php else: ?><p class="mt-1 text-3xl font-bold">–</p><p class="mt-1 text-xs text-muted-foreground">Aucune donnée de puissance détectée pour l’instant (séances avec capteur de puissance requises).</p><?php endif; ?>
+        </div>
+        <div class="card p-5">
+          <p class="text-xs font-medium text-muted-foreground">Modèle CP / W’</p>
+          <?php if ($cp): ?>
+          <p class="mt-1 text-3xl font-bold tabular-nums"><?= (int)$cp['cp'] ?> <span class="text-sm font-medium text-muted-foreground">W</span></p>
+          <p class="mt-1 text-xs text-muted-foreground tabular-nums">W’ = <?= (int)$cp['wp'] ?> J · Pmax ≈ <?= (int)$cp['pmax'] ?> W</p>
+          <p class="mt-1 text-xs text-muted-foreground">Régression linéaire sur les meilleurs 3–20 min de l’historique</p>
+          <?php else: ?><p class="mt-1 text-3xl font-bold">–</p><p class="mt-1 text-xs text-muted-foreground">Il faut au moins 3 durées clés (3, 5, 10, 20 min) dans l’historique.</p><?php endif; ?>
+        </div>
+        <div class="card p-5">
+          <p class="text-xs font-medium text-muted-foreground">Puissance max (5 s)</p>
+          <?php if (!empty($rideBest[5])): ?>
+          <p class="mt-1 text-3xl font-bold tabular-nums"><?= round($rideBest[5]['v']) ?> <span class="text-sm font-medium text-muted-foreground">W</span></p>
+          <p class="mt-1 text-xs text-muted-foreground">le <?= date('d/m/Y', strtotime((string)$rideBest[5]['date'])) ?> · <a class="underline decoration-dotted hover:text-foreground" href="?p=activity&id=<?= urlencode((string)$rideBest[5]['id']) ?>"><?= h(mb_strimwidth((string)$rideBest[5]['name'], 0, 28, '…')) ?></a></p>
+          <?php else: ?><p class="mt-1 text-3xl font-bold">–</p><p class="mt-1 text-xs text-muted-foreground">Aucun sprint détecté pour l’instant.</p><?php endif; ?>
+        </div>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="card p-5">
+          <header class="mb-2 flex items-center justify-between gap-3">
+            <h2 class="text-base font-semibold">Records de puissance · vélo</h2>
+            <span class="text-xs text-muted-foreground">moyenne max (MMP) · tout l’historique</span>
+          </header>
+          <div class="overflow-x-auto"><table class="table text-sm">
+            <thead><tr><th>Durée</th><th>Puissance</th><th>W/kg</th><th>Date</th><th>Séance</th></tr></thead><tbody>
+            <?php $anyRide = false; foreach ($durLbl as $d => $lbl): if (empty($rideBest[$d])) continue; $anyRide = true; $b = $rideBest[$d]; $wkg = $curFtp > 0 ? $b['v'] / $curFtp : null; ?>
+              <tr>
+                <td class="font-medium"><?= $lbl ?></td>
+                <td class="font-semibold tabular-nums"><?= round($b['v']) ?> W</td>
+                <td class="tabular-nums text-muted-foreground"><?= $wkg ? number_format($wkg, 2, ',', ' ') : '–' ?></td>
+                <td class="tabular-nums"><?= date('d/m/Y', strtotime((string)$b['date'])) ?><?= $recent((string)$b['date']) ? ' <span class="badge" data-variant="default">nouveau</span>' : '' ?></td>
+                <td class="min-w-0 max-w-52 truncate"><a class="hover:underline" href="?p=activity&id=<?= urlencode((string)$b['id']) ?>" title="<?= h((string)$b['name']) ?>"><?= h((string)$b['name']) ?></a></td>
+              </tr>
+            <?php endforeach; ?>
+            <?php if (!$anyRide): ?><tr><td colspan="5" class="text-muted-foreground">Aucune séance avec capteur de puissance pour l’instant.</td></tr><?php endif; ?>
+            </tbody></table></div>
+        </div>
+        <div class="card p-5">
+          <header class="mb-2 flex items-center justify-between gap-3">
+            <h2 class="text-base font-semibold">Records d’allure · course</h2>
+            <span class="text-xs text-muted-foreground">vitesse moyenne max · tout l’historique</span>
+          </header>
+          <div class="overflow-x-auto"><table class="table text-sm">
+            <thead><tr><th>Durée</th><th>Allure</th><th>Vitesse</th><th>Date</th><th>Séance</th></tr></thead><tbody>
+            <?php $anyRun = false; foreach ($runDurs as $d): if (empty($runBest[$d])) continue; $anyRun = true; $b = $runBest[$d]; ?>
+              <tr>
+                <td class="font-medium"><?= $durLbl[$d] ?></td>
+                <td class="font-semibold tabular-nums"><?= $fmtPace($b['v']) ?> /km</td>
+                <td class="tabular-nums text-muted-foreground"><?= round($b['v'] * 3.6, 1) ?> km/h</td>
+                <td class="tabular-nums"><?= date('d/m/Y', strtotime((string)$b['date'])) ?><?= $recent((string)$b['date']) ? ' <span class="badge" data-variant="default">nouveau</span>' : '' ?></td>
+                <td class="min-w-0 max-w-52 truncate"><a class="hover:underline" href="?p=activity&id=<?= urlencode((string)$b['id']) ?>" title="<?= h((string)$b['name']) ?>"><?= h((string)$b['name']) ?></a></td>
+              </tr>
+            <?php endforeach; ?>
+            <?php if (!$anyRun): ?><tr><td colspan="5" class="text-muted-foreground">Aucune course avec GPS pour l’instant.</td></tr><?php endif; ?>
+            </tbody></table></div>
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <header class="mb-3 flex items-center justify-between gap-3">
+          <h2 class="text-base font-semibold">Autres records</h2>
+          <span class="text-xs text-muted-foreground">toutes disciplines</span>
+        </header>
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <?php foreach (['dist', 'elev', 'dur', 'hr', 'tss', 'np'] as $k): ?>
+          <div class="rounded-lg border p-3">
+            <p class="text-xs text-muted-foreground"><?= $recLbl[$k] ?></p>
+            <p class="mt-0.5 text-xl font-semibold tabular-nums"><?= $recVal($k) ?><?= $rec[$k] ? ' <span class="text-xs font-normal text-muted-foreground">' . $recUnit[$k] . '</span>' : '' ?></p>
+            <?php if ($rec[$k]): ?>
+            <p class="mt-0.5 text-xs text-muted-foreground">le <?= date('d/m/Y', strtotime((string)$rec[$k]['date'])) ?><?= $recent((string)$rec[$k]['date']) ? ' · <span class="badge" data-variant="default">nouveau</span>' : '' ?><br><a class="hover:underline" href="?p=activity&id=<?= urlencode((string)$rec[$k]['id']) ?>"><?= h(mb_strimwidth((string)$rec[$k]['name'], 0, 32, '…')) ?></a></p>
+            <?php endif; ?>
+          </div>
+          <?php endforeach; ?>
+        </div>
+      </div>
+    </div>
+    <?php foot();
+}
+
 if ($p === 'power') {
     head(t('Courbes de puissance'), 'power');
     $sport = ($_GET['sport'] ?? 'ride') === 'run' ? 'run' : 'ride';
