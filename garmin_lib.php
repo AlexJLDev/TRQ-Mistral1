@@ -973,7 +973,7 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
         }
     }
 
-    $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => [], 'types' => []];
+    $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => [], 'types' => [], 'uid' => $uid];
     foreach ($lists as $type => $items) {
         if (!is_array($items)) continue;
         $res['types'][$type] = count($items);          // diagnostic : quels types Garmin a poussés
