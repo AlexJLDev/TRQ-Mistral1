@@ -8643,6 +8643,7 @@ if ($p === 'settings') {
                 <p class="text-xs text-destructive whitespace-pre-line" id="garminPullMsg"></p>
               </div>
               <div class="flex items-center gap-2 shrink-0">
+                <button type="button" class="btn" data-variant="outline" data-size="sm" id="garminSimBtn">Simuler un push</button>
                 <button type="button" class="btn" data-size="sm" id="garminBackfillBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Importer (30 j)</button>
               </div>
             </div>
@@ -8922,6 +8923,19 @@ if ($p === 'settings') {
               const res = r.res || {};
               gmMsg('garminPullMsg', '✓ ' + (res.activities || 0) + ' séance(s) importée(s), ' + (res.skipped || 0) + ' déjà présente(s)' + (res.user_id ? ' — userId ' + res.user_id : '') + ((res.errors || []).length ? ' — erreurs : ' + res.errors.join(' ; ') : ''), false);
               if (res.user_id || (res.activities || 0) > 0) setTimeout(() => location.reload(), 2000);
+            } catch (e) { gmMsg('garminPullMsg', '✗ ' + e.message, true); }
+            b.disabled = false;
+          });
+          document.getElementById('garminSimBtn')?.addEventListener('click', async (ev) => {
+            const b = ev.currentTarget;
+            gmMsg('garminPullMsg', 'simulation push (activité TEST)…', false);
+            b.disabled = true;
+            try {
+              const r = await call('garmin_simulate', {});
+              const res = r.res || {};
+              const types = Object.entries(res.types || {}).map(([k, v]) => k + ' ×' + v).join(', ') || 'aucun';
+              gmMsg('garminPullMsg', '✓ pipeline OK — ' + (res.activities || 0) + ' séance importée(s), ' + (res.skipped || 0) + ' déjà présente(s) (types : ' + types + ').\nLe traitement fonctionne : si les vrais push n\'arrivent toujours pas, le problème est côté portail Garmin (endpoints Enabled ? URLs correctes ?).', false);
+              if ((res.activities || 0) > 0) setTimeout(() => location.reload(), 2500);
             } catch (e) { gmMsg('garminPullMsg', '✗ ' + e.message, true); }
             b.disabled = false;
           });

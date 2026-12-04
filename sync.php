@@ -434,6 +434,23 @@ try {
         $res = garmin_backfill_activities(max(1, min(30, (int)($_POST['days'] ?? 30))));
         echo json_encode(['ok' => true, 'res' => $res]);
 
+    } elseif ($action === 'garmin_simulate') {
+        /* Simule un push Garmin (activité manuelle) directement dans le pipeline de traitement —
+           isole un problème de traitement d'un problème de réception (portail Garmin). */
+        $simStart = time() - 1800;
+        $sim = [
+            'summaryId'          => 'SIM-' . $simStart,
+            'activityId'         => 'SIM-' . $simStart,
+            'userId'             => (string)cfg('garmin_user_id', ''),
+            'activityType'       => 'RUNNING',
+            'activityName'       => 'TEST simulation push Garmin (à supprimer)',
+            'startTimeInSeconds' => $simStart,
+            'durationInSeconds'  => 1800,
+            'distanceInMeters'   => 5000,
+        ];
+        $res = garmin_webhook_process(db(), json_encode(['manualActivities' => [$sim]]));
+        echo json_encode(['ok' => true, 'res' => $res]);
+
     } elseif ($action === 'garmin_test') {
         /* Vérifie les permissions consenties + récupère le userId Garmin + sonde les chemins Training API (diagnostic RouteFailed). */
         if (!garmin_status()['configured']) throw new RuntimeException("Garmin : renseignez d'abord client_id et client_secret dans les Paramètres.");
