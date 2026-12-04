@@ -2522,11 +2522,6 @@ if ($p === 'activity') {
           <button type="button" class="btn" data-variant="outline" data-size="sm" title="RPE & ressenti de la séance" onclick="document.getElementById('modal-feel').showModal()">
             <span id="feelChipText"><span class="font-semibold">RPE</span> <?= $actRpe !== null ? $actRpe . '/10' : '—' ?><?= $actFeel !== null && isset($FEEL_LB[$actFeel]) ? ' · ' . h($FEEL_LB[$actFeel]) : '' ?></span>
           </button>
-          <form method="post" action="?p=activity" onsubmit="return confirm('Supprimer définitivement cette séance ? Cette action est irréversible.');">
-            <input type="hidden" name="act_delete" value="1">
-            <input type="hidden" name="act_id" value="<?= h($a['id']) ?>">
-            <button type="submit" class="btn" data-variant="ghost" data-size="icon-sm" title="Supprimer la séance" aria-label="Supprimer la séance" style="color: var(--destructive)"><?= ico('trash') ?></button>
-          </form>
           <?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?>
           <?= sport_badge($a['sport'], $a['type']) ?>
         </div>
@@ -2556,15 +2551,28 @@ if ($p === 'activity') {
           </div>
         </div>
         <div class="flex items-center gap-2">
-          <button type="button" class="btn" data-variant="outline" data-size="sm" aria-label="Exporter une image de partage (tracé, km, temps, TSS, D+)" title="Exporter une image de partage (tracé, km, temps, TSS, D+)" onclick="openShare()">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>
-            Partager
-          </button>
-          <button type="button" id="actResyncBtn" class="btn" data-variant="outline" data-size="sm" aria-label="Resynchroniser cette séance depuis intervals.icu" title="Resynchroniser cette séance depuis intervals.icu (flux, tours, pics)" onclick="actResync(this)">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
-            Resynchroniser
-          </button>
-          <button class="btn" data-variant="outline" data-size="sm" onclick="window.print()">Imprimer rapport</button>
+          <details class="relative" id="actActionsMenu">
+            <summary class="btn cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden" data-variant="outline" data-size="sm" title="Actions sur la séance" aria-label="Actions sur la séance">
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+              Actions
+            </summary>
+            <div class="absolute right-0 z-20 mt-1 w-48 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
+              <button type="button" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted" onclick="document.getElementById('actActionsMenu').removeAttribute('open'); openShare()">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>
+                Partager
+              </button>
+              <button type="button" id="actResyncBtn" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted" onclick="document.getElementById('actActionsMenu').removeAttribute('open'); actResync(this)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+                Synchroniser
+              </button>
+              <div class="my-1 border-t"></div>
+              <form method="post" action="?p=activity" onsubmit="return confirm('Supprimer définitivement cette séance ? Cette action est irréversible.');">
+                <input type="hidden" name="act_delete" value="1">
+                <input type="hidden" name="act_id" value="<?= h($a['id']) ?>">
+                <button type="submit" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-destructive hover:bg-muted"><?= ico('trash') ?> Supprimer</button>
+              </form>
+            </div>
+          </details>
         </div>
       </div>
 
