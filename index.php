@@ -8631,7 +8631,7 @@ if ($p === 'settings') {
               <p class="text-sm font-medium"><?= ico('download') ?> Recevoir (push)</p>
               <p class="text-xs text-muted-foreground">Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['res']['activities']) || !empty($gs['webhook_last']['res']['wellness']) || !empty($gs['webhook_last']['res']['files'])): ?> · <?= (int)$gs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$gs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($gs['webhook_last']['res']['files']) ? ', ' . (int)$gs['webhook_last']['res']['files'] . ' FIT' : '' ?><?= !empty($gs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($gs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
               <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
-              <p class="mt-1 text-[11px] text-muted-foreground break-all">URL à enregistrer dans le portail Garmin sur <b>tous</b> les endpoints push — <b>y compris « Activity Files » et « Activity Details »</b> (c'est eux qui livrent le fichier .FIT analysé) : <code class="rounded bg-muted px-1" id="garminWebhookUri"><?= h(garmin_webhook_uri()) ?></code></p>
+              <p class="mt-1 text-[11px] text-muted-foreground break-all">URL à enregistrer dans le portail Garmin sur <b>tous</b> les endpoints push — <b>y compris « Activity Files », « Activity Details » et « Manual Activities »</b> : <code class="rounded bg-muted px-1" id="garminWebhookUri"><?= h(garmin_redirect_uri_url_base()) ?>/garmin_webhook.php</code> — <b>sans ?token=</b> : le portail supprime les paramètres de requête à l'enregistrement, l'authentification des push se fait par la signature officielle Garmin (X-Garmin-Signature).</p>
               <?php else: ?>
               <p class="mt-1 text-[11px] text-muted-foreground">Important : aucun réglage de ton côté. Garde simplement ta montre synchronisée avec Garmin Connect — TRQ est notifié automatiquement.</p>
               <?php endif; ?>
@@ -8686,7 +8686,7 @@ if ($p === 'settings') {
               <li>Clés développeur Garmin : <?= $gs['configured'] ? '✓ configurées' : 'à renseigner ci-dessus' ?></li>
               <li>Liaison du compte : <?= $gs['connected'] ? '✓ connecté' : 'pas encore liée' ?></li>
               <li>URL de rappel OAuth à enregistrer chez Garmin : <code class="rounded bg-muted px-1"><?= h(garmin_redirect_uri()) ?></code> (OAuth 2.0 + PKCE)</li>
-              <li>URL de rappel webhook push (tous les endpoints) : <code class="rounded bg-muted px-1">garmin_webhook.php?token=…</code> — Garmin pousse, TRQ importe et répond ACK.</li>
+              <li>URL de rappel webhook push (tous les endpoints) : <code class="rounded bg-muted px-1">garmin_webhook.php</code> (sans paramètre — le portail strip le ?token= ; auth par signature X-Garmin-Signature) — Garmin pousse, TRQ importe et répond ACK.</li>
               <li>Envoi des séances : Training API (<code>apis.garmin.com/training-api</code>) — en cas d'erreur, le détail est affiché dans la ligne « Envoyer » ci-dessus.</li>
             </ul>
           </details>

@@ -46,33 +46,52 @@ $raw = (string)file_get_contents('php://input');
 if (trim($raw) === '') garmin_wh_fail(400, 'Corps vide.');
 
 /* IMPORTANT : aucun cfg()/db() ici — pas de session.
-   Authentification = token secret dans l'URL. Deux cas :
-     - jeton GLOBAL d'application (app_cfg d'auth.sqlite) : la base utilisateur est résolue
-       via le userId du payload (Garmin l'envoie toujours) ;
-     - jeton PAR UTILISATEUR (installations existantes) : scanné comme avant. */
+   Authentification, par ordre de priorité :
+     1. signature officielle des push Garmin : HMAC-SHA1 du corps avec le client_secret
+        (en-tête X-Garmin-Signature) — c'est LA méthode du portail, qui SUPPRIME le ?token= de l'URL
+        enregistrée (les paramètres de requête ne survivent pas à la sauvegarde) ;
+     2. jeton GLOBAL d'application dans l'URL (app_cfg d'auth.sqlite) : base résolue via userId du payload ;
+     3. jeton PAR UTILISATEUR (installations existantes) : scanné comme avant. */
+function garmin_wh_user_id(array $j): string {
+    $guserId = (string)($j['userId'] ?? '');
+    /* Activity API 2.1 : le userId est placé DANS chaque résumé, pas à la racine du push
+       (ex. {"activityFiles":[{"userId":…,…}]}) — on le cherche donc aussi dans les listes connues. */
+    if ($guserId === '') {
+        foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
+            if (!empty($j[$lk][0]['userId'])) { $guserId = (string)$j[$lk][0]['userId']; break; }
+        }
+    }
+    if ($guserId === '' && isset($j[0]) && is_array($j[0])) $guserId = (string)($j[0]['userId'] ?? '');
+    return $guserId;
+}
+
 $tok = trim((string)($_GET['token'] ?? ''));
 $pdo = null;
 $gtok = trim((string)gcfg('garmin_webhook_token', ''));
 if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
     $j = json_decode($raw, true);
-    $guserId = '';
-    if (is_array($j)) {
-        $guserId = (string)($j['userId'] ?? '');
-        /* Activity API 2.1 : le userId est placé DANS chaque résumé, pas à la racine du push
-           (ex. {"activityFiles":[{"userId":…,…}]}) — on le cherche donc aussi dans les listes connues. */
-        if ($guserId === '') {
-            foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
-                if (!empty($j[$lk][0]['userId'])) { $guserId = (string)$j[$lk][0]['userId']; break; }
-            }
-        }
-        if ($guserId === '' && isset($j[0]) && is_array($j[0])) $guserId = (string)($j[0]['userId'] ?? '');
-    }
+    $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
     if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
     $pdo = garmin_find_db($guserId);
     if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
 } else {
     $pdo = garmin_db_for_webhook_token($tok);
-    if (!$pdo) garmin_wh_fail(403, 'Token de webhook invalide.');
+    if (!$pdo) {
+        /* Push officiel du portail : pas de token dans l'URL → signature HMAC-SHA1 du corps (client_secret). */
+        $sig = trim((string)($_SERVER['HTTP_X_GARMIN_SIGNATURE'] ?? ''));
+        $secret = '';
+        try { [, $secret] = garmin_client_creds(); } catch (Throwable $e) {}
+        $expected = $secret !== '' ? base64_encode(hash_hmac('sha1', $raw, $secret, true)) : '';
+        $got = preg_replace('~^HMAC-SHA1\s*~i', '', $sig);
+        if ($expected === '' || $got === null || !hash_equals($expected, trim($got))) {
+            garmin_wh_fail(403, $sig !== '' ? 'Signature Garmin invalide.' : 'Token de webhook invalide (et aucune signature Garmin — push non authentifié).');
+        }
+        $j = json_decode($raw, true);
+        $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
+        if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
+        $pdo = garmin_find_db($guserId);
+        if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
+    }
 }
 
 /* Contrôle additionnel : client-id exposé par Garmin dans les en-têtes du push (réglage global) */
