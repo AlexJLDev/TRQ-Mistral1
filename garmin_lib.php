@@ -124,13 +124,15 @@ function garmin_pkce_verifier(): string {
     return '';
 }
 
-/** URL de rappel OAuth à enregistrer chez Garmin : <origine de l'app>/oauth_garmin.php */
+/** URL de rappel OAuth à enregistrer chez Garmin : <origine de l'app>/oauth_garmin.php (gère les installs en sous-dossier, ex. /trq/). */
 function garmin_redirect_uri(): string {
     $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || (string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'
         || (string)cfg('trust_proxy', '0') === '1';           // hébergé derrière un proxy (LWS, InfinityFree…)
     $host = (string)($_SERVER['HTTP_HOST'] ?? 'localhost');
-    return ($https ? 'https' : 'http') . '://' . $host . '/oauth_garmin.php';
+    $dir = rtrim(str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/'))), '/');   // '/trq' en MAMP, '' à la racine
+    if ($dir === '.' || $dir === '/') $dir = '';
+    return ($https ? 'https' : 'http') . '://' . $host . $dir . '/oauth_garmin.php';
 }
 
 /** Base d'URL sans le nom de fichier OAuth (pour construire l'URL du webhook). */
