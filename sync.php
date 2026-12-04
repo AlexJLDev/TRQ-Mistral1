@@ -455,6 +455,10 @@ try {
         /* Vérifie les permissions consenties + récupère le userId Garmin + sonde les chemins Training API (diagnostic RouteFailed). */
         if (!garmin_status()['configured']) throw new RuntimeException("Garmin : renseignez d'abord client_id et client_secret dans les Paramètres.");
         $p = garmin_permissions();
+        /* userId encore inconnu → résolution auto via backfill (le token de session est frais, refresh inclus). */
+        if ((string)cfg('garmin_user_id', '') === '') {
+            try { $bf = garmin_backfill_activities(7); $p['user_id'] = (string)($bf['user_id'] ?? ''); } catch (Throwable $be) {}
+        }
         try { $probe = garmin_probe_training(); } catch (Throwable $pe) { $probe = ['erreur' => $pe->getMessage()]; }
         echo json_encode(['ok' => true, 'user_id' => $p['user_id'], 'permissions' => $p['permissions'], 'probe' => $probe, 'raw' => $p['raw'] ?? null]);
 
