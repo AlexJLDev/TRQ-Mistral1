@@ -622,6 +622,15 @@ function garmin_diag_log(string $msg): void {
 function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
     if ($label === '') $label = 'compte';
     try {
+        /* D'abord /user/id : l'userId se lit directement avec le token (spec OAuth2 PKCE) — le backfill
+           n'est plus nécessaire pour l'appariement (réservé à l'import historique), et on passe avant
+           les garde-fous du backfill pour ne pas être throttlé. */
+        $uid = garmin_fetch_user_id(garmin_db_setting($pdo, 'garmin_access_token'));
+        if ($uid !== '') {
+            garmin_cfg_set($pdo, 'garmin_user_id', $uid);
+            garmin_diag_log($label . ' : userId ' . substr($uid, 0, 8) . '… récupéré via /user/id — routage direct pour les prochains pushs');
+            return $uid;
+        }
         $last = (int)garmin_db_setting($pdo, 'garmin_backfill_requested_at');
         if ($last !== 0 && time() - $last < 1200) { garmin_diag_log($label . ' : backfill déjà demandé il y a ' . round((time() - $last) / 60) . ' min — en attente du push Garmin'); return ''; }
         $tried = (int)garmin_db_setting($pdo, 'garmin_backfill_tried_at');
@@ -638,6 +647,19 @@ function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
         garmin_diag_log($label . ' : échec backfill — ' . $e->getMessage());
     }
     return '';
+}
+
+/** Récupère l'userId Garmin d'un compte via son token (spec OAuth2 PKCE Garmin : GET /wellness-api/rest/user/id
+    — c'est le même API User ID que dans les pushs, persistant à travers les tokens). Sans token = contexte
+    session (garmin_api utilise le token de l'utilisateur connecté). Résout l'appariement sans push,
+    sans backfill et sans permission supplémentaire. */
+function garmin_fetch_user_id(string $tok = ''): string {
+    try {
+        $j = $tok === ''
+            ? garmin_api('GET', '/wellness-api/rest/user/id')
+            : garmin_http_raw('GET', GARMIN_API_BASE . '/wellness-api/rest/user/id', null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
+        return is_array($j) ? trim((string)($j['userId'] ?? ($j['apiUserId'] ?? ($j['id'] ?? '')))) : '';
+    } catch (Throwable $e) { return ''; }
 }
 
 /** Sonde d'appariement par DONNÉES (push direct, doc §4.1 : le push contient les résumés complets
@@ -756,6 +778,15 @@ function garmin_find_db_or_adopt(string $guserId): ?PDO {
         return $unknown[0]['pdo'];
     }
     if (count($unknown) > 1) {     // plusieurs comptes sans ID connu : appariement automatique
+        /* -1) /user/id : l'userId de chaque compte se lit directement avec son token (spec OAuth2 PKCE)
+               → stocké pour toujours + push en cours routé immédiatement si match. */
+        foreach ($unknown as $c) {
+            $uid = garmin_fetch_user_id(garmin_db_setting($c['pdo'], 'garmin_access_token'));
+            if ($uid === '') continue;
+            try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $uid); } catch (Throwable $e) {}
+            garmin_diag_log($c['label'] . ' : userId ' . substr($uid, 0, 8) . '… récupéré via /user/id');
+            if (hash_equals($uid, $guserId)) return $c['pdo'];
+        }
         /* 0) Sonde par données : les résumés du push ne peuvent venir que du bon compte — pull API
               standard (activités de chaque compte avec son token), marche pour les push directs
               (nouvelles activités) sans dépendre du backfill/HISTORICAL_DATA_EXPORT. */

@@ -80,8 +80,9 @@ if (isset($_GET['code'])) {
         cfg_set('garmin_linked_at', (string)time());
         /* userId + permissions consenties (non bloquant si l'endpoint n'est pas encore actif côté Starter) */
         try { garmin_permissions(); } catch (Throwable $pe) { try { cfg_set('garmin_permissions', json_encode(['err' => $pe->getMessage()], JSON_UNESCAPED_UNICODE)); } catch (Throwable $pe2) {} }
-        /* userId Garmin : /user/permissions ne le renvoie plus → résolu automatiquement via backfill 7 j
-           (le userId du compte connecté est dans la réponse) + import des séances des 7 derniers jours. */
+        /* userId Garmin : /user/permissions ne le renvoie plus → lu via GET /wellness-api/rest/user/id
+           (spec OAuth2 PKCE, avec le token du compte) + import des séances des 7 derniers jours. */
+        try { $u = garmin_fetch_user_id(); if ($u !== '') cfg_set('garmin_user_id', $u); } catch (Throwable $ue) {}
         try { garmin_backfill_activities(7); } catch (Throwable $be) {}
 
         if ($popupFlag) garmin_popup_page('✓ Connexion Garmin réussie', 'Ton compte Garmin Connect est maintenant lié à TRQ.', '#34d399', true);
