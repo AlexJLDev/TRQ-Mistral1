@@ -8638,6 +8638,16 @@ if ($p === 'settings') {
             </div>
             <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('download') ?> Importer les activités Garmin</p>
+                <p class="text-xs text-muted-foreground">Pull direct des 30 derniers jours (inclut les séances créées manuellement) — utile si les push n'arrivent pas</p>
+                <p class="text-xs text-destructive whitespace-pre-line" id="garminPullMsg"></p>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" class="btn" data-size="sm" id="garminBackfillBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Importer (30 j)</button>
+              </div>
+            </div>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
                 <p class="text-sm font-medium"><?= ico('upload') ?> Envoyer les séances planifiées</p>
                 <p class="text-xs text-muted-foreground">Séances structurées → calendrier Garmin → montre</p>
                 <p class="text-xs text-destructive whitespace-pre-line" id="garminPushMsg"></p>
@@ -8886,6 +8896,18 @@ if ($p === 'settings') {
             el.textContent = txt;
             el.className = 'text-xs whitespace-pre-line ' + (err ? 'text-destructive' : 'text-emerald-600 dark:text-emerald-400');
           }
+          document.getElementById('garminBackfillBtn')?.addEventListener('click', async (ev) => {
+            const b = ev.currentTarget;
+            gmMsg('garminPullMsg', 'import depuis Garmin (30 j)…', false);
+            b.disabled = true;
+            try {
+              const r = await call('garmin_backfill', {days: 30});
+              const res = r.res || {};
+              gmMsg('garminPullMsg', '✓ ' + (res.activities || 0) + ' séance(s) importée(s), ' + (res.skipped || 0) + ' déjà présente(s)' + (res.user_id ? ' — userId ' + res.user_id : '') + ((res.errors || []).length ? ' — erreurs : ' + res.errors.join(' ; ') : ''), false);
+              if (res.user_id || (res.activities || 0) > 0) setTimeout(() => location.reload(), 2000);
+            } catch (e) { gmMsg('garminPullMsg', '✗ ' + e.message, true); }
+            b.disabled = false;
+          });
           const gmTest = document.getElementById('garminTestBtn');
           gmTest?.addEventListener('click', async () => {
             gmMsg('garminPermsTxt', 'vérification…', false);

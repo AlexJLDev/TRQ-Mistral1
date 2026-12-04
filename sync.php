@@ -428,6 +428,12 @@ try {
         $res = zepp_sync_all($days);
         echo json_encode(['ok' => true, 'res' => $res]);
 
+    } elseif ($action === 'garmin_backfill') {
+        /* Pull des activités Garmin (30 j max) — inclut les activités manuelles + récupère le userId. */
+        if (!garmin_status()['connected']) throw new RuntimeException('Garmin : compte non connecté.');
+        $res = garmin_backfill_activities(max(1, min(30, (int)($_POST['days'] ?? 30))));
+        echo json_encode(['ok' => true, 'res' => $res]);
+
     } elseif ($action === 'garmin_test') {
         /* Vérifie les permissions consenties + récupère le userId Garmin + sonde les chemins Training API (diagnostic RouteFailed). */
         if (!garmin_status()['configured']) throw new RuntimeException("Garmin : renseignez d'abord client_id et client_secret dans les Paramètres.");

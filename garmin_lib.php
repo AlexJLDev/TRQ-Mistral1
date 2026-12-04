@@ -328,6 +328,25 @@ function garmin_probe_training(): array {
     return $out;
 }
 
+/** Pull (backfill) des activités Garmin des $days derniers jours — POST /wellness-api/rest/backfill/activities.
+    Récupère AUSSI les activités créées manuellement dans Garmin Connect (même si l'endpoint push « Manual Activities »
+    n'est pas activé dans le portail) et mémorise le userId (absent de /user/permissions chez certains comptes). */
+function garmin_backfill_activities(int $days = 30): array {
+    $days = max(1, min(30, $days));
+    $j = garmin_api('POST', '/wellness-api/rest/backfill/activities', [
+        'summaryStartTimeInSeconds' => time() - $days * 86400,
+        'summaryEndTimeInSeconds'   => time(),
+    ]);
+    $items = is_array($j) ? array_values(array_filter($j, 'is_array')) : [];
+    $res = ['activities' => 0, 'skipped' => 0, 'errors' => [], 'user_id' => ''];
+    if (!$items) return $res;
+    $uid = (string)($items[0]['userId'] ?? '');
+    if ($uid !== '' && $uid !== (string)cfg('garmin_user_id', '')) cfg_set('garmin_user_id', $uid);
+    $res['user_id'] = $uid;
+    garmin_ingest(db(), $items, 'activity', $res);
+    return $res;
+}
+
 /** Déconnexion : efface toutes les clés Garmin de la base de l'utilisateur. */
 function garmin_disconnect(): void {
     db()->prepare('DELETE FROM settings WHERE k LIKE ?')->execute(['garmin_%']);
