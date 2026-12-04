@@ -96,12 +96,46 @@ function garmin_wh_user_id(array $j): string {
     /* Activity API 2.1 : le userId est placé DANS chaque résumé, pas à la racine du push
        (ex. {"activityFiles":[{"userId":…,…}]}) — on le cherche donc aussi dans les listes connues. */
     if ($guserId === '') {
-        foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
+        foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs', 'deregistrations'] as $lk) {
             if (!empty($j[$lk][0]['userId'])) { $guserId = (string)$j[$lk][0]['userId']; break; }
         }
     }
     if ($guserId === '' && isset($j[0]) && is_array($j[0])) $guserId = (string)($j[0]['userId'] ?? '');
     return $guserId;
+}
+
+/* Notification de DÉRÉGISTRATION (doc §8.2 : items {userId, deregisterTimeInSeconds} SANS callbackURL —
+   c'est le payload sans userId détectable avant ajout de la liste « deregistrations » au scan) :
+   l'utilisateur a révoqué l'app côté Garmin → on déconnecte le compte TRQ correspondant
+   (suppression des réglages garmin_% : tokens, userId, journal…) et on ACK 200. */
+function garmin_wh_is_dereg(array $j): bool {
+    return !empty($j['deregistrations']) && is_array($j['deregistrations']);
+}
+
+function garmin_wh_handle_dereg(array $j): void {
+    $uids = [];
+    foreach ($j['deregistrations'] as $d) {
+        $u = is_array($d) ? trim((string)($d['userId'] ?? '')) : '';
+        if ($u !== '') $uids[] = $u;
+    }
+    foreach ($uids ?: [''] as $u) {
+        $db = $u === '' ? null : garmin_find_db($u);
+        try {
+            if ($db) $db->exec("DELETE FROM settings WHERE k LIKE 'garmin_%'");
+        } catch (Throwable $e) {}
+        garmin_wh_ring('dérégistration Garmin — ' . ($db ? 'compte TRQ déconnecté' : 'aucun compte TRQ lié'), ['uid' => $u === '' ? '?' : substr($u, 0, 8) . '…']);
+    }
+    echo json_encode(['response' => 'ACKNOWLEDGED', 'deregistration' => true]);
+    exit;
+}
+
+/* Filet de sécurité : JSON valide mais aucun type connu (ni userId, ni callbackURL, ni liste connue).
+   ACK 200 : un non-200 serait retenté chaque heure pendant 7 j (doc §8) pour un payload
+   qu'on ne saura de toute façon jamais traiter. */
+function garmin_wh_ack_unknown(array $j): void {
+    garmin_wh_ring('type de payload non reconnu — ACK', ['msg' => 'clés : ' . implode(', ', array_slice(array_keys($j), 0, 8))]);
+    echo json_encode(['response' => 'ACKNOWLEDGED', 'unknown' => true]);
+    exit;
 }
 
 /* Un ping (doc §8.2) contient des callbackURL — exposée à garmin_find_db_or_adopt pour la sonde
@@ -120,8 +154,13 @@ $pdo = null;
 $gtok = trim((string)gcfg('garmin_webhook_token', ''));
 if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
     $j = $j0;
-    $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
-    if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
+    if (is_array($j)) {
+        if (garmin_wh_is_dereg($j)) garmin_wh_handle_dereg($j);
+        $guserId = garmin_wh_user_id($j);
+        if ($guserId === '') garmin_wh_ack_unknown($j);
+    } else {
+        garmin_wh_fail(400, 'Payload JSON invalide.');
+    }
     $pdo = garmin_find_db_or_adopt($guserId);
     if (!$pdo) {
         garmin_wh_pending_uid($guserId);
@@ -135,8 +174,13 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
            paramètres de l'URL) et PAS de signature — auth = URL déclarée + plages IP Garmin.
            On accepte le push si JSON valide avec userId ; l'IP source est journalisée. */
         $j = $j0;
-        $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
-        if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
+        if (is_array($j)) {
+            if (garmin_wh_is_dereg($j)) garmin_wh_handle_dereg($j);
+            $guserId = garmin_wh_user_id($j);
+            if ($guserId === '') garmin_wh_ack_unknown($j);
+        } else {
+            garmin_wh_fail(400, 'Payload JSON invalide.');
+        }
         garmin_wh_ring('push sans token/signature — accepté (userId ' . substr($guserId, 0, 8) . '…)');
         $pdo = garmin_find_db_or_adopt($guserId);
         if (!$pdo) {
