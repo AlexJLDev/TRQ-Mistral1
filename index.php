@@ -8653,7 +8653,7 @@ if ($p === 'settings') {
                 <p class="text-sm font-medium"><?= ico('key') ?> Autorisations Garmin</p>
                 <p class="text-xs text-muted-foreground" id="garminPermsTxt"><?= !empty($gs['permissions']) && empty($gs['permissions']['err']) ? h(implode(' · ', array_map('strval', $gs['permissions']))) : 'non encore vérifiées' ?></p>
               </div>
-              <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="garminTestBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Vérifier</button>
+              <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="garminTestBtn" <?= $gs['configured'] ? '' : 'disabled' ?>>Tester la connexion</button>
             </div>
             <?php endif; ?>
           </div>
@@ -9162,7 +9162,7 @@ if ($p === 'settings') {
       const h = location.hash;
       if (h.indexOf('#connexion') === 0 || new URLSearchParams(location.search).has('garmin')) {
         stTab('connexions');
-        const tgt = document.querySelector(h) || document.getElementById('connexions');
+        const tgt = (h !== '' ? document.querySelector(h) : null) || document.getElementById('connexions');
         setTimeout(() => { try { tgt.scrollIntoView({behavior: 'smooth'}); } catch (e) {} }, 60);
       } else {
         stTab('params');
