@@ -649,17 +649,20 @@ function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
 function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
     $items = $GLOBALS['garmin_wh_push_summaries'] ?? [];
     $sids = [];
+    $starts = [];      // matching par horodatage quand le type poussé n'a pas de summaryId
     $minStart = 0;
     $keys = [];
     foreach ($items as $it) {
-        if (empty($it['sid'])) continue;
-        $sids[$it['sid']] = true;
         $keys[$it['key'] ?? ''] = true;
-        if (!empty($it['start']) && ($minStart === 0 || $it['start'] < $minStart)) $minStart = (int)$it['start'];
+        if (!empty($it['sid'])) $sids[$it['sid']] = true;
+        if (!empty($it['start'])) {
+            $starts[(int)$it['start']] = true;
+            if ($minStart === 0 || $it['start'] < $minStart) $minStart = (int)$it['start'];
+        }
     }
-    if (!$sids) {
-        $keys = implode(', ', array_unique(array_filter(array_map(fn ($it) => (string)($it['key'] ?? '?'), $items))));
-        garmin_diag_log('sonde données ignorée — aucun summaryId dans le push (clés : ' . ($keys !== '' ? $keys : 'aucune liste') . ')');
+    if (!$sids && !$starts) {
+        $kl = implode(', ', array_unique(array_filter(array_map(fn ($it) => (string)($it['key'] ?? '?'), $items))));
+        garmin_diag_log('sonde données ignorée — aucun summaryId ni horodatage dans le push (clés : ' . ($kl !== '' ? $kl : 'aucune liste') . ')');
         return null;
     }
     /* Clés push → endpoints pull Garmin ; les endpoints « activités » prennent des params upload*,
@@ -680,13 +683,20 @@ function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
         $tok = garmin_db_setting($c['pdo'], 'garmin_access_token');
         if ($tok === '') continue;
         $seen = [];
+        $seenStarts = [];
         foreach ($eps as $k => $ep) {
             $params = in_array($k, $activityKeys, true)
                 ? ['uploadStartTimeInSeconds' => $from, 'uploadEndTimeInSeconds' => $to]
                 : ['summaryStartTimeInSeconds' => $from, 'summaryEndTimeInSeconds' => $to];
             try {
                 $j = garmin_http_raw('GET', GARMIN_API_BASE . $ep . '?' . http_build_query($params), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
-                foreach ((array)$j as $s) { $sid = (string)($s['summaryId'] ?? ''); if ($sid !== '') $seen[$sid] = true; }
+                foreach ((array)$j as $s) {
+                    if (!is_array($s)) continue;
+                    $sid = (string)($s['summaryId'] ?? '');
+                    if ($sid !== '') $seen[$sid] = true;
+                    $st = (int)($s['startTimeInSeconds'] ?? ($s['summary']['startTimeInSeconds'] ?? ($s['summaryStartTimeInSeconds'] ?? 0)));
+                    if ($st > 0) $seenStarts[] = $st;
+                }
             } catch (Throwable $e) { garmin_diag_log($c['label'] . ' : sonde données ' . $ep . ' — ' . $e->getMessage()); }
         }
         if ($hit = array_intersect_key($seen, $sids)) {
@@ -694,7 +704,19 @@ function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
             garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde données — summaryId ' . array_key_first($hit) . ' trouvé dans ses données)');
             return $c['pdo'];
         }
-        garmin_diag_log($c['label'] . ' : sonde données — ' . count($seen) . ' résumé(s) pull, aucun des ' . count($sids) . ' du push');
+        /* Fallback sans summaryId : les horodatages de départ des items poussés existent-ils
+           (±3 min) dans les données pull de CE compte ? Deux comptes n'ont pas leurs séances
+           / nuits / jours qui démarrent à la même seconde. */
+        $tHits = 0;
+        foreach (array_keys($starts) as $st) {
+            foreach ($seenStarts as $ps) { if (abs($ps - $st) <= 180) { $tHits++; break; } }
+        }
+        if ($tHits > 0 && $tHits === count($starts)) {
+            try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
+            garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde données — horodatages ' . $tHits . '/' . count($starts) . ' trouvés dans ses données)');
+            return $c['pdo'];
+        }
+        garmin_diag_log($c['label'] . ' : sonde données — ' . count($seen) . ' résumé(s) pull, aucun des ' . max(count($sids), count($starts)) . ' du push');
     }
     return null;
 }
@@ -1235,11 +1257,12 @@ function garmin_http_code(string $method, string $url, array $headers, int $time
     return $code;
 }
 
-/** Le payload est un ping (doc §8.2) : listes d'items {userId, callbackURL} sans summaryId —
-    les données réelles doivent être récupérées en rappelant la callbackURL (Ping/Pull). */
+/** Le payload est un ping (doc §8.2) : items {userId, callbackURL} — les données réelles doivent être
+    récupérées en rappelant la callbackURL (Ping/Pull). Scan GÉNÉRIQUE : les types de résumés évoluent
+    (stressDetails…) et un ping non reconnu serait rejeté 403 au lieu d'être ACK (retry horaire 7 j). */
 function garmin_payload_is_ping(array $j): bool {
-    foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
-        if (!empty($j[$lk][0]['callbackURL'])) return true;
+    foreach ($j as $v) {
+        if (is_array($v) && !empty($v[0]['callbackURL'])) return true;
     }
     return false;
 }

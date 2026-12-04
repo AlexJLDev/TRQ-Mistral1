@@ -150,11 +150,12 @@ if (is_array($j0)) {
 }
 $isPing = is_array($j0) && garmin_payload_is_ping($j0);
 
-/* Résumés complets contenus dans un push direct (summaryId + startTime) — exposés à
+/* Résumés contenus dans un push direct (summaryId et/ou horodatage de départ) — exposés à
    garmin_probe_push_owner : retrouvés via l'API pull dans les données d'un seul compte connecté →
-   appariement déterministe sans backfill. Scan GÉNÉRIQUE de toutes les listes du payload :
-   les types de résumés évoluent (stressDetails, epochs…) et chaque item porte sa clé d'origine
-   pour interroger le bon endpoint pull. */
+   appariement déterministe sans backfill. Scan GÉNÉRIQUE de toutes les listes du payload, avec ou
+   sans summaryId (les types wellness récents s'en passent) : la clé d'origine sert à interroger le
+   bon endpoint pull, l'horodatage (startTimeInSeconds, summaryStartTimeInSeconds ou calendarDate)
+   au matching par donnée. */
 $GLOBALS['garmin_wh_push_summaries'] = [];
 if (is_array($j0)) {
     foreach ($j0 as $pk => $v) {
@@ -162,8 +163,13 @@ if (is_array($j0)) {
         foreach ($v as $it) {
             if (!is_array($it)) continue;
             $sid = (string)($it['summaryId'] ?? '');
-            if ($sid === '') continue;
-            $GLOBALS['garmin_wh_push_summaries'][] = ['sid' => $sid, 'start' => (int)($it['startTimeInSeconds'] ?? ($it['summary']['startTimeInSeconds'] ?? 0)), 'key' => (string)$pk];
+            $start = (int)($it['startTimeInSeconds']
+                ?? ($it['summary']['startTimeInSeconds'] ?? 0)
+                ?: (int)($it['summaryStartTimeInSeconds']
+                    ?? ($it['summary']['summaryStartTimeInSeconds'] ?? 0)
+                    ?: (isset($it['calendarDate']) ? (int)strtotime((string)$it['calendarDate'] . ' 12:00:00') : 0)));
+            if ($sid === '' && $start === 0) continue;
+            $GLOBALS['garmin_wh_push_summaries'][] = ['sid' => $sid, 'start' => $start, 'key' => (string)$pk];
         }
     }
 }
