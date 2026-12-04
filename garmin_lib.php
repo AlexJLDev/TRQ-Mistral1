@@ -588,6 +588,19 @@ function garmin_find_db(string $guserId): ?PDO {
     return null;
 }
 
+/** Comme garmin_find_db, mais si AUCUNE base ne connaît encore ce userId (1er push — œuf/poule :
+    /user/permissions ne renvoie plus l'userId dans le programme OAuth 2.0), adopte l'unique base
+    utilisateur existante (installation mono-utilisateur) et y mémorise l'ID. */
+function garmin_find_db_or_adopt(string $guserId): ?PDO {
+    $found = garmin_find_db($guserId);
+    if ($found) return $found;
+    $cands = array_values(array_filter(array_merge(glob(data_dir() . '/users/u*.sqlite') ?: [], is_file(data_dir() . '/app.sqlite') ? [data_dir() . '/app.sqlite'] : [])));
+    if (count($cands) !== 1) return null;
+    $pdo = garmin_open_db($cands[0]);
+    if ($pdo) { try { garmin_cfg_set($pdo, 'garmin_user_id', $guserId); } catch (Throwable $e) {} }
+    return $pdo;
+}
+
 /** Répartit une liste de résumés push (activities / dailies / sleeps / hrvs…) dans la base. */
 function garmin_ingest(PDO $pdo, array $items, string $type, array &$res): void {
     foreach ($items as $it) {

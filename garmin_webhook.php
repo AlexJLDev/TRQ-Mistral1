@@ -89,7 +89,7 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
     $j = json_decode($raw, true);
     $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
     if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
-    $pdo = garmin_find_db($guserId);
+    $pdo = garmin_find_db_or_adopt($guserId);
     if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
 } else {
     $pdo = garmin_db_for_webhook_token($tok);
@@ -106,7 +106,7 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
         $j = json_decode($raw, true);
         $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
         if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
-        $pdo = garmin_find_db($guserId);
+        $pdo = garmin_find_db_or_adopt($guserId);
         if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
     }
 }
