@@ -57,6 +57,7 @@ $titles = ['login' => 'Connexion', 'register' => 'Créer un compte', 'forgot' =>
 $csrf = csrf_token();
 $minPw = max(8, (int)trq_config('min_password'));
 function f_old(array $o, string $k): string { return htmlspecialchars($o[$k] ?? '', ENT_QUOTES, 'UTF-8'); }
+if (!headers_sent()) header('Cache-Control: no-store, must-revalidate');
 ?><!doctype html>
 <html lang="<?= h(trq_lang()) ?>">
 <head>
