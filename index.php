@@ -2524,6 +2524,7 @@ if ($p === 'activity') {
           </button>
           <?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?>
           <?= sport_badge($a['sport'], $a['type']) ?>
+          <?php if (($a['source'] ?? '') === 'manual'): ?><span class="badge" data-variant="secondary" title="Séance saisie à la main depuis le calendrier (sans données montre)"><?= ico('pen') ?> <?= t('Saisie manuelle') ?></span><?php endif ?>
         </div>
       </div>
 
@@ -6088,6 +6089,10 @@ if ($p === 'calendar') {
         } elseif ($pl['date'] < date('Y-m-d')) {
             $out .= '<div class="mt-1.5 rounded bg-red-500/10 px-1.5 py-1 font-medium text-red-600 dark:text-red-400">✗ Non réalisée</div>';
         }
+        /* « Fait sans montre » : saisie manuelle (durée/TSS/notes) pour une séance du jour ou passée non réalisée */
+        if (!$cp && empty($pl['activity_id']) && $pl['date'] <= date('Y-m-d')) {
+            $out .= '<button type="button" class="mt-1 flex w-full items-center justify-center gap-1 rounded border border-dashed border-muted-foreground/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition hover:border-emerald-500/50 hover:text-emerald-600" onclick="planDoneOpen(' . (int)$pl['id'] . ', ' . (int)round(((int)$pl['duration']) / 60) . ', ' . round((float)$pl['tss']) . ', ' . h(json_encode((string)$pl['title'], JSON_UNESCAPED_UNICODE)) . ')" title="Marquer comme faite (saisie manuelle — sans données montre)">' . ico('check', 'inline-block size-3 shrink-0 align-[-1px]') . ' ' . t('Fait sans montre') . '</button>';
+        }
         return $out . '</div>';
     };
 
@@ -6353,6 +6358,44 @@ if ($p === 'calendar') {
             <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
           </header>
           <section id="healthBody" class="grid grid-cols-2 gap-2"></section>
+        </div>
+      </dialog>
+
+      <dialog class="dialog" id="modal-plandone"
+              onpointerdown="this.dataset.backdropPress = event.target === this"
+              onclick="if (event.target === this && this.dataset.backdropPress === 'true') this.close()">
+        <div class="w-full sm:max-w-sm">
+          <header class="mb-4 flex items-center justify-between border-b pb-3">
+            <div>
+              <h3 class="text-base font-semibold"><?= t('Séance faite sans montre') ?></h3>
+              <p class="text-xs text-muted-foreground" id="pdTitle"></p>
+            </div>
+            <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
+          </header>
+          <section>
+            <form id="pdForm" class="space-y-3">
+              <input type="hidden" id="pdPlanId">
+              <div class="grid grid-cols-2 gap-3">
+                <div class="field">
+                  <label class="text-xs font-medium"><?= t('Durée (min)') ?></label>
+                  <input class="input text-sm" type="number" id="pdDuration" min="1" max="600" required>
+                </div>
+                <div class="field">
+                  <label class="text-xs font-medium"><?= t('Charge (TSS)') ?></label>
+                  <input class="input text-sm" type="number" id="pdTss" min="0" max="400" step="1">
+                </div>
+              </div>
+              <div class="field">
+                <label class="text-xs font-medium"><?= t('Ressenti / notes (facultatif)') ?></label>
+                <textarea class="textarea text-sm" id="pdNotes" rows="2" maxlength="500" placeholder="<?= h(t('Ex : gainage + gainage, dur mais ok…')) ?>"></textarea>
+              </div>
+              <p class="text-xs text-muted-foreground"><?= t('Ces valeurs alimentent ta charge d\'entraînement et le comparatif prévu vs réalisé.') ?></p>
+              <footer class="flex items-center justify-end gap-2 pt-2 border-t">
+                <button class="btn" data-variant="outline" type="button" onclick="this.closest('dialog').close()"><?= t('Annuler') ?></button>
+                <button class="btn" type="submit" id="pdSubmit"><?= t('Marquer comme faite') ?></button>
+              </footer>
+            </form>
+          </section>
         </div>
       </dialog>
 
@@ -6830,6 +6873,29 @@ if ($p === 'calendar') {
     async function togglePlanRace(id, v) {
       try { await call('plan_race', { id, val: v }); location.reload(); } catch (e) { alert(e.message); }
     }
+    /* ===== Séance faite sans montre : saisie manuelle durée/TSS/notes ===== */
+    function planDoneOpen(planId, durMin, tss, title) {
+      document.getElementById('pdPlanId').value = planId;
+      document.getElementById('pdDuration').value = durMin || '';
+      document.getElementById('pdTss').value = tss || '';
+      document.getElementById('pdNotes').value = '';
+      document.getElementById('pdTitle').textContent = title || '';
+      document.getElementById('modal-plandone').showModal();
+    }
+    document.getElementById('pdForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const b = document.getElementById('pdSubmit');
+      b.disabled = true;
+      try {
+        await call('plan_done', {
+          plan_id: document.getElementById('pdPlanId').value,
+          duration: document.getElementById('pdDuration').value,
+          tss: document.getElementById('pdTss').value,
+          notes: document.getElementById('pdNotes').value,
+        });
+        location.reload();
+      } catch (e) { alert(e.message); b.disabled = false; }
+    });
     async function bankRenameCat(btn) {
       const cat = btn.dataset.cat || '';
       const name = prompt('Nouveau nom de la rubrique :', cat);

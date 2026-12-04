@@ -281,6 +281,26 @@ try {
         db()->prepare('UPDATE planned_workouts SET activity_id=?, cmp_key=NULL, cmp_json=NULL WHERE id=?')->execute([$aid, $pid]);
         echo json_encode(['ok' => true]);
 
+    } elseif ($action === 'plan_done') {
+        /* Séance faite SANS données importées (renforcement, salle, mobilité…) : crée une activité
+           saisie à la main (source=manual) et la lie à la séance planifiée → le calendrier passe
+           « ✓ Réalisée » et le prévu vs réalisé compare durée/TSS saisis vs planifiés. */
+        $pid = (int)($_POST['plan_id'] ?? 0);
+        $st = db()->prepare('SELECT * FROM planned_workouts WHERE id=?'); $st->execute([$pid]);
+        $pl = $st->fetch();
+        if (!$pl) throw new RuntimeException(t('Séance planifiée introuvable.'));
+        if (!empty($pl['activity_id'])) throw new RuntimeException(t('Cette séance est déjà liée à une sortie.'));
+        $dur = max(60, (int)($_POST['duration'] ?? 0) > 0 ? (int)$_POST['duration'] * 60 : (int)$pl['duration']);
+        $tss = (float)($_POST['tss'] ?? 0) > 0 ? (float)$_POST['tss'] : (float)$pl['tss'];
+        $notes = trim((string)($_POST['notes'] ?? ''));
+        $aid = 'm-' . $pid . '-' . time();
+        $day = substr((string)$pl['date'], 0, 10);
+        db()->prepare('INSERT INTO activities(id, date, type, sport, name, duration, tss, tss_type, notes, source) VALUES (?,?,?,?,?,?,?,?,?,?)')
+            ->execute([$aid, $day . 'T12:00:00Z', 'workout', (string)$pl['sport'], (string)$pl['title'], $dur,
+                       $tss, (string)($pl['tss_type'] ?? 'power'), $notes !== '' ? $notes : null, 'manual']);
+        db()->prepare('UPDATE planned_workouts SET activity_id=?, cmp_key=NULL, cmp_json=NULL WHERE id=?')->execute([$aid, $pid]);
+        echo json_encode(['ok' => true, 'activity_id' => $aid]);
+
     } elseif ($action === 'plan_unlink') {
         db()->prepare('UPDATE planned_workouts SET activity_id=NULL, cmp_key=NULL, cmp_json=NULL WHERE id=?')->execute([(int)($_POST['plan_id'] ?? 0)]);
         echo json_encode(['ok' => true]);

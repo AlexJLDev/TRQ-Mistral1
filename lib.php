@@ -188,6 +188,7 @@ function db(): PDO {
         if (!in_array('name_custom', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN name_custom INTEGER DEFAULT 0");
         if (!in_array('notes', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN notes TEXT");
         if (!in_array('is_race', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN is_race INTEGER DEFAULT 0");
+        if (!in_array('source', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN source TEXT");
         $pcols = array_column($pdo->query("PRAGMA table_info(planned_workouts)")->fetchAll(), 'name');
         foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT', 'is_race' => 'INTEGER DEFAULT 0'] as $c => $t)
             if (!in_array($c, $pcols, true)) $pdo->exec("ALTER TABLE planned_workouts ADD COLUMN $c $t");
