@@ -23,11 +23,24 @@ header('Content-Type: application/json');
 while (ob_get_level() > 0) ob_end_clean();
 
 function garmin_wh_fail(int $code, string $msg): void {
+    /* Tout rejet est journalisé (config globale) : visible dans « Dernière réception » de la carte Garmin. */
+    try { gcfg_set('garmin_webhook_last', json_encode(['when' => time(), 'error' => 'HTTP ' . $code . ' — ' . $msg], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
     http_response_code($code);
     echo json_encode(['ok' => false, 'error' => $msg]);
     exit;
 }
 
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    /* Auto-test navigateur : ouvrir l'URL du webhook (token inclus) sans POST.
+       "version":2 prouve aussi que le code déployé est à jour. */
+    $pingTok = trim((string)($_GET['token'] ?? ''));
+    $gtokPing = trim((string)gcfg('garmin_webhook_token', ''));
+    $valid = $gtokPing !== '' && $pingTok !== '' && hash_equals($gtokPing, $pingTok);
+    if (!$valid) { try { $valid = garmin_db_for_webhook_token($pingTok) !== null; } catch (Throwable $e) {} }
+    http_response_code($valid ? 200 : 403);
+    echo json_encode(['ok' => $valid, 'token' => $valid ? 'valide' : 'invalide', 'endpoint' => 'garmin_webhook', 'version' => 2]);
+    exit;
+}
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') garmin_wh_fail(405, 'POST requis.');
 $raw = (string)file_get_contents('php://input');
 if (trim($raw) === '') garmin_wh_fail(400, 'Corps vide.');
@@ -54,11 +67,7 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
         }
         if ($guserId === '' && isset($j[0]) && is_array($j[0])) $guserId = (string)($j[0]['userId'] ?? '');
     }
-    if ($guserId === '') {
-        /* Journalisé même en rejet : la carte Paramètres (Dernière réception) doit montrer que Garmin pousse. */
-        try { gcfg_set('garmin_webhook_last', json_encode(['when' => time(), 'error' => 'Payload sans userId (racine ni résumés)'], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
-        garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
-    }
+    if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
     $pdo = garmin_find_db($guserId);
     if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
 } else {
