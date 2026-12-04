@@ -439,7 +439,7 @@ try {
         if (!garmin_status()['configured']) throw new RuntimeException("Garmin : renseignez d'abord client_id et client_secret dans les Paramètres.");
         $p = garmin_permissions();
         try { $probe = garmin_probe_training(); } catch (Throwable $pe) { $probe = ['erreur' => $pe->getMessage()]; }
-        echo json_encode(['ok' => true, 'user_id' => $p['user_id'], 'permissions' => $p['permissions'], 'probe' => $probe]);
+        echo json_encode(['ok' => true, 'user_id' => $p['user_id'], 'permissions' => $p['permissions'], 'probe' => $probe, 'raw' => $p['raw'] ?? null]);
 
     } elseif ($action === 'garmin_push') {
         /* Pousse les séances planifiées STRUCTURÉES vers Garmin Connect (Training API v2).

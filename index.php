@@ -8934,6 +8934,9 @@ if ($p === 'settings') {
               if (r.probe && typeof r.probe === 'object') {
                 txt += '\n\nSonde Training API :\n' + Object.keys(r.probe).map(k => k + ' → ' + r.probe[k]).join('\n');
               }
+              if (!r.user_id && r.raw) {
+                txt += '\n\nRéponse brute /user/permissions :\n' + JSON.stringify(r.raw);
+              }
               gmMsg('garminPermsTxt', txt, false);
             } catch (e) { gmMsg('garminPermsTxt', '✗ ' + e.message, true); }
           });
