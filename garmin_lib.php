@@ -676,44 +676,54 @@ function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
         else $eps[$k] = '/wellness-api/rest/' . (in_array($k, ['activities', 'activityDetails', 'activityFiles', 'manuallyUpdatedActivities', 'moveIQActivities', 'manualActivities'], true) ? $k : strtolower($k));   // type inconnu : essai best-effort, 404 ignoré
     }
     if (!$eps) $eps['activities'] = '/wellness-api/rest/activities';
-    $from = ($minStart ?: time()) - 7 * 86400;
-    $to = time() + 3600;
-    $params = ['uploadStartTimeInSeconds' => $from, 'uploadEndTimeInSeconds' => $to];
+    /* Fenêtres pull glissantes : Garmin limite chaque appel à 86 400 s (24 h, « time range exceeds
+       the maximum of 86400 seconds ») — on balaye les 3 derniers jours par tranches de ~23,9 h.
+       Le moment d'upload des données poussées est inconnu (retry horaire jusqu'à 7 j), d'où le balayage. */
+    $span = 86000;
+    $windows = [];
+    for ($d = 0; $d < 3; $d++) {
+        $t = time() - $d * $span;
+        $windows[] = ['uploadStartTimeInSeconds' => $t - $span, 'uploadEndTimeInSeconds' => $t];
+    }
     foreach ($unknown as $c) {
         $tok = garmin_db_setting($c['pdo'], 'garmin_access_token');
         if ($tok === '') continue;
-        $seen = [];
-        $seenStarts = [];
-        foreach ($eps as $k => $ep) {
-            try {
-                $j = garmin_http_raw('GET', GARMIN_API_BASE . $ep . '?' . http_build_query($params), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
-                foreach ((array)$j as $s) {
-                    if (!is_array($s)) continue;
-                    $sid = (string)($s['summaryId'] ?? '');
-                    if ($sid !== '') $seen[$sid] = true;
-                    $st = (int)($s['startTimeInSeconds'] ?? ($s['summary']['startTimeInSeconds'] ?? ($s['summaryStartTimeInSeconds'] ?? 0)));
-                    if ($st > 0) $seenStarts[] = $st;
-                }
-            } catch (Throwable $e) { garmin_diag_log($c['label'] . ' : sonde données ' . $ep . ' — ' . $e->getMessage()); }
+        $nSeen = 0;
+        foreach ($windows as $params) {
+            $seen = [];
+            $seenStarts = [];
+            foreach ($eps as $k => $ep) {
+                try {
+                    $j = garmin_http_raw('GET', GARMIN_API_BASE . $ep . '?' . http_build_query($params), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
+                    foreach ((array)$j as $s) {
+                        if (!is_array($s)) continue;
+                        $sid = (string)($s['summaryId'] ?? '');
+                        if ($sid !== '') $seen[$sid] = true;
+                        $st = (int)($s['startTimeInSeconds'] ?? ($s['summary']['startTimeInSeconds'] ?? ($s['summaryStartTimeInSeconds'] ?? 0)));
+                        if ($st > 0) $seenStarts[] = $st;
+                    }
+                } catch (Throwable $e) { garmin_diag_log($c['label'] . ' : sonne données ' . $ep . ' — ' . $e->getMessage()); }
+            }
+            $nSeen += count($seen);
+            if ($hit = array_intersect_key($seen, $sids)) {
+                try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
+                garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonne données — summaryId ' . array_key_first($hit) . ' trouvé dans ses données)');
+                return $c['pdo'];
+            }
+            /* Fallback sans summaryId : les horodatages de départ des items poussés existent-ils
+               (±3 min) dans les données pull de CE compte ? Deux comptes n'ont pas leurs séances
+               / nuits / jours qui démarrent à la même seconde. */
+            $tHits = 0;
+            foreach (array_keys($starts) as $st) {
+                foreach ($seenStarts as $ps) { if (abs($ps - $st) <= 180) { $tHits++; break; } }
+            }
+            if ($tHits > 0 && $tHits === count($starts)) {
+                try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
+                garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonne données — horodatages ' . $tHits . '/' . count($starts) . ' trouvés dans ses données)');
+                return $c['pdo'];
+            }
         }
-        if ($hit = array_intersect_key($seen, $sids)) {
-            try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
-            garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde données — summaryId ' . array_key_first($hit) . ' trouvé dans ses données)');
-            return $c['pdo'];
-        }
-        /* Fallback sans summaryId : les horodatages de départ des items poussés existent-ils
-           (±3 min) dans les données pull de CE compte ? Deux comptes n'ont pas leurs séances
-           / nuits / jours qui démarrent à la même seconde. */
-        $tHits = 0;
-        foreach (array_keys($starts) as $st) {
-            foreach ($seenStarts as $ps) { if (abs($ps - $st) <= 180) { $tHits++; break; } }
-        }
-        if ($tHits > 0 && $tHits === count($starts)) {
-            try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
-            garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde données — horodatages ' . $tHits . '/' . count($starts) . ' trouvés dans ses données)');
-            return $c['pdo'];
-        }
-        garmin_diag_log($c['label'] . ' : sonde données — ' . count($seen) . ' résumé(s) pull, aucun des ' . max(count($sids), count($starts)) . ' du push');
+        garmin_diag_log($c['label'] . ' : sonne données — ' . $nSeen . ' résumé(s) pull sur 3 fenêtres 24 h, aucun des ' . max(count($sids), count($starts)) . ' du push');
     }
     return null;
 }
