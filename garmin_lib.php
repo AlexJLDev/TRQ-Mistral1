@@ -644,31 +644,50 @@ function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
     avec summaryId) : on interroge l'API pull de chaque compte connecté avec SON token (permissions
     standard déjà accordées — pas de backfill ni HISTORICAL_DATA_EXPORT requis). Le summaryId du
     push ne peut apparaître que dans les données du compte Garmin qui les a produites → attribution
-    déterministe, même avec plusieurs comptes connectés. */
+    déterministe, même avec plusieurs comptes connectés. Endpoints pull choisis d'après les clés de
+    listes réellement présentes dans le push (types Garmin connus ; inconnu → essai du nom, 404 ignoré). */
 function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
     $items = $GLOBALS['garmin_wh_push_summaries'] ?? [];
     $sids = [];
     $minStart = 0;
+    $keys = [];
     foreach ($items as $it) {
         if (empty($it['sid'])) continue;
         $sids[$it['sid']] = true;
+        $keys[$it['key'] ?? ''] = true;
         if (!empty($it['start']) && ($minStart === 0 || $it['start'] < $minStart)) $minStart = (int)$it['start'];
     }
     if (!$sids) return null;
-    $q = http_build_query(['uploadStartTimeInSeconds' => $minStart - 7 * 86400, 'uploadEndTimeInSeconds' => time() + 3600]);
+    /* Clés push → endpoints pull Garmin ; les endpoints « activités » prennent des params upload*,
+       les endpoints wellness des params summaryStartTime*. */
+    $activityKeys = ['activities', 'activityDetails', 'activityFiles', 'manuallyUpdatedActivities', 'moveIQActivities', 'manualActivities'];
+    $epMap = ['hrvs' => 'hrv', 'hrv' => 'hrv', 'bodyComps' => 'bodycomposition'];
+    $eps = [];
+    foreach (array_keys($keys) as $k) {
+        if ($k === '' || isset($eps[$k])) continue;
+        if (isset($epMap[$k])) $eps[$k] = '/wellness-api/rest/' . $epMap[$k];
+        elseif (in_array($k, $activityKeys, true)) $eps[$k] = '/wellness-api/rest/' . $k;
+        else $eps[$k] = '/wellness-api/rest/' . strtolower($k);   // type inconnu : essai best-effort, 404 ignoré
+    }
+    if (!$eps) $eps['activities'] = '/wellness-api/rest/activities';
+    $from = ($minStart ?: time()) - 7 * 86400;
+    $to = time() + 3600;
     foreach ($unknown as $c) {
         $tok = garmin_db_setting($c['pdo'], 'garmin_access_token');
         if ($tok === '') continue;
         $seen = [];
-        foreach (['/wellness-api/rest/activities', '/wellness-api/rest/manuallyUpdatedActivities', '/wellness-api/rest/activityDetails'] as $ep) {
+        foreach ($eps as $k => $ep) {
+            $params = in_array($k, $activityKeys, true)
+                ? ['uploadStartTimeInSeconds' => $from, 'uploadEndTimeInSeconds' => $to]
+                : ['summaryStartTimeInSeconds' => $from, 'summaryEndTimeInSeconds' => $to];
             try {
-                $j = garmin_http_raw('GET', GARMIN_API_BASE . $ep . '?' . $q, null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
+                $j = garmin_http_raw('GET', GARMIN_API_BASE . $ep . '?' . http_build_query($params), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
                 foreach ((array)$j as $s) { $sid = (string)($s['summaryId'] ?? ''); if ($sid !== '') $seen[$sid] = true; }
             } catch (Throwable $e) { garmin_diag_log($c['label'] . ' : sonde données ' . $ep . ' — ' . $e->getMessage()); }
         }
         if ($hit = array_intersect_key($seen, $sids)) {
             try { garmin_cfg_set($c['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
-            garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde données — summaryId ' . array_key_first($hit) . ' trouvé dans ses activités)');
+            garmin_diag_log($c['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde données — summaryId ' . array_key_first($hit) . ' trouvé dans ses données)');
             return $c['pdo'];
         }
         garmin_diag_log($c['label'] . ' : sonde données — ' . count($seen) . ' résumé(s) pull, aucun des ' . count($sids) . ' du push');

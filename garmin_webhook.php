@@ -93,11 +93,12 @@ if (trim($raw) === '') garmin_wh_fail(400, 'Corps vide.');
      3. push sans token ni signature : accepté si JSON valide avec userId (IP source journalisée). */
 function garmin_wh_user_id(array $j): string {
     $guserId = (string)($j['userId'] ?? '');
-    /* Activity API 2.1 : le userId est placé DANS chaque résumé, pas à la racine du push
-       (ex. {"activityFiles":[{"userId":…,…}]}) — on le cherche donc aussi dans les listes connues. */
+    /* Le userId est placé DANS chaque résumé, pas à la racine du push — et les types de résumés
+       évoluent côté Garmin (stressDetails, epochs, dailies…) : on scanne GÉNÉRIQUEMENT toutes les
+       listes du payload au lieu d'une liste figée de clés. */
     if ($guserId === '') {
-        foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs', 'deregistrations'] as $lk) {
-            if (!empty($j[$lk][0]['userId'])) { $guserId = (string)$j[$lk][0]['userId']; break; }
+        foreach ($j as $v) {
+            if (is_array($v) && isset($v[0]) && is_array($v[0]) && !empty($v[0]['userId'])) { $guserId = (string)$v[0]['userId']; break; }
         }
     }
     if ($guserId === '' && isset($j[0]) && is_array($j[0])) $guserId = (string)($j[0]['userId'] ?? '');
@@ -143,23 +144,26 @@ function garmin_wh_ack_unknown(array $j): void {
 $j0 = json_decode($raw, true);
 $GLOBALS['garmin_wh_probe_url'] = '';
 if (is_array($j0)) {
-    foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $pk) {
-        if (!empty($j0[$pk][0]['callbackURL'])) { $GLOBALS['garmin_wh_probe_url'] = (string)$j0[$pk][0]['callbackURL']; break; }
+    foreach ($j0 as $v) {
+        if (is_array($v) && !empty($v[0]['callbackURL'])) { $GLOBALS['garmin_wh_probe_url'] = (string)$v[0]['callbackURL']; break; }
     }
 }
 $isPing = is_array($j0) && garmin_payload_is_ping($j0);
 
-/* Résumés complets contenus dans un push direct (doc §4.1 : summaryId + startTime) — exposés à
+/* Résumés complets contenus dans un push direct (summaryId + startTime) — exposés à
    garmin_probe_push_owner : retrouvés via l'API pull dans les données d'un seul compte connecté →
-   appariement déterministe sans backfill. */
+   appariement déterministe sans backfill. Scan GÉNÉRIQUE de toutes les listes du payload :
+   les types de résumés évoluent (stressDetails, epochs…) et chaque item porte sa clé d'origine
+   pour interroger le bon endpoint pull. */
 $GLOBALS['garmin_wh_push_summaries'] = [];
 if (is_array($j0)) {
-    foreach (['activities', 'activityDetails', 'activityFiles', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities'] as $pk) {
-        foreach ((array)($j0[$pk] ?? []) as $it) {
+    foreach ($j0 as $pk => $v) {
+        if (!is_array($v)) continue;
+        foreach ($v as $it) {
             if (!is_array($it)) continue;
             $sid = (string)($it['summaryId'] ?? '');
             if ($sid === '') continue;
-            $GLOBALS['garmin_wh_push_summaries'][] = ['sid' => $sid, 'start' => (int)($it['startTimeInSeconds'] ?? ($it['summary']['startTimeInSeconds'] ?? 0))];
+            $GLOBALS['garmin_wh_push_summaries'][] = ['sid' => $sid, 'start' => (int)($it['startTimeInSeconds'] ?? ($it['summary']['startTimeInSeconds'] ?? 0)), 'key' => (string)$pk];
         }
     }
 }
