@@ -950,7 +950,12 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
             if (!is_array($lists[$k])) $lists[$k] = [$it]; else $lists[$k][] = $it;
         }
     }
-    if (!array_filter($lists)) return ['ignored' => 'aucun type connu (clés : ' . implode(', ', array_slice(array_keys($j), 0, 6)) . ')'];
+    if (!array_filter($lists)) {
+        /* Journalisé aussi : un push d'un type inconnu ne doit pas passer inaperçu dans « Dernière réception ». */
+        $ign = ['when' => time(), 'res' => ['ignored' => 'aucun type connu (clés : ' . implode(', ', array_slice(array_keys($j), 0, 8)) . ')']];
+        try { garmin_cfg_set($pdo, 'garmin_webhook_last', json_encode($ign, JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
+        return ['ignored' => $ign['res']['ignored']];
+    }
 
     $uid = (string)($j['userId'] ?? '');
     /* Activity API 2.1 : userId dans chaque résumé (pas à la racine) — repli sur le 1er item des listes connues */
@@ -968,9 +973,10 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
         }
     }
 
-    $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => []];
+    $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => [], 'types' => []];
     foreach ($lists as $type => $items) {
         if (!is_array($items)) continue;
+        $res['types'][$type] = count($items);          // diagnostic : quels types Garmin a poussés
         garmin_ingest($pdo, $items, $type, $res);
     }
     try { garmin_cfg_set($pdo, 'garmin_webhook_last', json_encode(['when' => time(), 'res' => $res], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
