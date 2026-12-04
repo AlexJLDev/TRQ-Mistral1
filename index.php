@@ -5247,7 +5247,11 @@ if ($p === 'records') {
     $cp = cp_model($rideCurve);
     $best20 = $rideBest[1200] ?? null;
     $ftpDet = $cp['eftp'] ?? ($best20 ? round($best20['v'] * 0.95) : null);
-    $fmtPace = fn($vMs): string => $vMs > 0 ? (() => { $t = (int)round(1000 / $vMs); return floor($t / 60) . ':' . str_pad((string)($t % 60), 2, '0', STR_PAD_LEFT); })() : '–';
+    $fmtPace = function ($vMs): string {
+        if ($vMs <= 0) return '–';
+        $t = (int)round(1000 / $vMs);
+        return floor($t / 60) . ':' . str_pad((string)($t % 60), 2, '0', STR_PAD_LEFT);
+    };
     $recVal = function (string $k) use ($rec, $fmtPace): string {
         if (!isset($rec[$k])) return '–';
         return match ($k) {
