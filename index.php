@@ -1215,7 +1215,7 @@ function openWellnessModal(dateStr = '') {
     if (d) d.showModal();
 }
 
-const styleSel = document.getElementById('styleSel');
+var styleSel = document.getElementById('styleSel');
 if (styleSel) {
     styleSel.value = localStorage.bcStyle || 'mira';
     styleSel.onchange = e => { localStorage.bcStyle = e.target.value; location.reload(); };
@@ -1227,8 +1227,8 @@ document.getElementById('themeBtn').onclick = () => {
 };
 
 /* ---------- Notifications in-app : cloche, panneau, badge, toasts ---------- */
-const NOTIF0 = <?= json_encode($nNotifs, JSON_UNESCAPED_UNICODE) ?>;
-const NOTIF_NS = {
+var NOTIF0 = <?= json_encode($nNotifs, JSON_UNESCAPED_UNICODE) ?>;
+var NOTIF_NS = {
     items: (NOTIF0) ? NOTIF0 : [],
     maxSeen: 0,
     lvlCol: {good: 'bg-emerald-500', info: 'bg-sky-500', warn: 'bg-amber-500', crit: 'bg-red-500'},
@@ -1310,13 +1310,13 @@ const NOTIF_NS = {
         setTimeout(() => t.remove(), 6000);
     }
 };
-const notifBtn = document.getElementById('notifBtn');
-const notifPanel = document.getElementById('notifPanel');
+var notifBtn = document.getElementById('notifBtn');
+var notifPanel = document.getElementById('notifPanel');
 if (notifBtn && notifPanel) {
     notifBtn.onclick = (e) => { e.stopPropagation(); notifPanel.classList.toggle('hidden'); if (!notifPanel.classList.contains('hidden')) NOTIF_NS.refresh(false); };
     document.addEventListener('click', (e) => { if (!notifPanel.classList.contains('hidden') && !notifPanel.contains(e.target) && e.target !== notifBtn) notifPanel.classList.add('hidden'); });
 }
-const notifReadAll = document.getElementById('notifReadAll');
+var notifReadAll = document.getElementById('notifReadAll');
 if (notifReadAll) notifReadAll.onclick = async (e) => { e.stopPropagation(); try { const j = await call('notif_read_all'); NOTIF_NS.badge(j.unread); NOTIF_NS.refresh(false); } catch (err) {} };
 NOTIF_NS.badge(<?= (int)$notifUnread ?>);
 NOTIF_NS.render(NOTIF0 || []);
@@ -1325,7 +1325,7 @@ NOTIF_NS.refresh(false);                                   // recalcul immédiat
 setInterval(() => NOTIF_NS.refresh(true), 60000);
 
 /* ---------- Push Web (PWA) : abonnement, état, désabonnement ---------- */
-const PUSH_NS = {
+var PUSH_NS = {
   b64ToU8(b64) {
     const pad = '='.repeat((4 - (b64.length % 4)) % 4);
     const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
@@ -1379,7 +1379,7 @@ const PUSH_NS = {
     if (sub) await this.disable(); else await this.enable();
   }
 };
-const pushToggle = document.getElementById('pushToggle');
+var pushToggle = document.getElementById('pushToggle');
 if (pushToggle) pushToggle.addEventListener('click', (e) => { e.stopPropagation(); PUSH_NS.toggle(); });
 PUSH_NS.state();
 if ('serviceWorker' in navigator) {
@@ -1444,7 +1444,7 @@ async function runSync(days = 365, recompute = false) {
 document.getElementById('syncBtn').onclick = () => runSync(365);
 
 // Configuration palette moderne Chart.js
-const isDarkTheme = document.documentElement.classList.contains('dark');
+var isDarkTheme = document.documentElement.classList.contains('dark');
 Chart.defaults.color = isDarkTheme ? '#94a3b8' : '#64748b';
 Chart.defaults.borderColor = isDarkTheme ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
 Chart.defaults.font.family = 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
