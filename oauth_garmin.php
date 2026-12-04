@@ -80,6 +80,9 @@ if (isset($_GET['code'])) {
         cfg_set('garmin_linked_at', (string)time());
         /* userId + permissions consenties (non bloquant si l'endpoint n'est pas encore actif côté Starter) */
         try { garmin_permissions(); } catch (Throwable $pe) { try { cfg_set('garmin_permissions', json_encode(['err' => $pe->getMessage()], JSON_UNESCAPED_UNICODE)); } catch (Throwable $pe2) {} }
+        /* userId Garmin : /user/permissions ne le renvoie plus → résolu automatiquement via backfill 1 j
+           (le userId du compte connecté est dans la réponse) + import des séances des dernières 24 h. */
+        try { garmin_backfill_activities(1); } catch (Throwable $be) {}
 
         if ($popupFlag) garmin_popup_page('✓ Connexion Garmin réussie', 'Ton compte Garmin Connect est maintenant lié à TRQ.', '#34d399', true);
 

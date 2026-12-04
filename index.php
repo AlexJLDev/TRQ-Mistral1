@@ -8772,19 +8772,6 @@ if ($p === 'settings') {
               <li>URL de rappel webhook push (tous les endpoints) : <code class="rounded bg-muted px-1">garmin_webhook.php</code> (sans paramètre — le portail strip le ?token= ; auth par signature X-Garmin-Signature) — Garmin pousse, TRQ importe et répond ACK.</li>
               <li>Envoi des séances : Training API (<code>apis.garmin.com/training-api</code>) — en cas d'erreur, le détail est affiché dans la ligne « Envoyer » ci-dessus.</li>
             </ul>
-            <?php $pend = array_values(array_filter(json_decode((string)gcfg('garmin_pending_uids', '[]'), true) ?: [], fn($x) => !empty($x['uid']))); ?>
-            <?php if ($pend && $gs['connected'] && $gs['user_id'] === ''): ?>
-            <div class="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
-              <p class="text-sm font-medium">Push Garmin en attente d'attribution</p>
-              <p class="mt-1 text-xs text-muted-foreground">Plusieurs comptes Garmin sont connectés sur cette installation : le webhook ne sait pas à quel compte TRQ lier ces push (rejet 403, retenté chaque heure par Garmin). Si l'un de ces userId vient de TON compte Garmin, attribue-le — le prochain push s'importera automatiquement.</p>
-              <div class="mt-2 flex flex-wrap items-center gap-2">
-                <?php foreach ($pend as $pu): ?>
-                <button type="button" class="btn" data-variant="outline" data-size="sm" data-uid="<?= h($pu['uid']) ?>" onclick="garminClaimUid(this)">Attribuer <?= h(substr((string)$pu['uid'], 0, 8)) ?>…</button>
-                <?php endforeach; ?>
-              </div>
-              <p class="mt-1 text-xs text-destructive whitespace-pre-line" id="garminClaimMsg"></p>
-            </div>
-            <?php endif; ?>
             <?php $whLog = json_decode((string)gcfg('garmin_webhook_log', '[]'), true) ?: []; ?>
             <?php if ($whLog): ?>
             <details class="mt-3 rounded-lg border p-3">
@@ -9034,15 +9021,6 @@ if ($p === 'settings') {
             } catch (e) { gmMsg('garminPullMsg', '✗ ' + e.message, true); }
             b.disabled = false;
           });
-          async function garminClaimUid(btn) {
-            const m = document.getElementById('garminClaimMsg');
-            if (m) m.textContent = '';
-            btn.disabled = true;
-            try {
-              await call('garmin_claim_uid', {uid: btn.dataset.uid});
-              location.reload();
-            } catch (e) { if (m) m.textContent = '✗ ' + e.message; btn.disabled = false; }
-          }
           const gmTest = document.getElementById('garminTestBtn');
           gmTest?.addEventListener('click', async () => {
             gmMsg('garminPermsTxt', 'vérification…', false);

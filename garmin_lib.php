@@ -588,10 +588,48 @@ function garmin_find_db(string $guserId): ?PDO {
     return null;
 }
 
+/** Lit un réglage d'une base arbitraire (contexte webhook, sans session), déchiffré si c'est un secret Garmin. */
+function garmin_db_setting(PDO $pdo, string $k): string {
+    try { $v = trim((string)$pdo->query('SELECT v FROM settings WHERE k = ' . $pdo->quote($k))->fetchColumn()); } catch (Throwable $e) { return ''; }
+    if ($v === '') return '';
+    try { $d = dec_secret($v); if ($d !== '') return $d; } catch (Throwable $e) {}
+    return $v;
+}
+
+/** Résout AUTOMATIQUEMENT le userId Garmin d'une base : backfill 1 j avec SON token (refresh inclus),
+    mémorise l'ID dans la base — l'appariement TRQ↔Garmin est déduit de l'API, aucun choix utilisateur. */
+function garmin_resolve_uid_db(PDO $pdo): string {
+    try {
+        $tok = garmin_db_setting($pdo, 'garmin_access_token');
+        if ($tok === '') return '';
+        $exp = (int)garmin_db_setting($pdo, 'garmin_token_exp');
+        if ($exp !== 0 && $exp < time() + 60) {
+            $rt = garmin_db_setting($pdo, 'garmin_refresh_token');
+            if ($rt === '') return '';
+            $resp = garmin_http(GARMIN_SSO_TOKEN, [
+                'grant_type' => 'refresh_token', 'refresh_token' => $rt,
+                'client_id' => garmin_client_creds()[0], 'client_secret' => garmin_client_creds()[1],
+            ]);
+            if (empty($resp['access_token'])) return '';
+            garmin_cfg_set($pdo, 'garmin_access_token', enc_secret((string)$resp['access_token']));
+            garmin_cfg_set($pdo, 'garmin_refresh_token', enc_secret((string)($resp['refresh_token'] ?? $rt)));
+            garmin_cfg_set($pdo, 'garmin_token_exp', (string)(time() + (int)($resp['expires_in'] ?? 3600) - 60));
+            $tok = (string)$resp['access_token'];
+        }
+        $j = garmin_http_raw('POST', GARMIN_API_BASE . '/wellness-api/rest/backfill/activities', json_encode([
+            'summaryStartTimeInSeconds' => time() - 86400, 'summaryEndTimeInSeconds' => time(),
+        ]), ['Authorization: Bearer ' . $tok, 'Accept: application/json', 'Content-Type: application/json'], 12);
+        $items = array_values(array_filter(is_array($j) ? $j : [], 'is_array'));
+        $uid = (string)($items[0]['userId'] ?? '');
+        if ($uid !== '') garmin_cfg_set($pdo, 'garmin_user_id', $uid);
+        return $uid;
+    } catch (Throwable $e) { return ''; }
+}
+
 /** Comme garmin_find_db, mais si AUCUNE base ne connaît encore ce userId (1er push — œuf/poule :
-    /user/permissions ne renvoie plus l'userId dans le programme OAuth 2.0), adopte l'unique base
-    dont le compte Garmin est RÉELLEMENT connecté (token OAuth présent — pas « la seule base
-    existante » : une install multi-comptes contient souvent plusieurs bases dont des vides). */
+    /user/permissions ne renvoie plus l'userId dans le programme OAuth 2.0), le routage se fait
+    automatiquement : une seule base connectée sans ID connu → adoptée ; plusieurs → l'userId de
+    chacune est résolu via l'API backfill puis comparé au push. Aucun choix utilisateur. */
 function garmin_find_db_or_adopt(string $guserId): ?PDO {
     $found = garmin_find_db($guserId);
     if ($found) return $found;
@@ -600,18 +638,26 @@ function garmin_find_db_or_adopt(string $guserId): ?PDO {
     foreach (array_slice($paths, 0, 200) as $p) {
         $pdo = garmin_open_db($p);
         if (!$pdo) continue;
-        $tok = '';
-        try { $tok = trim((string)$pdo->query("SELECT v FROM settings WHERE k='garmin_access_token'")->fetchColumn()); } catch (Throwable $e) {}
-        if ($tok === '') continue;
-        try { if (dec_secret($tok) !== '') { $connected[] = $pdo; continue; } } catch (Throwable $e) {}
-        $connected[] = $pdo;   // token non chiffré (vieille install) : présent = connecté
+        if (garmin_db_setting($pdo, 'garmin_access_token') === '') continue;
+        $connected[] = $pdo;
     }
-    if (count($connected) !== 1) { $GLOBALS['garmin_adopt_err'] = count($connected) > 1 ? 'plusieurs comptes Garmin connectés côté TRQ' : 'aucun compte Garmin connecté côté TRQ'; return null; }
-    try {
-        $cur = trim((string)$connected[0]->query("SELECT v FROM settings WHERE k='garmin_user_id'")->fetchColumn());
-        if ($cur === '') garmin_cfg_set($connected[0], 'garmin_user_id', $guserId);   // mémorisé au 1er push, jamais écrasé (évite le clignotement si 2 userIds poussent)
-    } catch (Throwable $e) {}
-    return $connected[0];
+    if (!$connected) { $GLOBALS['garmin_adopt_err'] = 'aucun compte Garmin connecté côté TRQ'; return null; }
+    $unknown = [];
+    foreach ($connected as $pdo) {
+        try { $cur = trim((string)$pdo->query("SELECT v FROM settings WHERE k='garmin_user_id'")->fetchColumn()); } catch (Throwable $e) { $cur = ''; }
+        if ($cur === '') $unknown[] = $pdo;
+    }
+    if (count($unknown) === 1) {   // un seul compte Garmin sans ID connu : c'est forcément lui
+        try { garmin_cfg_set($unknown[0], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
+        return $unknown[0];
+    }
+    if (count($unknown) > 1) {     // plusieurs comptes sans ID connu : résolution automatique par API
+        foreach (array_slice($unknown, 0, 3) as $pdo) {
+            if (garmin_resolve_uid_db($pdo) === $guserId) return $pdo;
+        }
+    }
+    $GLOBALS['garmin_adopt_err'] = 'plusieurs comptes Garmin connectés côté TRQ';
+    return null;
 }
 
 /** Répartit une liste de résumés push (activities / dailies / sleeps / hrvs…) dans la base. */
