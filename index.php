@@ -2550,7 +2550,7 @@ if ($p === 'activity') {
             <button type="button" class="btn" data-variant="outline" data-size="sm" onclick="actCancelName()">Annuler</button>
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 self-end sm:self-auto">
           <details class="relative" id="actActionsMenu">
             <summary class="btn cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden" data-variant="outline" data-size="sm" title="Actions sur la séance" aria-label="Actions sur la séance">
               <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
