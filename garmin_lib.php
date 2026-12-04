@@ -665,29 +665,26 @@ function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
         garmin_diag_log('sonde données ignorée — aucun summaryId ni horodatage dans le push (clés : ' . ($kl !== '' ? $kl : 'aucune liste') . ')');
         return null;
     }
-    /* Clés push → endpoints pull Garmin ; les endpoints « activités » prennent des params upload*,
-       les endpoints wellness des params summaryStartTime*. */
-    $activityKeys = ['activities', 'activityDetails', 'activityFiles', 'manuallyUpdatedActivities', 'moveIQActivities', 'manualActivities'];
+    /* Clés push → endpoints pull Garmin. TOUS les endpoints pull filtrent par
+       uploadStartTimeInSeconds/uploadEndTimeInSeconds (les summaryStartTime* ne valent que pour le
+       backfill — sinon Garmin répond 400 « Missing time range parameters », vérifié en prod). */
     $epMap = ['hrvs' => 'hrv', 'hrv' => 'hrv', 'bodyComps' => 'bodycomposition'];
     $eps = [];
     foreach (array_keys($keys) as $k) {
         if ($k === '' || isset($eps[$k])) continue;
         if (isset($epMap[$k])) $eps[$k] = '/wellness-api/rest/' . $epMap[$k];
-        elseif (in_array($k, $activityKeys, true)) $eps[$k] = '/wellness-api/rest/' . $k;
-        else $eps[$k] = '/wellness-api/rest/' . strtolower($k);   // type inconnu : essai best-effort, 404 ignoré
+        else $eps[$k] = '/wellness-api/rest/' . (in_array($k, ['activities', 'activityDetails', 'activityFiles', 'manuallyUpdatedActivities', 'moveIQActivities', 'manualActivities'], true) ? $k : strtolower($k));   // type inconnu : essai best-effort, 404 ignoré
     }
     if (!$eps) $eps['activities'] = '/wellness-api/rest/activities';
     $from = ($minStart ?: time()) - 7 * 86400;
     $to = time() + 3600;
+    $params = ['uploadStartTimeInSeconds' => $from, 'uploadEndTimeInSeconds' => $to];
     foreach ($unknown as $c) {
         $tok = garmin_db_setting($c['pdo'], 'garmin_access_token');
         if ($tok === '') continue;
         $seen = [];
         $seenStarts = [];
         foreach ($eps as $k => $ep) {
-            $params = in_array($k, $activityKeys, true)
-                ? ['uploadStartTimeInSeconds' => $from, 'uploadEndTimeInSeconds' => $to]
-                : ['summaryStartTimeInSeconds' => $from, 'summaryEndTimeInSeconds' => $to];
             try {
                 $j = garmin_http_raw('GET', GARMIN_API_BASE . $ep . '?' . http_build_query($params), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
                 foreach ((array)$j as $s) {
