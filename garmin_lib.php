@@ -196,7 +196,7 @@ function garmin_status(): array {
         'display'      => (string)cfg('garmin_user_display', ''),
         'user_id'      => (string)cfg('garmin_user_id', ''),
         'permissions'  => json_decode((string)cfg('garmin_permissions', '[]'), true) ?: [],
-        'webhook_last' => json_decode((string)cfg('garmin_webhook_last', '[]'), true) ?: [],
+        'webhook_last' => json_decode((string)cfg('garmin_webhook_last', '[]'), true) ?: json_decode((string)gcfg('garmin_webhook_last', '[]'), true) ?: [],   // repli global : push rejeté avant routage utilisateur
         'pushed'       => json_decode((string)cfg('garmin_pushed', '{}'), true) ?: [],
     ];
 }
@@ -564,7 +564,7 @@ function garmin_ingest(PDO $pdo, array $items, string $type, array &$res): void 
         $sid = (string)($it['summaryId'] ?? '');
         if ($sid === '') continue;
         try {
-            if ($type === 'activity') garmin_ingest_activity($pdo, $it, $sid, $res);
+            if ($type === 'activity' || $type === 'manual' || $type === 'manualupd') garmin_ingest_activity($pdo, $it, $sid, $res);
             elseif ($type === 'files') garmin_ingest_activity_file($pdo, $it, $res);
             elseif ($type === 'details') garmin_ingest_activity_details($pdo, $it, $res);
             else garmin_ingest_wellness($pdo, $it, $type, $res);
@@ -900,6 +900,8 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
     /* Regrouper par type selon les clés connues du format push Garmin */
     $lists = [
         'activity'    => $j['activities'] ?? null,
+        'manual'      => $j['manualActivities'] ?? null,      // activités créées manuellement dans Garmin Connect (§6.6 — pas de fichier FIT)
+        'manualupd'   => $j['manuallyUpdatedActivities'] ?? null, // modifications manuelles d'une activité existante
         'files'       => $j['activityFiles'] ?? null,     // fichiers .FIT/.TCX/.GPX complets (callbackURL)
         'details'     => $j['activityDetails'] ?? null,   // échantillons 1 Hz JSON (repli)
         'daily'       => $j['dailies'] ?? null,
@@ -909,7 +911,7 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
     ];
     /* Certains types arrivent en tableau plat avec un champ summaryType */
     if (!array_filter($lists) && isset($j[0]) && is_array($j[0])) {
-        $map = ['ACTIVITY_SUMMARY' => 'activity', 'DAILY_SUMMARY' => 'daily', 'SLEEP_SUMMARY' => 'sleep', 'HRV_SUMMARY' => 'hrv', 'USERMETRICS_SUMMARY' => 'usermetrics', 'BODYCOMPOSITION_SUMMARY' => 'usermetrics'];
+        $map = ['ACTIVITY_SUMMARY' => 'activity', 'MANUAL_ACTIVITY' => 'activity', 'MANUALLY_UPDATED_ACTIVITY' => 'activity', 'DAILY_SUMMARY' => 'daily', 'SLEEP_SUMMARY' => 'sleep', 'HRV_SUMMARY' => 'hrv', 'USERMETRICS_SUMMARY' => 'usermetrics', 'BODYCOMPOSITION_SUMMARY' => 'usermetrics'];
         foreach ($j as $it) {
             if (!is_array($it)) continue;
             $k = $map[(string)($it['summaryType'] ?? '')] ?? null;
@@ -922,7 +924,7 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
     $uid = (string)($j['userId'] ?? '');
     /* Activity API 2.1 : userId dans chaque résumé (pas à la racine) — repli sur le 1er item des listes connues */
     if ($uid === '') {
-        foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
+        foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
             if (!empty($j[$lk][0]['userId'])) { $uid = (string)$j[$lk][0]['userId']; break; }
         }
     }

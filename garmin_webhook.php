@@ -8,6 +8,7 @@
 
    Répond {"response": "ACKNOWLEDGED"} (format attendu par Garmin), puis importe :
      - ACTIVITY_SUMMARY  → activities (séances détaillées, sport déduit du type)
+     - MANUAL_ACTIVITY / MANUALLY_UPDATED_ACTIVITY → activities (séance créée/modifiée manuellement dans Garmin Connect — pas de fichier FIT)
      - DAILY_SUMMARY     → wellness (FC repos…)
      - SLEEP_SUMMARY     → wellness (durée + score de sommeil)
      - HRV_SUMMARY       → wellness (rMSSD nuit)
@@ -47,13 +48,17 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
         /* Activity API 2.1 : le userId est placé DANS chaque résumé, pas à la racine du push
            (ex. {"activityFiles":[{"userId":…,…}]}) — on le cherche donc aussi dans les listes connues. */
         if ($guserId === '') {
-            foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
+            foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
                 if (!empty($j[$lk][0]['userId'])) { $guserId = (string)$j[$lk][0]['userId']; break; }
             }
         }
         if ($guserId === '' && isset($j[0]) && is_array($j[0])) $guserId = (string)($j[0]['userId'] ?? '');
     }
-    if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
+    if ($guserId === '') {
+        /* Journalisé même en rejet : la carte Paramètres (Dernière réception) doit montrer que Garmin pousse. */
+        try { gcfg_set('garmin_webhook_last', json_encode(['when' => time(), 'error' => 'Payload sans userId (racine ni résumés)'], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
+        garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
+    }
     $pdo = garmin_find_db($guserId);
     if (!$pdo) garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin.');
 } else {
