@@ -657,7 +657,11 @@ function garmin_probe_push_owner(string $guserId, array $unknown): ?PDO {
         $keys[$it['key'] ?? ''] = true;
         if (!empty($it['start']) && ($minStart === 0 || $it['start'] < $minStart)) $minStart = (int)$it['start'];
     }
-    if (!$sids) return null;
+    if (!$sids) {
+        $keys = implode(', ', array_unique(array_filter(array_map(fn ($it) => (string)($it['key'] ?? '?'), $items))));
+        garmin_diag_log('sonde données ignorée — aucun summaryId dans le push (clés : ' . ($keys !== '' ? $keys : 'aucune liste') . ')');
+        return null;
+    }
     /* Clés push → endpoints pull Garmin ; les endpoints « activités » prennent des params upload*,
        les endpoints wellness des params summaryStartTime*. */
     $activityKeys = ['activities', 'activityDetails', 'activityFiles', 'manuallyUpdatedActivities', 'moveIQActivities', 'manualActivities'];

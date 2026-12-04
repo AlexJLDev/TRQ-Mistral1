@@ -200,7 +200,7 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
         } else {
             garmin_wh_fail(400, 'Payload JSON invalide.');
         }
-        garmin_wh_ring('push sans token/signature — accepté (userId ' . substr($guserId, 0, 8) . '…)');
+        garmin_wh_ring('push sans token/signature — accepté (userId ' . substr($guserId, 0, 8) . '…)', ['body' => mb_substr($raw, 0, 400)]);
         $pdo = garmin_find_db_or_adopt($guserId);
         if (!$pdo) {
             garmin_wh_pending_uid($guserId);
