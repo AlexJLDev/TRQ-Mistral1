@@ -16,6 +16,15 @@
    Multi-utilisateurs : le payload contient userId → routage vers la bonne base
    (settings.garmin_user_id) ; usage mono-utilisateur : data/app.sqlite.
 */
+/* Garde fatale autonome (avant tout require) : un crash de lib.php (parse error, version PHP
+du serveur trop ancienne) ne doit pas rester invisible — journalisé dans data/garmin_webhook_fatal.log
+même si bootstrap_errors() n'a jamais pu démarrer. */
+register_shutdown_function(function (): void {
+    $e = error_get_last();
+    if ($e && in_array($e['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
+        @file_put_contents(__DIR__ . '/data/garmin_webhook_fatal.log', date('c') . ' ' . $e['message'] . ' @ ' . $e['file'] . ':' . $e['line'] . "\n", FILE_APPEND);
+    }
+});
 require_once __DIR__ . '/lib.php';
 bootstrap_errors(true);
 
@@ -49,14 +58,15 @@ function garmin_wh_ring(string $outcome, array $extra = []): void {
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     /* Auto-test navigateur : ouvrir l'URL du webhook (token inclus) sans POST.
-       "version":2 prouve aussi que le code déployé est à jour. */
+       "version":3 prouve que le code déployé est à jour ; php/build montrant version PHP
+       et date du fichier serveur, un déploiement non fait ou un fatal se voit immédiatement. */
     $pingTok = trim((string)($_GET['token'] ?? ''));
     $gtokPing = trim((string)gcfg('garmin_webhook_token', ''));
     $valid = $gtokPing !== '' && $pingTok !== '' && hash_equals($gtokPing, $pingTok);
     if (!$valid) { try { $valid = garmin_db_for_webhook_token($pingTok) !== null; } catch (Throwable $e) {} }
     http_response_code($valid ? 200 : 403);
     garmin_wh_ring('auto-test GET', ['msg' => $valid ? 'token valide' : 'token invalide']);
-    echo json_encode(['ok' => $valid, 'token' => $valid ? 'valide' : 'invalide', 'endpoint' => 'garmin_webhook', 'version' => 2]);
+    echo json_encode(['ok' => $valid, 'token' => $valid ? 'valide' : 'invalide', 'endpoint' => 'garmin_webhook', 'version' => 3, 'php' => PHP_VERSION, 'build' => date('d/m H:i', (int)@filemtime(__FILE__))]);
     exit;
 }
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') garmin_wh_fail(405, 'POST requis.');
@@ -64,12 +74,11 @@ $raw = (string)file_get_contents('php://input');
 if (trim($raw) === '') garmin_wh_fail(400, 'Corps vide.');
 
 /* IMPORTANT : aucun cfg()/db() ici — pas de session.
-   Authentification, par ordre de priorité :
-     1. signature officielle des push Garmin : HMAC-SHA1 du corps avec le client_secret
-        (en-tête X-Garmin-Signature) — c'est LA méthode du portail, qui SUPPRIME le ?token= de l'URL
-        enregistrée (les paramètres de requête ne survivent pas à la sauvegarde) ;
-     2. jeton GLOBAL d'application dans l'URL (app_cfg d'auth.sqlite) : base résolue via userId du payload ;
-     3. jeton PAR UTILISATEUR (installations existantes) : scanné comme avant. */
+   Authentification, par ordre de priorité (doc Activity API 2.1 §3-4 : les push Garmin officiels
+   n'ont NI token NI signature — auth = URL déclarée + plages IP Garmin) :
+     1. jeton GLOBAL d'application dans l'URL (app_cfg d'auth.sqlite) : base résolue via userId du payload ;
+     2. jeton PAR UTILISATEUR (installations existantes) : scanné comme avant ;
+     3. push sans token ni signature : accepté si JSON valide avec userId (IP source journalisée). */
 function garmin_wh_user_id(array $j): string {
     $guserId = (string)($j['userId'] ?? '');
     /* Activity API 2.1 : le userId est placé DANS chaque résumé, pas à la racine du push
