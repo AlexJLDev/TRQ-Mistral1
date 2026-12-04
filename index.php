@@ -8689,6 +8689,23 @@ if ($p === 'settings') {
               <li>URL de rappel webhook push (tous les endpoints) : <code class="rounded bg-muted px-1">garmin_webhook.php</code> (sans paramètre — le portail strip le ?token= ; auth par signature X-Garmin-Signature) — Garmin pousse, TRQ importe et répond ACK.</li>
               <li>Envoi des séances : Training API (<code>apis.garmin.com/training-api</code>) — en cas d'erreur, le détail est affiché dans la ligne « Envoyer » ci-dessus.</li>
             </ul>
+            <?php $whLog = json_decode((string)gcfg('garmin_webhook_log', '[]'), true) ?: []; ?>
+            <?php if ($whLog): ?>
+            <details class="mt-3 rounded-lg border p-3">
+              <summary class="cursor-pointer text-xs font-medium">Journal des push Garmin (<?= count($whLog) ?> derniers)</summary>
+              <ul class="mt-2 space-y-1.5 text-[11px] text-muted-foreground">
+                <?php foreach ($whLog as $e): ?>
+                  <li class="break-all border-b pb-1 last:border-b-0">
+                    <b class="text-foreground"><?= date('d/m H:i:s', (int)($e['when'] ?? 0)) ?></b>
+                    — <?= h((string)($e['outcome'] ?? '')) ?> · signature : <?= h((string)($e['sig'] ?? '?')) ?> · token URL : <?= h((string)($e['tok'] ?? '?')) ?>
+                    <?= !empty($e['msg']) ? ' · ' . h((string)$e['msg']) : '' ?>
+                    <?= !empty($e['res']) ? ' · ' . h(json_encode($e['res'], JSON_UNESCAPED_UNICODE)) : '' ?>
+                    <?= !empty($e['body']) ? '<br><code class="text-[10px] opacity-70">' . h((string)$e['body']) . '…</code>' : '' ?>
+                  </li>
+                <?php endforeach; ?>
+              </ul>
+            </details>
+            <?php endif; ?>
           </details>
           <?php endif; ?>
 

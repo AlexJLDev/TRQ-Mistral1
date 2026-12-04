@@ -25,9 +25,25 @@ while (ob_get_level() > 0) ob_end_clean();
 function garmin_wh_fail(int $code, string $msg): void {
     /* Tout rejet est journalisé (config globale) : visible dans « Dernière réception » de la carte Garmin. */
     try { gcfg_set('garmin_webhook_last', json_encode(['when' => time(), 'error' => 'HTTP ' . $code . ' — ' . $msg], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
+    garmin_wh_ring('rejet HTTP ' . $code, ['msg' => $msg]);
     http_response_code($code);
     echo json_encode(['ok' => false, 'error' => $msg]);
     exit;
+}
+
+/* Journal brut des 20 derniers appels du webhook (tout push, tout rejet, auto-test) —
+   consultable dans la carte Garmin (bloc admin) : montre si Garmin pousse réellement et ce qu'il envoie. */
+function garmin_wh_ring(string $outcome, array $extra = []): void {
+    try {
+        $log = json_decode((string)gcfg('garmin_webhook_log', '[]'), true) ?: [];
+        array_unshift($log, array_merge([
+            'when'    => time(),
+            'outcome' => $outcome,
+            'sig'     => trim((string)($_SERVER['HTTP_X_GARMIN_SIGNATURE'] ?? '')) !== '' ? 'oui' : 'non',
+            'tok'     => trim((string)($_GET['token'] ?? '')) !== '' ? 'oui' : 'non',
+        ], $extra));
+        gcfg_set('garmin_webhook_log', json_encode(array_slice($log, 0, 20), JSON_UNESCAPED_UNICODE));
+    } catch (Throwable $e) {}
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
@@ -38,6 +54,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     $valid = $gtokPing !== '' && $pingTok !== '' && hash_equals($gtokPing, $pingTok);
     if (!$valid) { try { $valid = garmin_db_for_webhook_token($pingTok) !== null; } catch (Throwable $e) {} }
     http_response_code($valid ? 200 : 403);
+    garmin_wh_ring('auto-test GET', ['msg' => $valid ? 'token valide' : 'token invalide']);
     echo json_encode(['ok' => $valid, 'token' => $valid ? 'valide' : 'invalide', 'endpoint' => 'garmin_webhook', 'version' => 2]);
     exit;
 }
@@ -102,11 +119,13 @@ try {
 } catch (Throwable $e) {}
 
 try {
-    garmin_webhook_process($pdo, $raw);
+    $whRes = garmin_webhook_process($pdo, $raw);
+    garmin_wh_ring('push traité', ['res' => $whRes, 'body' => mb_substr($raw, 0, 300)]);
 } catch (Throwable $e) {
     /* ACK quand même : si Garmin ne reçoit pas d'ack, il redirigera le payload en boucle.
        L'erreur est journalisée dans garmin_webhook_last pour la carte Paramètres. */
     try { garmin_cfg_set($pdo, 'garmin_webhook_last', json_encode(['when' => time(), 'error' => $e->getMessage()], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e2) {}
+    garmin_wh_ring('erreur traitement', ['msg' => $e->getMessage(), 'body' => mb_substr($raw, 0, 300)]);
     echo GARMIN_WEBHOOK_ACK;
     exit;
 }
