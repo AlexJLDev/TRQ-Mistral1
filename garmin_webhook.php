@@ -104,27 +104,48 @@ function garmin_wh_user_id(array $j): string {
     return $guserId;
 }
 
+/* Un ping (doc §8.2) contient des callbackURL — exposée à garmin_find_db_or_adopt pour la sonde
+   d'appariement (rappel avec le Bearer de chaque base ; seule la bonne obtient 200). */
+$j0 = json_decode($raw, true);
+$GLOBALS['garmin_wh_probe_url'] = '';
+if (is_array($j0)) {
+    foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $pk) {
+        if (!empty($j0[$pk][0]['callbackURL'])) { $GLOBALS['garmin_wh_probe_url'] = (string)$j0[$pk][0]['callbackURL']; break; }
+    }
+}
+$isPing = is_array($j0) && garmin_payload_is_ping($j0);
+
 $tok = trim((string)($_GET['token'] ?? ''));
 $pdo = null;
 $gtok = trim((string)gcfg('garmin_webhook_token', ''));
 if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
-    $j = json_decode($raw, true);
+    $j = $j0;
     $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
     if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
     $pdo = garmin_find_db_or_adopt($guserId);
-    if (!$pdo) { garmin_wh_pending_uid($guserId); garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé')); }
+    if (!$pdo) {
+        garmin_wh_pending_uid($guserId);
+        if ($isPing) { garmin_wh_ring('ping ACK — attribution en cours', ['msg' => (string)($GLOBALS['garmin_adopt_err'] ?? ''), 'uid' => substr($guserId, 0, 8) . '…']); echo json_encode(['response' => 'ACKNOWLEDGED', 'pending' => true]); exit; }
+        garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé'));
+    }
 } else {
     $pdo = garmin_db_for_webhook_token($tok);
     if (!$pdo) {
         /* Push officiel du portail Activity API 2.1 (doc §3-4) : PAS de token (le portail strip les
            paramètres de l'URL) et PAS de signature — auth = URL déclarée + plages IP Garmin.
            On accepte le push si JSON valide avec userId ; l'IP source est journalisée. */
-        $j = json_decode($raw, true);
+        $j = $j0;
         $guserId = is_array($j) ? garmin_wh_user_id($j) : '';
         if ($guserId === '') garmin_wh_fail(400, 'Payload sans userId (racine ni résumés).');
         garmin_wh_ring('push sans token/signature — accepté (userId ' . substr($guserId, 0, 8) . '…)');
         $pdo = garmin_find_db_or_adopt($guserId);
-        if (!$pdo) { garmin_wh_pending_uid($guserId); garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé')); }
+        if (!$pdo) {
+            garmin_wh_pending_uid($guserId);
+            /* Ping : TOUJOURS ACK 200 (doc §8 — un ping non-200 est retenté chaque heure pendant 7 j).
+               L'appariement se fera au push suivant (backfill déclenché côté garmin_find_db_or_adopt). */
+            if ($isPing) { garmin_wh_ring('ping ACK — attribution en cours', ['msg' => (string)($GLOBALS['garmin_adopt_err'] ?? ''), 'uid' => substr($guserId, 0, 8) . '…']); echo json_encode(['response' => 'ACKNOWLEDGED', 'pending' => true]); exit; }
+            garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé'));
+        }
     }
 }
 

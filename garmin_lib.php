@@ -333,17 +333,23 @@ function garmin_probe_training(): array {
     n'est pas activé dans le portail) et mémorise le userId (absent de /user/permissions chez certains comptes). */
 function garmin_backfill_activities(int $days = 30): array {
     $days = max(1, min(30, $days));
-    $j = garmin_api('POST', '/wellness-api/rest/backfill/activities', [
-        'summaryStartTimeInSeconds' => time() - $days * 86400,
-        'summaryEndTimeInSeconds'   => time(),
-    ]);
-    $items = is_array($j) ? array_values(array_filter($j, 'is_array')) : [];
-    $res = ['activities' => 0, 'skipped' => 0, 'errors' => [], 'user_id' => ''];
-    if (!$items) return $res;
-    $uid = (string)($items[0]['userId'] ?? '');
-    if ($uid !== '' && $uid !== (string)cfg('garmin_user_id', '')) cfg_set('garmin_user_id', $uid);
-    $res['user_id'] = $uid;
-    garmin_ingest(db(), $items, 'activity', $res);
+    $res = ['activities' => 0, 'skipped' => 0, 'errors' => [], 'user_id' => '', 'triggered' => false];
+    /* Doc Activity API 2.1 §7 : le backfill est un GET ASYNCHRONE — réponse HTTP 202 SANS corps,
+       les données sont ensuite re-poussées via le webhook « comme si elles venaient d'être synchronisées ».
+       409 = plage déjà demandée (les données arrivent aussi). */
+    try {
+        garmin_http_raw('GET', GARMIN_API_BASE . '/wellness-api/rest/backfill/activities?' . http_build_query([
+            'summaryStartTimeInSeconds' => time() - $days * 86400,
+            'summaryEndTimeInSeconds'   => time(),
+        ]), null, ['Authorization: Bearer ' . garmin_access_token(), 'Accept: application/json'], 15);
+        $res['triggered'] = true;
+    } catch (Throwable $e) {
+        $res['triggered'] = strpos($e->getMessage(), 'HTTP 409') !== false;
+        if (!$res['triggered']) $res['errors'][] = $e->getMessage();
+    }
+    if ($res['triggered']) {
+        try { cfg_set('garmin_backfill_requested_at', (string)time()); } catch (Throwable $e) {}
+    }
     return $res;
 }
 
@@ -605,56 +611,25 @@ function garmin_diag_log(string $msg): void {
     } catch (Throwable $e) {}
 }
 
-/** Résout AUTOMATIQUEMENT le userId Garmin d'une base : backfill 30 j avec SON token, userId pris
-    dans N'IMPORTE quel item renvoyé ; en cas de 401 (token expiré — y compris si garmin_token_exp
-    est absent/périmé) : refresh forcé puis 1 retry ; mémorise l'ID dans la base. Garde-fou : une
-    tentative max toutes les 2 min par base (Garmin réessaie toutes les heures, pas la peine de
-    marteler l'API). Toutes les issues sont journalisées (garmin_diag_log) pour diagnostic en prod. */
+/** Déclenche un backfill (GET asynchrone, doc §7) pour la base passée : Garmin re-poussera les données
+    de ce compte via le webhook, ce push résoudra l'userId (garmin_backfill_requested_at = marqueur
+    d'attribution). Garde-fou : une demande max toutes les 20 min par base (409 sinon). */
 function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
     if ($label === '') $label = 'compte';
     try {
-        $last = (int)garmin_db_setting($pdo, 'garmin_uid_resolved_at');
-        if ($last !== 0 && time() - $last < 120) return garmin_db_setting($pdo, 'garmin_user_id');
+        $last = (int)garmin_db_setting($pdo, 'garmin_backfill_requested_at');
+        if ($last !== 0 && time() - $last < 1200) { garmin_diag_log($label . ' : backfill déjà demandé il y a ' . round((time() - $last) / 60) . ' min — en attente du push Garmin'); return ''; }
         $tok = garmin_db_setting($pdo, 'garmin_access_token');
-        if ($tok === '') { garmin_diag_log($label . ' : pas de token — non résolu'); return ''; }
-        $backfill = function (string $tok) {
-            return garmin_http_raw('POST', GARMIN_API_BASE . '/wellness-api/rest/backfill/activities', json_encode([
-                'summaryStartTimeInSeconds' => time() - 30 * 86400, 'summaryEndTimeInSeconds' => time(),
-            ]), ['Authorization: Bearer ' . $tok, 'Accept: application/json', 'Content-Type: application/json'], 15);
-        };
-        try {
-            $j = $backfill($tok);
-        } catch (Throwable $e) {
-            if (strpos($e->getMessage(), 'HTTP 401') === false) throw $e;
-            $rt = garmin_db_setting($pdo, 'garmin_refresh_token');
-            if ($rt === '') throw new RuntimeException('401 et pas de refresh token');
-            $resp = garmin_http(GARMIN_SSO_TOKEN, [
-                'grant_type' => 'refresh_token', 'refresh_token' => $rt,
-                'client_id' => garmin_client_creds()[0], 'client_secret' => garmin_client_creds()[1],
-            ]);
-            if (empty($resp['access_token'])) throw new RuntimeException('refresh token échoué (' . garmin_http_excerpt($resp) . ')');
-            garmin_cfg_set($pdo, 'garmin_access_token', enc_secret((string)$resp['access_token']));
-            garmin_cfg_set($pdo, 'garmin_refresh_token', enc_secret((string)($resp['refresh_token'] ?? $rt)));
-            garmin_cfg_set($pdo, 'garmin_token_exp', (string)(time() + (int)($resp['expires_in'] ?? 3600) - 60));
-            $j = $backfill((string)$resp['access_token']);
-        }
-        $uid = '';
-        foreach ((is_array($j) ? $j : []) as $it) {
-            if (is_array($it) && !empty($it['userId'])) { $uid = (string)$it['userId']; break; }
-        }
-        try { garmin_cfg_set($pdo, 'garmin_uid_resolved_at', (string)time()); } catch (Throwable $e) {}
-        if ($uid !== '') {
-            garmin_cfg_set($pdo, 'garmin_user_id', $uid);
-            garmin_diag_log($label . ' : userId ' . substr($uid, 0, 8) . '… résolu (backfill 30 j)');
-            return $uid;
-        }
-        garmin_diag_log($label . ' : backfill OK mais aucune activité sur 30 j — userId indisponible');
-        return '';
+        if ($tok === '') { garmin_diag_log($label . ' : pas de token — backfill impossible'); return ''; }
+        garmin_http_raw('GET', GARMIN_API_BASE . '/wellness-api/rest/backfill/activities?' . http_build_query([
+            'summaryStartTimeInSeconds' => time() - 30 * 86400, 'summaryEndTimeInSeconds' => time(),
+        ]), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
+        garmin_cfg_set($pdo, 'garmin_backfill_requested_at', (string)time());
+        garmin_diag_log($label . ' : backfill 30 j déclenché (asynchrone) — le push Garmin qui va suivre résoudra l\'userId');
     } catch (Throwable $e) {
-        try { garmin_cfg_set($pdo, 'garmin_uid_resolved_at', (string)time()); } catch (Throwable $e2) {}
-        garmin_diag_log($label . ' : échec — ' . $e->getMessage());
-        return '';
+        garmin_diag_log($label . ' : échec backfill — ' . $e->getMessage());
     }
+    return '';
 }
 
 /** Comme garmin_find_db, mais si AUCUNE base ne connaît encore ce userId (1er push — œuf/poule :
@@ -683,12 +658,42 @@ function garmin_find_db_or_adopt(string $guserId): ?PDO {
         garmin_diag_log($unknown[0]['label'] . ' : adoption directe du userId ' . substr($guserId, 0, 8) . '… (unique compte sans ID)');
         return $unknown[0]['pdo'];
     }
-    if (count($unknown) > 1) {     // plusieurs comptes sans ID connu : résolution automatique par API
-        foreach (array_slice($unknown, 0, 8) as $c) {
-            if (garmin_resolve_uid_db($c['pdo'], $c['label']) === $guserId) return $c['pdo'];
+    if (count($unknown) > 1) {     // plusieurs comptes sans ID connu : appariement automatique
+        /* 1) Sonde : rappeler la callbackURL du ping avec le Bearer de chaque base — seule la base
+              dont le token appartient à CET utilisateur Garmin obtient 200 (les autres 401/403). */
+        global $garmin_wh_probe_url;
+        if (!empty($garmin_wh_probe_url)) {
+            $hits = [];
+            foreach (array_slice($unknown, 0, 4) as $c) {
+                try {
+                    $code = garmin_http_code('GET', $garmin_wh_probe_url, ['Authorization: Bearer ' . garmin_db_setting($c['pdo'], 'garmin_access_token'), 'Accept: application/json'], 10);
+                    garmin_diag_log($c['label'] . ' : sonde callback → HTTP ' . $code);
+                    if ($code >= 200 && $code < 300) $hits[] = $c;
+                } catch (Throwable $e) { garmin_diag_log($c['label'] . ' : sonde callback échouée — ' . $e->getMessage()); }
+            }
+            if (count($hits) === 1) {
+                try { garmin_cfg_set($hits[0]['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
+                garmin_diag_log($hits[0]['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (sonde callback)');
+                return $hits[0]['pdo'];
+            }
         }
+        /* 2) Backfill demandé récemment pour UNE base → le push en cours concerne ce compte. */
+        $recent = null; $recentT = 0;
+        foreach ($unknown as $c) {
+            $t = (int)garmin_db_setting($c['pdo'], 'garmin_backfill_requested_at');
+            if ($t > 0 && time() - $t < 1200 && $t > $recentT) { $recent = $c; $recentT = $t; }
+        }
+        if ($recent) {
+            try { garmin_cfg_set($recent['pdo'], 'garmin_user_id', $guserId); } catch (Throwable $e) {}
+            garmin_diag_log($recent['label'] . ' : userId ' . substr($guserId, 0, 8) . '… attribué (backfill demandé il y a ' . max(1, (int)round((time() - $recentT) / 60)) . ' min)');
+            return $recent['pdo'];
+        }
+        /* 3) Sinon : déclencher un backfill sur la base connectée la plus récente — son push de données
+              résoudra l'appariement au tour suivant (asynchrone, doc §7). */
+        usort($unknown, fn ($a, $b) => (int)garmin_db_setting($b['pdo'], 'garmin_linked_at') <=> (int)garmin_db_setting($a['pdo'], 'garmin_linked_at'));
+        garmin_resolve_uid_db($unknown[0]['pdo'], $unknown[0]['label']);
     }
-    $GLOBALS['garmin_adopt_err'] = 'plusieurs comptes Garmin connectés côté TRQ — résolution auto tentée, détail dans le journal ci-dessous';
+    $GLOBALS['garmin_adopt_err'] = 'plusieurs comptes Garmin connectés côté TRQ — appariement auto en cours (backfill déclenché), le prochain push sera routé ; détail dans le journal ci-dessous';
     return null;
 }
 
@@ -1044,6 +1049,20 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
         'hrv'         => $j['hrvs'] ?? ($j['hrv'] ?? null),
         'usermetrics' => $j['usermetrics'] ?? null,
     ];
+    /* Ping/Pull (doc §8) : les items {userId, callbackURL} SANS summaryId sont des notifications —
+       les données réelles sont récupérées en rappelant la callbackURL (token de pull inclus dans l'URL). */
+    $pingTypes = ['activities' => 'activity', 'manualActivities' => 'activity', 'manuallyUpdatedActivities' => 'activity', 'moveIQActivities' => 'activity', 'activityFiles' => 'files', 'activityDetails' => 'details'];
+    $pings = [];
+    foreach ($lists as $type => $items) {
+        if (!is_array($items)) continue;
+        foreach ($items as $k => $it) {
+            if (is_array($it) && !empty($it['callbackURL'])) {
+                $pings[] = ['url' => (string)$it['callbackURL'], 'type' => $pingTypes[$type] ?? 'activity'];
+                unset($items[$k]);
+            }
+        }
+        $lists[$type] = array_values($items);
+    }
     /* Certains types arrivent en tableau plat avec un champ summaryType */
     if (!array_filter($lists) && isset($j[0]) && is_array($j[0])) {
         $map = ['ACTIVITY_SUMMARY' => 'activity', 'MANUAL_ACTIVITY' => 'activity', 'MANUALLY_UPDATED_ACTIVITY' => 'activity', 'DAILY_SUMMARY' => 'daily', 'SLEEP_SUMMARY' => 'sleep', 'HRV_SUMMARY' => 'hrv', 'USERMETRICS_SUMMARY' => 'usermetrics', 'BODYCOMPOSITION_SUMMARY' => 'usermetrics'];
@@ -1077,11 +1096,26 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
         }
     }
 
-    $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => [], 'types' => [], 'uid' => $uid];
+    $res = ['activities' => 0, 'wellness' => 0, 'files' => 0, 'details' => 0, 'errors' => [], 'types' => [], 'uid' => $uid, 'pulled' => 0, 'pings' => count($pings)];
     foreach ($lists as $type => $items) {
         if (!is_array($items)) continue;
-        $res['types'][$type] = count($items);          // diagnostic : quels types Garmin a poussés
+        if ($items) $res['types'][$type] = count($items);          // diagnostic : quels types Garmin a poussés
         garmin_ingest($pdo, $items, $type, $res);
+    }
+    /* Ping/Pull : rappel de chaque callbackURL (le pull token est DANS l'URL, doc §8.2) puis ingestion
+       des résumés renvoyés. Timeout court : Garmin attend un ACK < 30 s. */
+    foreach ($pings as $pg) {
+        try {
+            $data = garmin_http_raw('GET', $pg['url'], null, ['Accept: application/json'], 10);
+            $items = array_values(array_filter(is_array($data) ? $data : [], 'is_array'));
+            $res['pulled'] += count($items);
+            if ($items) {
+                $res['types'][$pg['type']] = ($res['types'][$pg['type']] ?? 0) + count($items);
+                garmin_ingest($pdo, $items, $pg['type'], $res);
+            }
+        } catch (Throwable $e) {
+            $res['errors'][] = 'callback : ' . $e->getMessage();
+        }
     }
     try { garmin_cfg_set($pdo, 'garmin_webhook_last', json_encode(['when' => time(), 'res' => $res], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
     return $res;
@@ -1111,6 +1145,30 @@ function garmin_http(string $url, array $params): array {
     if (!is_array($j)) return ['_http' => $code, '_raw' => substr((string)$body, 0, 500)];
     if ($code >= 400) return $j + ['_http' => $code];
     return $j;
+}
+
+/** HTTP minimal renvoyant le code de statut (sans exception sur 4xx — pour les sondes). */
+function garmin_http_code(string $method, string $url, array $headers, int $timeout = 15): int {
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_CUSTOMREQUEST  => $method,
+        CURLOPT_HTTPHEADER     => array_values(array_filter($headers)),
+    ]);
+    curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    return $code;
+}
+
+/** Le payload est un ping (doc §8.2) : listes d'items {userId, callbackURL} sans summaryId —
+    les données réelles doivent être récupérées en rappelant la callbackURL (Ping/Pull). */
+function garmin_payload_is_ping(array $j): bool {
+    foreach (['activities', 'activityFiles', 'activityDetails', 'moveIQActivities', 'manualActivities', 'manuallyUpdatedActivities', 'dailies', 'sleeps', 'hrvs', 'hrv', 'usermetrics', 'bodyComps', 'pulseox', 'epochs'] as $lk) {
+        if (!empty($j[$lk][0]['callbackURL'])) return true;
+    }
+    return false;
 }
 
 /** HTTP générique avec token Bearer — renvoie le JSON décodé, lève une exception avec extrait du corps si erreur. */
