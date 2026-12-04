@@ -2236,6 +2236,7 @@ if ($p === 'activities') {
         <h1 class="text-2xl font-bold tracking-tight">Activités</h1>
         <p class="text-sm text-muted-foreground">Historique de vos entraînements et métriques clés</p>
       </div>
+      <?php if (isset($_GET['deleted'])): ?><div class="alert"><h3>Séance supprimée.</h3></div><?php endif; ?>
 
       <div class="flex items-center gap-2 flex-wrap">
         <form method="get" class="flex items-center gap-2">
@@ -2326,6 +2327,13 @@ if ($p === 'activity' && $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exis
     $v = (int)($_POST['ftp_val'] ?? 0);
     if ($v >= 50 && $v <= 1000) cfg_set('ftp', (string)$v);
     header('Location: ?p=activity&id=' . urlencode(trim((string)($_POST['act_id'] ?? ''))) . '&ftpadopt=1');
+    exit;
+}
+
+/* Suppression d'une séance (bouton de la fiche activité — poubelle en haut à droite) */
+if ($p === 'activity' && $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('act_delete', $_POST)) {
+    $pdo->prepare('DELETE FROM activities WHERE id=?')->execute([trim((string)($_POST['act_id'] ?? ''))]);
+    header('Location: ?p=activities&deleted=1');
     exit;
 }
 
@@ -2514,6 +2522,11 @@ if ($p === 'activity') {
           <button type="button" class="btn" data-variant="outline" data-size="sm" title="RPE & ressenti de la séance" onclick="document.getElementById('modal-feel').showModal()">
             <span id="feelChipText"><span class="font-semibold">RPE</span> <?= $actRpe !== null ? $actRpe . '/10' : '—' ?><?= $actFeel !== null && isset($FEEL_LB[$actFeel]) ? ' · ' . h($FEEL_LB[$actFeel]) : '' ?></span>
           </button>
+          <form method="post" action="?p=activity" onsubmit="return confirm('Supprimer définitivement cette séance ? Cette action est irréversible.');">
+            <input type="hidden" name="act_delete" value="1">
+            <input type="hidden" name="act_id" value="<?= h($a['id']) ?>">
+            <button type="submit" class="btn" data-variant="ghost" data-size="icon-sm" title="Supprimer la séance" aria-label="Supprimer la séance" style="color: var(--destructive)"><?= ico('trash') ?></button>
+          </form>
           <?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?>
           <?= sport_badge($a['sport'], $a['type']) ?>
         </div>
