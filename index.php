@@ -5381,7 +5381,7 @@ if ($p === 'records') {
         </div>
       </div>
     </div>
-    <?php foot();
+    <?php foot(); exit;
 }
 
 if ($p === 'power') {
