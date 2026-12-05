@@ -910,7 +910,7 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
     foreach (array_keys($fields) as $k) if ($k !== 'id') $sets[] = "$k=excluded.$k";
     $st = $pdo->prepare("INSERT INTO activities ($cols) VALUES ($ph) ON CONFLICT(id) DO UPDATE SET " . implode(', ', $sets));
     $st->execute(array_values($fields));
-    $res['activities']++;
+    $res['activities'] = ($res['activities'] ?? 0) + 1;
 }
 
 /* ---------------- FICHIERS D'ACTIVITÉ (Activity Files / Activity Details) ----------------
