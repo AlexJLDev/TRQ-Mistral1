@@ -189,6 +189,10 @@ function db(): PDO {
         if (!in_array('notes', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN notes TEXT");
         if (!in_array('is_race', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN is_race INTEGER DEFAULT 0");
         if (!in_array('source', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN source TEXT");
+        /* Backfill de provenance des séances importées avant la colonne source : Garmin (synced 2 /
+           id g-…), Zepp (3), démo (1), intervals.icu pour le reste. Ne touche que les lignes encore
+           vides — sans coût après le premier passage, et sans cfg() (récursion db() interdite ici). */
+        $pdo->exec("UPDATE activities SET source = CASE WHEN synced = 2 THEN 'garmin' WHEN synced = 3 THEN 'zepp' WHEN id LIKE 'g-%' THEN 'garmin' WHEN synced = 1 THEN 'demo' ELSE 'icu' END WHERE source IS NULL OR source = ''");
         $pcols = array_column($pdo->query("PRAGMA table_info(planned_workouts)")->fetchAll(), 'name');
         foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT', 'is_race' => 'INTEGER DEFAULT 0'] as $c => $t)
             if (!in_array($c, $pcols, true)) $pdo->exec("ALTER TABLE planned_workouts ADD COLUMN $c $t");
