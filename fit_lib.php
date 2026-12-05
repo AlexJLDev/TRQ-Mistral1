@@ -19,8 +19,11 @@
      vérifié sur un vrai FIT : 67,53 km / 2h21 = 28,5 km/h réels, valeur brute ≈ 7 930),
      7 puissance, 9 pente (×100 %), 13 température, 73 vitesse enrichie,
      78 altitude enrichie, 253 timestamp ;
-   - message event = 21 : changements de vitesse Di2 (event 31 = dérailleur avant,
-     32 = dérailleur arrière, data16 = nombre de dents du nouveau pignon/plateau).
+   - message event = 21 : changements de vitesse Di2 — events 42 (front_gear_change) /
+     43 (rear_gear_change), data uint32 « gear_change_data » = front_gear (bits 0-7),
+     front_gear_num (8-15), rear_gear (16-23), rear_gear_num (24-31) ; certains appareils
+     (ex. Edge + app Connect IQ « Shifting ») les écrivent aussi en champs développeur
+     (message 206 + définitions avec flag dev, champ nommé front_gear/rear_gear).
    ================================================================================ */
 
 const FIT_EPOCH_UNIX = 631065600;
@@ -42,7 +45,7 @@ function fit_read_value(string $raw, int $btype, bool $be) {
     if ($sz === 0 || strlen($raw) < $sz) return null;         // string (7) + types inconnus ignorés
     $x = match ($btype) {
         1           => unpack('c', $raw)[1],
-        2, 10, 13   => unpack('C', $raw)[1],
+        0, 2, 10, 13 => unpack('C', $raw)[1],   // 0 = enum : encodé comme un uint8 (event, sport…)
         131         => (($v = unpack($be ? 'n' : 'v', $raw)[1]) >= 32768 ? $v - 65536 : $v),
         132, 139    => unpack($be ? 'n' : 'v', $raw)[1],
         133         => (($v = unpack($be ? 'N' : 'V', $raw)[1]) >= 2147483648 ? $v - 4294967296 : $v),
@@ -94,6 +97,7 @@ function fit_parse_streams(string $bin): array {
     $lastTs = 0; $t0 = null;
     $S = [];
     $lapsUnix = [];
+    $evSeen = [];            // histogramme des types d'event vus (message 21) — pour le testeur Diagnostic
 
     while ($p < $end) {
         $hb = ord($bin[$p++]);
@@ -195,19 +199,33 @@ function fit_parse_streams(string $bin): array {
             }
         } elseif ($gnum === 19 && $ts !== null) {        // lap
             $lapsUnix[] = isset($vals[2]) && $vals[2] !== null ? FIT_EPOCH_UNIX + (int)$vals[2] : $ts;
-        } elseif ($gnum === 21 && $ts !== null) {        // event (changements de vitesse Di2)
-            $ev  = $vals[0] ?? null;
-            $d16 = $vals[2] ?? null;
-            if ($d16 !== null && $d16 > 0 && ($ev === 31 || $ev === 32)) {
+        } elseif ($gnum === 21 && $ts !== null) {        // event (profil FIT officiel)
+            $ev = $vals[0] ?? null;
+            if ($ev !== null) $evSeen[(int)$ev] = ($evSeen[(int)$ev] ?? 0) + 1;
+            /* 42 = front_gear_change, 43 = rear_gear_change (Event enum) : le data uint32
+               (field 3, « gear_change_data ») porte l'état complet — front_gear bits 0-7,
+               front_gear_num bits 8-15, rear_gear bits 16-23, rear_gear_num bits 24-31.
+               Les deux dents sont donc écrites quel que soit l'event reçu. */
+            if ($ev === 42 || $ev === 43) {
+                $d32 = $vals[3] ?? null;
+                $d16 = $vals[2] ?? null;
                 if ($t0 === null) $t0 = $ts;
                 $i = max(0, $ts - $t0);
-                if ($i <= 90000) fit_stream_put($S, $ev === 31 ? 'front_gear' : 'rear_gear', $i, (float)$d16, 0);
+                if ($i <= 90000) {
+                    if ($d32 !== null && $d32 > 0) {
+                        $fg = $d32 & 0xFF; $rg = ($d32 >> 16) & 0xFF;
+                        if ($fg > 0 && $fg < 255) fit_stream_put($S, 'front_gear', $i, (float)$fg, 0);
+                        if ($rg > 0 && $rg < 255) fit_stream_put($S, 'rear_gear', $i, (float)$rg, 0);
+                    } elseif ($d16 !== null && $d16 > 0) {
+                        fit_stream_put($S, $ev === 42 ? 'front_gear' : 'rear_gear', $i, (float)$d16, 0);
+                    }
+                }
             }
         }
     }
     $S = fit_finalize_streams($S);
     $total = stream_length($S);
-    return [$S, fit_lap_defs($lapsUnix, (int)$t0, $total)];
+    return [$S, fit_lap_defs($lapsUnix, (int)$t0, $total), $evSeen];
 }
 
 /** Parse un fichier .TCX (fallback rare) → [streams, tours]. */

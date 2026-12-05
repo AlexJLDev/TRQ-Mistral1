@@ -5518,7 +5518,7 @@ if ($p === 'diag') {
                 $fitTest = ['error' => 'Format non reconnu — il faut le fichier original Garmin (.FIT), un .GPX ou un .TCX.'];
             } else {
                 try {
-                    [$S, $lapDefs] = match ($ftype) {
+                    [$S, $lapDefs, $evSeen] = match ($ftype) {
                         'TCX' => tcx_parse_streams($bin),
                         'GPX' => gpx_parse_streams($bin),
                         default => fit_parse_streams($bin),
@@ -5541,6 +5541,7 @@ if ($p === 'diag') {
                         'laps'    => count($lapDefs),
                         'front'   => $fg ? [min($fg), max($fg), $shifts($S['front_gear'])] : null,
                         'rear'    => $rg ? [min($rg), max($rg), $shifts($S['rear_gear'])] : null,
+                        'events'  => $evSeen ?? [],
                         'verdict' => $n >= 5,
                     ];
                 } catch (Throwable $e) {
@@ -5607,6 +5608,7 @@ if ($p === 'diag') {
               </p>
               <p class="text-xs text-muted-foreground">Flux extraits : <?= h(implode(', ', array_map(fn($k, $c) => $k . ' (' . $c . ')', array_keys($fitTest['streams']), $fitTest['streams']))) ?></p>
               <p class="text-xs text-muted-foreground">Tours appareil : <?= (int)$fitTest['laps'] ?><?= $fitTest['front'] ? ' · Dérailleur avant : ' . (int)$fitTest['front'][0] . '–' . (int)$fitTest['front'][1] . ' dents (' . (int)$fitTest['front'][2] . ' changements)' : '' ?><?= $fitTest['rear'] ? ' · Dérailleur arrière : ' . (int)$fitTest['rear'][0] . '–' . (int)$fitTest['rear'][1] . ' dents (' . (int)$fitTest['rear'][2] . ' changements)' : '' ?></p>
+                        <?php $evNAMES = [0 => 'timer', 3 => 'workout', 5 => 'power_down', 6 => 'power_up', 8 => 'session', 9 => 'lap', 11 => 'battery', 26 => 'activity', 28 => 'length', 32 => 'user_marker', 36 => 'calibration', 42 => 'front_gear', 43 => 'rear_gear', 44 => 'rider_position']; $evL = []; foreach (($fitTest['events'] ?? []) as $evT => $evC) { $evL[] = ($evNAMES[$evT] ?? 'type ' . $evT) . ' × ' . $evC; } if ($evL) : ?><p class="text-xs text-muted-foreground">Événements FIT vus : <?= htmlspecialchars(implode(' · ', $evL)) ?></p><?php endif ?>
             </div>
           <?php endif; ?>
         <?php endif; ?>
