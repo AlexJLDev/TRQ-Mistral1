@@ -374,6 +374,7 @@ function zepp_sync_workouts(int $days = 90, array &$res = []): void {
                 'avg_hr'    => (float)(zepp_num($it, ['averageHeartRate', 'avgHeartRate', 'avgHr', 'avg_heart_rate']) ?? 0),
                 'max_hr'    => (float)(zepp_num($it, ['maxHeartRate', 'maxHr', 'max_heart_rate']) ?? 0),
                 'avg_speed' => 0.0,
+                'source'    => 'zepp',
                 'synced'    => 3,                    /* 3 = importé depuis Zepp */
             ];
             $dist = (float)$fields['distance'];
@@ -632,6 +633,7 @@ function zepp_ingest_streams(PDO $pdo, array $S, int $start, string $fid, array 
             'avg_hr' => $hrNz ? round(array_sum($hrNz) / count($hrNz)) : 0,
             'max_hr' => $hrNz ? (float)max($hrNz) : 0,
             'avg_speed' => $spdNz ? round(array_sum($spdNz) / count($spdNz), 2) : 0,
+            'source' => 'zepp',
             'synced' => 3,
         ];
         $cols = implode(', ', array_keys($row));

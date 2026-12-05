@@ -27,8 +27,8 @@ try {
         
         $list = icu_get('/athlete/' . athlete_id() . '/activities', $q);
         $ins = $pdo->prepare('INSERT INTO activities
-            (id,date,type,sport,name,duration,distance,elev,avg_hr,max_hr,avg_speed,avg_w,icu_load)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            (id,date,type,sport,name,duration,distance,elev,avg_hr,max_hr,avg_speed,avg_w,icu_load,source)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,\'icu\')
             ON CONFLICT(id) DO UPDATE SET
                 name=CASE WHEN activities.name_custom=1 THEN activities.name ELSE excluded.name END,
                 duration=excluded.duration, distance=excluded.distance, elev=excluded.elev,

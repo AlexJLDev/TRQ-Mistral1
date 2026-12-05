@@ -880,7 +880,12 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
         foreach ($chk->fetchAll() as $ex) {
             $ed = (int)$ex['duration'];
             $tol = max(120, (int)round(0.2 * max($gDur, $ed)));
-            if ($ed > 0 && $gDur > 0 && abs($ed - $gDur) <= $tol) { $res['skipped']++; return; }   // déjà présente → pas d'import
+            if ($ed > 0 && $gDur > 0 && abs($ed - $gDur) <= $tol) {
+                /* déjà présente → pas d'import, mais la confirmation venant de la source directe
+                   (Garmin) marque la provenance : intervals.icu est un tiers (Garmin → ICU → TRQ). */
+                try { $pdo->prepare("UPDATE activities SET source = CASE WHEN source = 'manual' THEN source ELSE 'garmin' END WHERE id = ?")->execute([$ex['id']]); } catch (Throwable $e) {}
+                $res['skipped']++; return;
+            }
         }
     } catch (Throwable $e) {}
     $fields = [
@@ -896,6 +901,7 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
         'max_hr'    => (float)($it['maxHeartRateInBeatsPerMinute'] ?? 0),
         'avg_w'     => (float)($it['averageBikePowerInWatts'] ?? ($it['averagePowerInWatts'] ?? 0)),
         'avg_speed' => (float)($it['averageSpeedInMetersPerSecond'] ?? 0),
+        'source'    => 'garmin',   /* provenance directe — gagne sur intervals.icu (tiers) en cas de doublon */
         'synced'    => 2,   /* 2 = importé depuis Garmin (webhooks push) */
     ];
     $cols = implode(', ', array_keys($fields));
@@ -1002,8 +1008,8 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
             'max_hr' => $hrNz ? (float)max($hrNz) : 0,
             'avg_speed' => $spdNz ? round(array_sum($spdNz) / count($spdNz), 2) : 0,
         ];
-        $cols = 'id, date, type, sport, name, duration, distance, elev, avg_hr, max_hr, avg_speed, avg_w, synced';
-        $pdo->prepare('INSERT INTO activities (' . $cols . ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,2)')
+        $cols = 'id, date, type, sport, name, duration, distance, elev, avg_hr, max_hr, avg_speed, avg_w, synced, source';
+        $pdo->prepare("INSERT INTO activities ($cols) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,2,'garmin')")
             ->execute([$row['id'], $row['date'], $row['type'], $row['sport'], $row['name'], $row['duration'],
                        $row['distance'], $row['elev'], $row['avg_hr'], $row['max_hr'], $row['avg_speed'], 0]);
         $res['activities'] = ($res['activities'] ?? 0) + 1;
@@ -1011,9 +1017,12 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
 
     /* tours appareil du fichier si la séance n'en a pas déjà (définitions, pas les stats) */
     if (empty($row['laps']) && $lapDefs) $row['laps'] = json_encode($lapDefs);
-    /* les streams sont stockés d'abord : même si l'analyse échoue, les données brutes sont conservées */
+    /* les streams sont stockés d'abord : même si l'analyse échoue, les données brutes sont conservées.
+       Le fichier .FIT vient directement de la montre : la provenance de la séance devient Garmin
+       (même si la ligne avait d'abord été créée par intervals.icu — la source directe gagne). */
     $row['streams'] = gzcompress(json_encode($S), 6);
-    $pdo->prepare('UPDATE activities SET streams = ? WHERE id = ?')->execute([$row['streams'], $row['id']]);
+    $pdo->prepare("UPDATE activities SET streams = ?, source = CASE WHEN source = 'manual' THEN source ELSE 'garmin' END WHERE id = ?")
+        ->execute([$row['streams'], $row['id']]);
     try {
         garmin_analyze_row($pdo, $row);            /* NP, IF, TSS, zones, MMP, tours, W'bal… comme une séance ICU */
         $res['files'] = ($res['files'] ?? 0) + 1;

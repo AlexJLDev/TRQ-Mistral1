@@ -17,7 +17,9 @@
    - champs record utilisés : 0/1 lat/lon (semi-cercles), 2 altitude (×5, +500),
      3 FC, 4 cadence (rpm), 5 distance (×100 m), 6 vitesse (×100 m/s),
      7 puissance, 9 pente (×100 %), 13 température, 73 vitesse enrichie,
-     78 altitude enrichie, 253 timestamp.
+     78 altitude enrichie, 253 timestamp ;
+   - message event = 21 : changements de vitesse Di2 (event 31 = dérailleur avant,
+     32 = dérailleur arrière, data16 = nombre de dents du nouveau pignon/plateau).
    ================================================================================ */
 
 const FIT_EPOCH_UNIX = 631065600;
@@ -93,9 +95,13 @@ function fit_parse_streams(string $bin): array {
 
     while ($p < $end) {
         $hb = ord($bin[$p++]);
+        /* Header d'enregistrement (spec FIT rev 1.8/2.x §4.1) :
+           - bit 7 (0x80) = 1 → header « timestamp compressé » (DATA seulement : local 2 bits + offset 5 bits) ;
+           - bit 7 = 0 → header normal : bit 6 (0x40) = 1 → DEFINITION, bit 5 (0x20) = champs développeur,
+             bits 0-3 = numéro de message local. */
         $isDef = false; $dev = false; $local = 0; $tsOff = null;
-        if ($hb & 0x80) { $isDef = ($hb & 0x40) !== 0; $dev = ($hb & 0x20) !== 0; $local = $hb & 0x0F; }
-        else            { $local = ($hb & 0x60) >> 5; $tsOff = $hb & 0x1F; }
+        if ($hb & 0x80) { $local = ($hb & 0x60) >> 5; $tsOff = $hb & 0x1F; }
+        else            { $isDef = ($hb & 0x40) !== 0; $dev = ($hb & 0x20) !== 0; $local = $hb & 0x0F; }
 
         if ($isDef) {
             if ($p + 5 > $end) break;
@@ -150,6 +156,14 @@ function fit_parse_streams(string $bin): array {
             fit_stream_put($S, 'lng', $i, isset($vals[1]) ? $vals[1] * 180.0 / 2147483648.0 : null);
         } elseif ($gnum === 19 && $ts !== null) {        // lap
             $lapsUnix[] = isset($vals[2]) && $vals[2] !== null ? FIT_EPOCH_UNIX + (int)$vals[2] : $ts;
+        } elseif ($gnum === 21 && $ts !== null) {        // event (changements de vitesse Di2)
+            $ev  = $vals[0] ?? null;
+            $d16 = $vals[2] ?? null;
+            if ($d16 !== null && $d16 > 0 && ($ev === 31 || $ev === 32)) {
+                if ($t0 === null) $t0 = $ts;
+                $i = max(0, $ts - $t0);
+                if ($i <= 90000) fit_stream_put($S, $ev === 31 ? 'front_gear' : 'rear_gear', $i, (float)$d16, 0);
+            }
         }
     }
     $S = fit_finalize_streams($S);

@@ -236,6 +236,7 @@ function ico(string $name, string $cls = 'inline-block size-4 shrink-0 align-[-2
         'calendar'    => '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
         'download'    => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
         'upload'      => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+        'watch'       => '<circle cx="12" cy="12" r="6"/><polyline points="12 10 12 12 13 13"/><path d="M16.13 7.66l-.81-4.05a2 2 0 0 0-2-1.61h-2.68a2 2 0 0 0-2 1.61l-.78 4.05"/><path d="M7.88 16.36l.8 4a2 2 0 0 0 2 1.61h2.72a2 2 0 0 0 2-1.61l.81-4"/>',
         'save'        => '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
         'repeat'      => '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
         'chat'        => '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
@@ -384,6 +385,26 @@ function tss_badge(?float $tss, ?string $type = 'power'): string {
         default => '',
     };
     return '<span class="badge" ' . $variant . ' title="' . h($sub) . '">' . $label . ' <span class="text-[10px] opacity-75 font-normal ml-0.5">' . $sub . '</span></span>';
+}
+
+/* Badge de provenance d'une séance : Garmin (source directe), intervals.icu (tiers), Zepp.
+   La source 'manual' = saisie sans montre, affichée à part (badge « Saisie manuelle »).
+   En cas de doublon Garmin + intervals, la provenance directe (Garmin) est conservée : le
+   badge reflète d'où viennent réellement les données, pas le dernier import. */
+function activity_source_badge(array $a): string {
+    $src = trim((string)($a['source'] ?? ''));
+    if ($src === 'manual') return '';
+    if ($src === '') {
+        $sync = (int)($a['synced'] ?? 0);
+        if ($sync === 1) return '';   /* 1 = séance de démonstration */
+        $src = $sync === 2 ? 'garmin' : ($sync === 3 ? 'zepp' : (str_starts_with((string)($a['id'] ?? ''), 'g-') ? 'garmin' : 'icu'));
+    }
+    return match($src) {
+        'garmin' => '<span class="badge bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/25 gap-1" title="Importée directement depuis Garmin Connect (push webhook + fichier FIT)">' . ico('watch') . ' Garmin</span>',
+        'zepp'   => '<span class="badge bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/25 gap-1" title="Importée depuis Zepp">' . ico('pulse') . ' Zepp</span>',
+        'icu'    => '<span class="badge bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/25 gap-1" title="Importée depuis intervals.icu (tiers : les données passent d\'abord par ICU)">' . ico('gauge') . ' intervals.icu</span>',
+        default  => '',
+    };
 }
 
 function sport_badge(string $sport, string $type = ''): string {
@@ -2397,6 +2418,29 @@ if ($p === 'activity') {
     $gradeSeries = !empty($S['grade']) ? $ds($S['grade']) : [];
     $tempSeries  = !empty($S['temp']) ? $ds($S['temp']) : [];
 
+    /* Vitesses (dérailleurs avant/arrière, depuis le fichier FIT Garmin — events Di2 31/32).
+       Flux en pas-de-vis 1 Hz : 0 = pas encore de capteur ; downsample = dernière valeur du bucket
+       (une moyenne brouillerait les paliers). Prolongé jusqu'à la fin de séance (le pignon reste engagé). */
+    $frontGearAll = !empty($S['front_gear']) ? clean($S['front_gear']) : [];
+    $rearGearAll  = !empty($S['rear_gear']) ? clean($S['rear_gear']) : [];
+    $gearShifts = function (array $x): int {
+        $c = 0; $prev = null;
+        foreach ($x as $v) { if ($v <= 0) continue; if ($prev !== null && $v !== $prev) $c++; $prev = $v; }
+        return $c;
+    };
+    $gearPrep = function (array $x) use ($step, $nStream): array {
+        if (!$x) return [];
+        while (count($x) < $nStream) $x[] = end($x);
+        if ($step === 1) return $x;
+        $o = [];
+        for ($i = 0, $n = count($x); $i < $n; $i += $step) $o[] = $x[min($i + $step - 1, $n - 1)];
+        return $o;
+    };
+    $frontGearSeries = $gearPrep($frontGearAll);
+    $rearGearSeries  = $gearPrep($rearGearAll);
+    $frontGearArr = array_values(array_filter($frontGearAll, fn($v) => $v > 0));
+    $rearGearArr  = array_values(array_filter($rearGearAll, fn($v) => $v > 0));
+
     /* Couple (N·m) : flux intervals.icu « torque » si disponible, sinon calcul local
        couple = puissance / (2π × cadence/60) — exact pour un capteur de puissance pédalier */
     if (!empty($S['torque'])) {
@@ -2524,6 +2568,7 @@ if ($p === 'activity') {
           </button>
           <?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?>
           <?= sport_badge($a['sport'], $a['type']) ?>
+          <?= activity_source_badge($a) ?>
           <?php if (($a['source'] ?? '') === 'manual'): ?><span class="badge" data-variant="secondary" title="Séance saisie à la main depuis le calendrier (sans données montre)"><?= ico('pen') ?> <?= t('Saisie manuelle') ?></span><?php endif ?>
         </div>
       </div>
@@ -3495,6 +3540,22 @@ if ($p === 'activity') {
               </div>
             <?php endif; ?>
 
+            <?php if (!empty($frontGearSeries) || !empty($rearGearSeries)): ?>
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="gear">
+                <div class="flex items-center justify-between mb-1.5 text-xs">
+                  <span class="font-bold text-lime-600 dark:text-lime-400 flex items-center gap-1.5">
+                    <?= ico('gear') ?> Vitesses (dérailleurs — fichier FIT)
+                  </span>
+                  <span class="tabular-nums text-muted-foreground text-[11px]">
+                    <?php if (!empty($frontGearArr)): ?>Avant: <strong><?= (int)min($frontGearArr) ?>–<?= (int)max($frontGearArr) ?> dents</strong> · <?php endif ?>
+                    <?php if (!empty($rearGearArr)): ?>Arrière: <strong><?= (int)min($rearGearArr) ?>–<?= (int)max($rearGearArr) ?> dents</strong> · <?php endif ?>
+                    Changements: <strong><?= ($gearShifts)($frontGearAll) + ($gearShifts)($rearGearAll) ?></strong>
+                  </span>
+                </div>
+                <div class="h-32 w-full"><canvas id="stkGear"></canvas></div>
+              </div>
+            <?php endif; ?>
+
             <?php if ($wb): ?>
               <div class="border rounded-lg p-3 bg-muted/10" data-metric="wb">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
@@ -4147,6 +4208,8 @@ if ($p === 'activity') {
     const gradeData = <?= json_encode($gradeSeries ?? []) ?>;
     const tempData = <?= json_encode($tempSeries ?? []) ?>;
     const torqueData = <?= json_encode($torqueSeries ?? []) ?>;
+    const gearFrontData = <?= json_encode($frontGearSeries ?? []) ?>;
+    const gearRearData = <?= json_encode($rearGearSeries ?? []) ?>;
     const step = <?= $step ?>;
     const ftpValue = <?= (float)$ftp ?>;
 
@@ -4888,6 +4951,24 @@ if ($p === 'activity') {
                     scales: {
                         x: { display: false },
                         y: { title: { display: true, text: 'N·m' }, min: 0 }
+                    }
+                }
+            }));
+        }
+        // 10. Stacked Gears (dérailleurs Di2, fichier FIT)
+        const elGear = document.getElementById('stkGear');
+        if (elGear && (gearFrontData.length || gearRearData.length)) {
+            const gearSets = [];
+            if (gearFrontData.length) gearSets.push({ label: 'Avant (dents)', data: gearFrontData, borderColor: '#84cc16', stepped: true, borderWidth: 1.4, pointRadius: 0 });
+            if (gearRearData.length) gearSets.push({ label: 'Arrière (dents)', data: gearRearData, borderColor: '#94a3b8', stepped: true, borderWidth: 1.2, pointRadius: 0 });
+            stackedCharts.push(new Chart(elGear, {
+                type: 'line',
+                data: { labels: labels, datasets: gearSets },
+                options: {
+                    ...commonOptions,
+                    scales: {
+                        x: { display: false },
+                        y: { title: { display: true, text: 'dents' }, beginAtZero: false }
                     }
                 }
             }));
