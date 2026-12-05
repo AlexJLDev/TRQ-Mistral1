@@ -5500,6 +5500,55 @@ if ($p === 'diag') {
         echo '<div class="max-w-3xl mx-auto px-4 py-8"><div class="card p-5 text-sm">Accès réservé aux administrateurs.</div></div>';
         foot(); exit;
     }
+    /* Testeur FIT : un vrai .FIT/.TCX/.GPX (export « fichier original » de Garmin Connect) est passé
+       dans le MÊME parser que le webhook (fit_lib.php) — le résultat affiché est exactement ce
+       qu'importera un push Garmin, sans attendre la prochaine sortie. */
+    $fitTest = null;
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_FILES['fitfile']) && is_array($_FILES['fitfile'])) {
+        $ff = $_FILES['fitfile'];
+        if (($ff['error'] ?? 1) !== UPLOAD_ERR_OK || $ff['size'] <= 0 || $ff['size'] > 30 * 1024 * 1024) {
+            $fitTest = ['error' => 'Fichier invalide, vide ou > 30 Mo.'];
+        } else {
+            $bin = (string)file_get_contents($ff['tmp_name']);
+            $head = substr($bin, 0, 300);
+            $ftype = (strlen($bin) > 14 && substr($bin, 8, 4) === '.FIT') ? 'FIT'
+                   : (str_contains($head, '<gpx') ? 'GPX'
+                   : (str_contains($head, 'TrainingCenterDatabase') ? 'TCX' : ''));
+            if ($ftype === '') {
+                $fitTest = ['error' => 'Format non reconnu — il faut le fichier original Garmin (.FIT), un .GPX ou un .TCX.'];
+            } else {
+                try {
+                    [$S, $lapDefs] = match ($ftype) {
+                        'TCX' => tcx_parse_streams($bin),
+                        'GPX' => gpx_parse_streams($bin),
+                        default => fit_parse_streams($bin),
+                    };
+                    $n = stream_length($S);
+                    $spd = array_values(array_filter($S['velocity_smooth'] ?? [], fn($x) => $x > 0));
+                    $fg = array_values(array_filter($S['front_gear'] ?? [], fn($x) => $x > 0));
+                    $rg = array_values(array_filter($S['rear_gear'] ?? [], fn($x) => $x > 0));
+                    $shifts = function (array $x): int { $c = 0; $prev = null; foreach ($x as $v) { if ($v <= 0) continue; if ($prev !== null && $v !== $prev) $c++; $prev = $v; } return $c; };
+                    $fitTest = [
+                        'type'    => $ftype,
+                        'size'    => strlen($bin),
+                        'points'  => $n,
+                        'dur'     => $n,
+                        'dist'    => !empty($S['distance']) ? (float)end($S['distance']) : 0,
+                        'elev'    => !empty($S['altitude']) ? garmin_elev_gain($S['altitude']) : 0,
+                        'spd_avg' => $spd ? round(array_sum($spd) / count($spd) * 3.6, 1) : 0,
+                        'spd_max' => $spd ? round(max($spd) * 3.6, 1) : 0,
+                        'streams' => array_map('count', $S),
+                        'laps'    => count($lapDefs),
+                        'front'   => $fg ? [min($fg), max($fg), $shifts($S['front_gear'])] : null,
+                        'rear'    => $rg ? [min($rg), max($rg), $shifts($S['rear_gear'])] : null,
+                        'verdict' => $n >= 5,
+                    ];
+                } catch (Throwable $e) {
+                    $fitTest = ['error' => $e->getMessage(), 'type' => $ftype, 'size' => strlen($bin)];
+                }
+            }
+        }
+    }
     $diagFiles = ['index.php', 'lib.php', 'auth_lib.php', 'garmin_webhook.php', 'garmin_lib.php', 'sync.php', 'oauth_garmin.php'];
     $diagTail = function (string $f, int $n = 60): string {
         if (!is_file($f)) return '(fichier absent — rien enregistré)';
@@ -5538,6 +5587,29 @@ if ($p === 'diag') {
           <p class="mt-3 text-xs font-medium">Dernière réception (global) :</p>
           <pre class="mt-1 text-xs whitespace-pre-wrap bg-muted rounded p-2 max-h-40 overflow-auto"><?= h($diagLast ? json_encode($diagLast, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) : '(aucune)') ?></pre>
         </div>
+      </div>
+
+      <div class="card p-5">
+        <h2 class="text-base font-semibold">Testeur de fichier FIT</h2>
+        <p class="mt-1 text-xs text-muted-foreground">Dépose un <strong>fichier original</strong> exporté de Garmin Connect (séance → roue dentée → « Exporter au format original » → .FIT) : il passe dans le même parser que le webhook (fit_lib.php). Si les flux s'affichent ici, le push Garmin importera exactement pareil.</p>
+        <form method="post" enctype="multipart/form-data" class="mt-3 flex flex-col sm:flex-row items-start sm:items-center gap-2">
+          <input type="file" name="fitfile" accept=".fit,.tcx,.gpx" class="input h-9 text-sm" required>
+          <button class="btn" data-size="sm" type="submit">Tester la lecture</button>
+        </form>
+        <?php if ($fitTest !== null): ?>
+          <?php if (!empty($fitTest['error'])): ?>
+            <p class="mt-3 text-sm text-red-600 dark:text-red-400">✗ Erreur : <?= h($fitTest['error']) ?><?= isset($fitTest['type']) ? ' (format ' . h($fitTest['type']) . ', ' . (int)($fitTest['size'] / 1024) . ' Ko)' : '' ?></p>
+          <?php else: ?>
+            <div class="mt-3 space-y-2">
+              <p class="text-sm font-medium <?= $fitTest['verdict'] ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400' ?>">
+                <?= $fitTest['verdict'] ? '✓ Fichier lisible — le webhook l\'importera avec ces données :' : '✗ Aucune donnée exploitable — copie ce résultat pour le diagnostic' ?>
+                (<?= h($fitTest['type']) ?> · <?= (int)($fitTest['size'] / 1024) ?> Ko · <?= (int)$fitTest['points'] ?> points · <?= h(fmt_dur((int)$fitTest['dur'])) ?><?= $fitTest['dist'] > 0 ? ' · ' . n($fitTest['dist'] / 1000, 2) . ' km' : '' ?><?= $fitTest['elev'] > 0 ? ' · D+ ' . n($fitTest['elev'], 0) . ' m' : '' ?><?= $fitTest['spd_max'] > 0 ? ' · vitesse moy/max ' . n($fitTest['spd_avg'], 1) . '/' . n($fitTest['spd_max'], 1) . ' km/h' : '' ?>)
+              </p>
+              <p class="text-xs text-muted-foreground">Flux extraits : <?= h(implode(', ', array_map(fn($k, $c) => $k . ' (' . $c . ')', array_keys($fitTest['streams']), $fitTest['streams']))) ?></p>
+              <p class="text-xs text-muted-foreground">Tours appareil : <?= (int)$fitTest['laps'] ?><?= $fitTest['front'] ? ' · Dérailleur avant : ' . (int)$fitTest['front'][0] . '–' . (int)$fitTest['front'][1] . ' dents (' . (int)$fitTest['front'][2] . ' changements)' : '' ?><?= $fitTest['rear'] ? ' · Dérailleur arrière : ' . (int)$fitTest['rear'][0] . '–' . (int)$fitTest['rear'][1] . ' dents (' . (int)$fitTest['rear'][2] . ' changements)' : '' ?></p>
+            </div>
+          <?php endif; ?>
+        <?php endif; ?>
       </div>
 
       <div class="card p-5">
