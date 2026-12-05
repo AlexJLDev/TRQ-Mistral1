@@ -1193,13 +1193,17 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
     ];
     /* Ping/Pull (doc §8) : les items {userId, callbackURL} SANS summaryId sont des notifications —
        les données réelles sont récupérées en rappelant la callbackURL (token de pull inclus dans l'URL). */
-    $pingTypes = ['activities' => 'activity', 'manualActivities' => 'activity', 'manuallyUpdatedActivities' => 'activity', 'moveIQActivities' => 'activity', 'activityFiles' => 'files', 'activityDetails' => 'details'];
+    /* Clés = clés internes de $lists (pas les noms bruts Garmin) — sinon tous les pings
+       tombaient sur « activity » et un fichier FIT était pullé en JSON (perte du binaire). */
+    $pingTypes = ['activity' => 'activity', 'manual' => 'activity', 'manualupd' => 'activity', 'files' => 'files', 'details' => 'details'];
     $pings = [];
     foreach ($lists as $type => $items) {
         if (!is_array($items)) continue;
         foreach ($items as $k => $it) {
             if (is_array($it) && !empty($it['callbackURL'])) {
-                $pings[] = ['url' => (string)$it['callbackURL'], 'type' => $pingTypes[$type] ?? 'activity'];
+                /* L'item complet est conservé : pour « files », la callbackURL renvoie le
+                   binaire .FIT (doc §6.4) et le parse a besoin de summaryId/fileType/startTime. */
+                $pings[] = ['url' => (string)$it['callbackURL'], 'type' => $pingTypes[$type] ?? 'activity', 'it' => $it];
                 unset($items[$k]);
             }
         }
@@ -1215,8 +1219,10 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
             if (!is_array($lists[$k])) $lists[$k] = [$it]; else $lists[$k][] = $it;
         }
     }
-    if (!array_filter($lists)) {
-        /* Journalisé aussi : un push d'un type inconnu ne doit pas passer inaperçu dans « Dernière réception ». */
+    if (!array_filter($lists) && !$pings) {
+        /* Journalisé aussi : un push d'un type inconnu ne doit pas passer inaperçu dans « Dernière réception ».
+           Les pings (callbackURL) comptent : un payload activityFiles ne contient QUE des pings —
+           l'ignorer ici ferait perdre le fichier FIT sans jamais le télécharger. */
         $ign = ['when' => time(), 'res' => ['ignored' => 'aucun type connu (clés : ' . implode(', ', array_slice(array_keys($j), 0, 8)) . ')']];
         try { garmin_cfg_set($pdo, 'garmin_webhook_last', json_encode($ign, JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
         return ['ignored' => $ign['res']['ignored']];
@@ -1245,8 +1251,15 @@ function garmin_webhook_process(PDO $pdo, string $raw): array {
         garmin_ingest($pdo, $items, $type, $res);
     }
     /* Ping/Pull : rappel de chaque callbackURL (le pull token est DANS l'URL, doc §8.2) puis ingestion
-       des résumés renvoyés. Timeout court : Garmin attend un ACK < 30 s. */
+       des résumés renvoyés. Timeout court : Garmin attend un ACK < 30 s.
+       Cas particulier « files » (doc §6.4) : la callbackURL renvoie le binaire .FIT/.TCX/.GPX,
+       téléchargeable UNE seule fois — jamais en JSON : téléchargement + parse directs, sinon le
+       fichier est consommé puis perdu et la séance reste en résumé sans courbes. */
     foreach ($pings as $pg) {
+        if ($pg['type'] === 'files') {
+            try { garmin_ingest_activity_file($pdo, $pg['it'], $res); } catch (Throwable $e) { $res['errors'][] = 'callback fichier : ' . $e->getMessage(); }
+            continue;
+        }
         try {
             $data = garmin_http_raw('GET', $pg['url'], null, ['Accept: application/json'], 10);
             $items = array_values(array_filter(is_array($data) ? $data : [], 'is_array'));
