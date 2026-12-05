@@ -89,7 +89,8 @@ function fit_parse_streams(string $bin): array {
     $end = min($len, $hdrSize + $dataSize);
     $p = $hdrSize;
 
-    $defs = [];              // type local => ['num', 'be', 'fields' => [[num, size, baseType]]]
+    $defs = [];              // type local => ['num', 'be', 'fields' => [[num, size, baseType]], 'dev' => [[num, size, devIdx]]]
+    $devDefs = [];           // [developer_data_index][field_definition_number] => ['name', 'btype'] (message 206)
     $lastTs = 0; $t0 = null;
     $S = [];
     $lapsUnix = [];
@@ -113,31 +114,62 @@ function fit_parse_streams(string $bin): array {
             if ($p + 3 * $nf > $end) break;
             $fields = [];
             for ($i = 0; $i < $nf; $i++) { $fields[] = [ord($bin[$p]), ord($bin[$p + 1]), ord($bin[$p + 2])]; $p += 3; }
-            if ($dev) {                                  // champs développeur : sautés (taille déjà comptée)
+            $devFields = [];
+            if ($dev) {                                  // champs développeur : 3 o chacun = [num u8, size u8, devIdx u8]
                 if ($p >= $end) break;
-                $nd = ord($bin[$p]);
-                $p += 1 + 3 * $nd;
-                if ($p > $end) break;
+                $nd = ord($bin[$p++]);
+                if ($p + 3 * $nd > $end) break;
+                for ($k = 0; $k < $nd; $k++) {
+                    $devFields[] = [ord($bin[$p]), ord($bin[$p + 1]), ord($bin[$p + 2])];
+                    $p += 3;
+                }
             }
-            $defs[$local] = ['num' => $gnum, 'be' => (bool)$arch, 'fields' => $fields];
+            $defs[$local] = ['num' => $gnum, 'be' => (bool)$arch, 'fields' => $fields, 'dev' => $devFields];
             continue;
         }
 
         $d = $defs[$local] ?? null;
         if (!$d) break;                                  // données sans définition → fichier incohérent
         $ts = ($tsOff !== null && $lastTs > 0) ? $lastTs + $tsOff : null;
-        $vals = [];
+        $vals = []; $raws = [];
         foreach ($d['fields'] as [$fnum, $fsize, $btype]) {
+            /* Header compressé : le champ timestamp (253) est OMIS du payload — le temps
+               vient de l'offset 5 bits du header ; les autres champs suivent la définition. */
+            if ($tsOff !== null && $fnum === 253) continue;
             if ($p + $fsize > $end) { $p = $end; break 2; }
-            $vals[$fnum] = fit_read_value(substr($bin, $p, $fsize), $btype, $d['be']);
+            $raws[$fnum] = substr($bin, $p, $fsize);
+            $vals[$fnum] = fit_read_value($raws[$fnum], $btype, $d['be']);
             $p += $fsize;
+        }
+        /* Champs développeur (données constructeur — ex. vitesses Di2 du Edge 1030) : lus juste
+           après les champs standard du même message. La taille vient de la définition (où le
+           « base type » de la spec n'est pas stocké — le type réel vient du registre 206) ;
+           on avance TOUJOURS de la taille déclarée, même si le champ est inconnu. */
+        $devVals = [];
+        foreach ($d['dev'] ?? [] as [$dvNum, $dvSz, $dvIdx]) {
+            if ($dvSz <= 0 || $p + $dvSz > $end) { $p = $end; break 2; }
+            $dvRaw = substr($bin, $p, $dvSz);
+            $p += $dvSz;
+            $reg = $devDefs[$dvIdx][$dvNum] ?? null;
+            if (!$reg || ($reg['name'] ?? '') === '') continue;
+            $dv = fit_read_value($dvRaw, (int)$reg['btype'], $d['be']);
+            if ($dv !== null && $dv > 0) $devVals[$reg['name']] = $dv;
         }
         if (!empty($vals[253])) {                        // 0 = jamais un vrai timestamp (epoch 1989) -> ignoré
             $lastTs = FIT_EPOCH_UNIX + (int)$vals[253]; $ts = $lastTs;
         }
 
         $gnum = $d['num'];
-        if ($gnum === 20) {                              // record (1 Hz)
+        if ($gnum === 206) {                             // définition de champ développeur : nom + type
+            $dvIdx = $vals[0] ?? null;
+            $dvNum = $vals[1] ?? null;
+            if ($dvIdx !== null && $dvNum !== null) {
+                $devDefs[$dvIdx][$dvNum] = [
+                    'name'  => strtolower(trim(explode("\0", (string)($raws[3] ?? ''))[0])),
+                    'btype' => $vals[2] ?? 2,
+                ];
+            }
+        } elseif ($gnum === 20) {                              // record (1 Hz)
             if ($ts === null) { if ($lastTs > 0) $ts = $lastTs; else continue; }
             if ($t0 === null) $t0 = $ts;
             $i = $ts - $t0;
@@ -155,6 +187,12 @@ function fit_parse_streams(string $bin): array {
             fit_stream_put($S, 'temp', $i, isset($vals[13]) ? (float)$vals[13] : null);
             fit_stream_put($S, 'lat', $i, isset($vals[0]) ? $vals[0] * 180.0 / 2147483648.0 : null);
             fit_stream_put($S, 'lng', $i, isset($vals[1]) ? $vals[1] * 180.0 / 2147483648.0 : null);
+            /* Vitesses Di2 en champs développeur (noms vus dans les FIT Edge : front_gear / rear_gear) */
+            foreach ($devVals as $nm => $dv) {
+                if (!str_contains($nm, 'gear')) continue;
+                if (str_contains($nm, 'front'))      fit_stream_put($S, 'front_gear', $i, (float)$dv, 0);
+                elseif (str_contains($nm, 'rear'))   fit_stream_put($S, 'rear_gear', $i, (float)$dv, 0);
+            }
         } elseif ($gnum === 19 && $ts !== null) {        // lap
             $lapsUnix[] = isset($vals[2]) && $vals[2] !== null ? FIT_EPOCH_UNIX + (int)$vals[2] : $ts;
         } elseif ($gnum === 21 && $ts !== null) {        // event (changements de vitesse Di2)
