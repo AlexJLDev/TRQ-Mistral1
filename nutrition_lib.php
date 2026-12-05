@@ -101,7 +101,7 @@ function nutrition_energy(array $rows, ?float $weight): float {
 }
 
 function nutrition_day_rows(PDO $pdo, string $date): array {
-    $st = $pdo->prepare('SELECT sport, duration, kj, distance FROM activities WHERE date = ?');
+    $st = $pdo->prepare('SELECT sport, duration, kj, distance FROM activities WHERE substr(date,1,10) = ?');
     $st->execute([$date]);
     return $st->fetchAll();
 }

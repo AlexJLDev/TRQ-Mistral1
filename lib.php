@@ -1,9 +1,13 @@
 <?php
 require_once __DIR__ . '/auth_lib.php';
+require_once __DIR__ . '/lang.php';
 require_once __DIR__ . '/diagnostic.php';
 require_once __DIR__ . '/plan_compare.php';
 require_once __DIR__ . '/nutrition_lib.php';
 require_once __DIR__ . '/progress_lib.php';
+require_once __DIR__ . '/coach_lib.php';
+require_once __DIR__ . '/garmin_lib.php';
+require_once __DIR__ . '/zepp_lib.php';
 
 const DB_FILE = __DIR__ . '/data/app.sqlite';
 const MMP_DURS = [1, 5, 10, 15, 30, 60, 120, 180, 300, 600, 1200, 1800, 3600, 5400, 7200];
@@ -11,7 +15,7 @@ const RIDE_TYPES = ['Ride', 'VirtualRide', 'MountainBikeRide', 'GravelRide', 'EB
 const RUN_TYPES = ['Run', 'TrailRun', 'VirtualRun'];
 const SWIM_TYPES = ['Swim'];
 /** Colonnes d'une activité SANS le flux binaire (évite de charger des Mo par ligne dans les listes). */
-const ACT_COLS = 'id,date,type,sport,name,duration,distance,elev,avg_hr,max_hr,avg_speed,avg_w,np,if_,tss,tss_type,vi,ef,decoupling,kj,cadence,icu_load,mmp,zones,hr_zones,intervals,wko_metrics,laps,synced';
+const ACT_COLS = 'id,date,type,sport,name,duration,distance,elev,avg_hr,max_hr,avg_speed,avg_w,np,if_,tss,tss_type,vi,ef,decoupling,kj,cadence,icu_load,mmp,zones,hr_zones,intervals,wko_metrics,laps,synced,is_race';
 
 /**
  * Gestion d'erreurs : plus jamais de page blanche.
@@ -39,7 +43,7 @@ function bootstrap_errors(bool $json = false): void {
         echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Erreur · TRQ</title>'
            . '<style>:root{color-scheme:light dark}body{font:15px/1.5 system-ui,sans-serif;max-width:46rem;margin:12vh auto;padding:0 1rem}'
            . '.c{border:1px solid #8884;border-radius:12px;padding:1.5rem}h1{font-size:1.15rem;margin:0 0 .5rem}pre{white-space:pre-wrap;background:#8881;padding:.75rem;border-radius:8px;font-size:13px}</style>'
-           . '<div class="c"><h1>⚠️ TRQ a rencontré une erreur</h1><pre>' . $m . "\n\n" . $w . '</pre>'
+           . '<div class="c"><h1>TRQ a rencontré une erreur</h1><pre>' . $m . "\n\n" . $w . '</pre>'
            . '<p>Détail aussi dans <code>data/php-error.log</code>. <a href="?p=dashboard">Retour au tableau de bord</a></p></div>';
     };
     set_exception_handler(fn(Throwable $e) => $fail(get_class($e) . ': ' . $e->getMessage(), $e->getFile() . ':' . $e->getLine()));
@@ -55,6 +59,8 @@ function h($s): string { return htmlspecialchars((string)($s ?? ''), ENT_QUOTES,
 
 function db(): PDO {
     static $pdos = [];
+    /* Contexte sans session (webhook Garmin) : base imposée par garmin_analyze_row(). */
+    if (!empty($GLOBALS['TRQ_DB_OVERRIDE']) && $GLOBALS['TRQ_DB_OVERRIDE'] instanceof PDO) return $GLOBALS['TRQ_DB_OVERRIDE'];
     $path = db_path();                      // une base par utilisateur (voir auth_lib.php)
     if (!isset($pdos[$path])) {
         ensure_data_dir();
@@ -72,7 +78,7 @@ function db(): PDO {
             avg_w REAL, np REAL, if_ REAL, tss REAL, tss_type TEXT DEFAULT 'power',
             vi REAL, ef REAL, decoupling REAL, kj REAL, cadence REAL,
             icu_load REAL, mmp TEXT, zones TEXT, hr_zones TEXT, intervals TEXT,
-            wko_metrics TEXT, laps TEXT, custom_laps TEXT, streams BLOB, synced INTEGER DEFAULT 0
+            wko_metrics TEXT, laps TEXT, custom_laps TEXT, notes TEXT, streams BLOB, synced INTEGER DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_act_date ON activities(date);
         CREATE INDEX IF NOT EXISTS idx_act_sport ON activities(sport);
@@ -109,11 +115,62 @@ function db(): PDO {
         );
         CREATE INDEX IF NOT EXISTS idx_plan_date ON planned_workouts(date);
 
+        CREATE TABLE IF NOT EXISTS calendar_notes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            start_date TEXT,
+            end_date TEXT,
+            type TEXT,
+            label TEXT,
+            notes TEXT,
+            created_at INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS races(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT,
+            name TEXT,
+            sport TEXT DEFAULT 'ride',
+            priority TEXT DEFAULT 'B',
+            distance REAL DEFAULT 0,
+            notes TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_races_date ON races(date);
+
+        /* Phase d'entraînement choisie pour chaque semaine du calendrier (une ligne par lundi) */
+        CREATE TABLE IF NOT EXISTS calendar_weeks(
+            week_start TEXT PRIMARY KEY,
+            phase TEXT DEFAULT ''
+        );
+
         CREATE TABLE IF NOT EXISTS workouts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT, sport TEXT DEFAULT 'ride', mode TEXT DEFAULT 'power', unit TEXT DEFAULT 'pct',
             structure TEXT, profile TEXT, duration INTEGER DEFAULT 0, tss REAL DEFAULT 0, if_ REAL,
             notes TEXT, created_at TEXT, updated_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS workout_categories(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            pos INTEGER DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS notifications(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts INTEGER,
+            type TEXT,
+            ref TEXT,
+            level TEXT DEFAULT 'info',
+            title TEXT,
+            body TEXT,
+            link TEXT,
+            read_at INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_notif_ref ON notifications(type, ref);
+        CREATE INDEX IF NOT EXISTS idx_notif_ts ON notifications(ts);
+
+        CREATE TABLE IF NOT EXISTS push_subscriptions(
+            endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEXT, created_at INTEGER
         );
         ");
 
@@ -128,9 +185,20 @@ function db(): PDO {
         if (!in_array('custom_laps', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN custom_laps TEXT");
         if (!in_array('rpe', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN rpe INTEGER");
         if (!in_array('feel', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN feel TEXT");
+        if (!in_array('name_custom', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN name_custom INTEGER DEFAULT 0");
+        if (!in_array('notes', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN notes TEXT");
+        if (!in_array('is_race', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN is_race INTEGER DEFAULT 0");
+        if (!in_array('source', $cols, true)) $pdo->exec("ALTER TABLE activities ADD COLUMN source TEXT");
+        /* Backfill de provenance des séances importées avant la colonne source : Garmin (synced 2 /
+           id g-…), Zepp (3), démo (1), intervals.icu pour le reste. Ne touche que les lignes encore
+           vides — sans coût après le premier passage, et sans cfg() (récursion db() interdite ici). */
+        $pdo->exec("UPDATE activities SET source = CASE WHEN synced = 2 THEN 'garmin' WHEN synced = 3 THEN 'zepp' WHEN id LIKE 'g-%' THEN 'garmin' WHEN synced = 1 THEN 'demo' ELSE 'icu' END WHERE source IS NULL OR source = ''");
         $pcols = array_column($pdo->query("PRAGMA table_info(planned_workouts)")->fetchAll(), 'name');
-        foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT'] as $c => $t)
+        foreach (['structure' => 'TEXT', 'profile' => 'TEXT', 'workout_id' => 'INTEGER', 'icu_event_id' => 'TEXT', 'icu_text' => 'TEXT', 'activity_id' => 'TEXT', 'cmp_key' => 'TEXT', 'cmp_json' => 'TEXT', 'is_race' => 'INTEGER DEFAULT 0'] as $c => $t)
             if (!in_array($c, $pcols, true)) $pdo->exec("ALTER TABLE planned_workouts ADD COLUMN $c $t");
+        $wcols = array_column($pdo->query("PRAGMA table_info(workouts)")->fetchAll(), 'name');
+        foreach (['category' => 'TEXT'] as $c => $t)
+            if (!in_array($c, $wcols, true)) $pdo->exec("ALTER TABLE workouts ADD COLUMN $c $t");
         $pdos[$path] = $pdo;
     }
     return $pdos[$path];
@@ -160,13 +228,63 @@ function cfg(string $k, $default = null) {
     $st = db()->prepare('SELECT v FROM settings WHERE k=?');
     $st->execute([$k]);
     $v = $st->fetchColumn();
-    if ($k === 'api_key' && is_string($v)) $v = dec_secret($v);
+    if (is_string($v) && in_array($k, ['api_key', 'garmin_client_secret', 'garmin_access_token', 'garmin_refresh_token'], true)) $v = dec_secret($v);
     return ($v === false || $v === '') ? $default : $v;
 }
 
 function cfg_set(string $k, string $v): void {
-    if ($k === 'api_key') $v = enc_secret($v);
+    if (in_array($k, ['api_key', 'garmin_client_secret', 'garmin_access_token', 'garmin_refresh_token'], true)) $v = enc_secret($v);
     db()->prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v')->execute([$k, $v]);
+}
+
+/* ---------- photo de profil (BLOB dans auth.sqlite, servie par ?p=avatar) ---------- */
+
+/** Infos (mime, horodatage) de la photo de l'utilisateur connecté — null si aucune. */
+function avatar_info(): ?array {
+    static $r = false;
+    if ($r === false) {
+        $r = null;
+        try {
+            if (auth_enabled() && current_uid() > 0) {
+                $st = auth_db()->prepare('SELECT avatar_mime, avatar_ts FROM users WHERE id=?');
+                $st->execute([current_uid()]);
+                $row = $st->fetch();
+                if ($row && $row['avatar_ts']) $r = ['mime' => (string)$row['avatar_mime'], 'ts' => (int)$row['avatar_ts']];
+            }
+        } catch (\Throwable $e) { $r = null; }
+    }
+    return $r;
+}
+
+/** Valide et retaille l'image envoyée (carré 256px si GD dispo), renvoie [bytes, mime] ou lance RuntimeException. */
+function avatar_process(array $f): array {
+    if (($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) throw new RuntimeException('Envoi du fichier impossible (trop gros ou requête interrompue).');
+    if ($f['size'] > 4194304) throw new RuntimeException('Image trop lourde (4 Mo max).');
+    $bin = @file_get_contents($f['tmp_name']);
+    $info = $bin === false ? null : @getimagesizefromstring($bin);
+    if (!$info || !in_array($info['mime'], ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], true)) throw new RuntimeException('Fichier non reconnu comme une image (JPEG, PNG, WebP ou GIF).');
+    $mime = $info['mime'];
+    if (!function_exists('imagecreatetruecolor') || $mime === 'image/gif') return [$bin, $mime];   // GIF animé ou absent de GD : original conservé
+    $src = @imagecreatefromstring($bin);
+    if (!$src) return [$bin, $mime];
+    $w = imagesx($src); $h = imagesy($src);
+    if ($w === 256 && $h === 256) { imagedestroy($src); return [$bin, $mime]; }
+    $side = min($w, $h); $sx = (int)floor(($w - $side) / 2); $sy = (int)floor(($h - $side) / 2);
+    $dst = imagecreatetruecolor(256, 256);
+    if (in_array($mime, ['image/png', 'image/webp'], true)) {
+        imagealphablending($dst, false); imagesavealpha($dst, true);
+        imagefilledrectangle($dst, 0, 0, 256, 256, imagecolorallocatealpha($dst, 0, 0, 0, 127));
+    }
+    imagecopyresampled($dst, $src, 0, 0, $sx, $sy, 256, 256, $side, $side);
+    imagedestroy($src);
+    ob_start();
+    if ($mime === 'image/png') imagepng($dst, null, 6);
+    elseif ($mime === 'image/webp' && function_exists('imagewebp')) imagewebp($dst, null, 88);
+    else { imagejpeg($dst, null, 86); $mime = 'image/jpeg'; }
+    imagedestroy($dst);
+    $out = (string)ob_get_clean();
+    if ($out === '') return [$bin, $info['mime']];
+    return [$out, $mime];
 }
 
 /* ---------- intervals.icu API ---------- */
@@ -766,6 +884,12 @@ function analyze(array $a, array $S): array {
     $w = clean($S['watts'] ?? []);
     $hr = clean($S['heartrate'] ?? []);
     $v = clean($S['velocity_smooth'] ?? []);
+    /* Un flux vitesse en m/min (footpod déréglé, import exotique) donne des valeurs ×60 —
+       > 15 m/s (54 km/h) est impossible en course à pied → on ramène en m/s avant tout calcul
+       (IF, TSS, MMP allure, vitesse moy/max). */
+    if (($a['sport'] ?? '') === 'run' && $v && max($v) > 15) {
+        $v = array_map(fn ($x) => $x / 60, $v);
+    }
     $cad = clean($S['cadence'] ?? []);
     $alt = clean($S['altitude'] ?? []);
 
@@ -1144,17 +1268,27 @@ function wo_zone_color(float $pct, string $mode): string {
     return $pct > 150 ? '#a855f7' : ($pct > 120 ? '#f43f5e' : ($pct > 105 ? '#f97316' : ($pct > 90 ? '#f59e0b' : ($pct > 75 ? '#10b981' : ($pct > 55 ? '#0ea5e9' : '#94a3b8')))));
 }
 
-/** Miniature SVG du profil. $profile = [[durée_s, début_%, fin_%], ...] */
+/** Miniature SVG du profil. $profile = [[durée_s, début_%, fin_%] ou [durée_s, début_%, fin_%, ramp], ...] */
 function workout_mini_svg(array $profile, string $mode = 'power', int $w = 150, int $h = 34): string {
     $total = 0; $max = 100.0;
     foreach ($profile as $s) { $total += (float)$s[0]; $max = max($max, (float)$s[1], (float)$s[2]); }
     if ($total <= 0) return '';
     $max *= 1.08; $x = 0.0; $out = '';
     foreach ($profile as $s) {
+        $lo = (float)$s[1]; $hi = (float)$s[2];
         $x1 = $x + (float)$s[0] / $total * $w;
-        $ya = $h - (float)$s[1] / $max * $h; $yb = $h - (float)$s[2] / $max * $h;
-        $col = wo_zone_color(((float)$s[1] + (float)$s[2]) / 2, $mode);
-        $out .= sprintf('<polygon points="%.1f,%d %.1f,%.1f %.1f,%.1f %.1f,%d" fill="%s"/>', $x, $h, $x, $ya, $x1, $yb, $x1, $h, $col);
+        $ya = $h - $lo / $max * $h; $yb = $h - $hi / $max * $h;
+        $col = wo_zone_color(($lo + $hi) / 2, $mode);
+        /* profil ancien (3 valeurs) : une plage lo–hi était dessinée en trapèze ; sinon le 4e val marque la rampe */
+        $ramp = count($s) > 3 ? !empty($s[3]) : abs($hi - $lo) > 0.5;
+        if ($ramp) {
+            $out .= sprintf('<polygon points="%.1f,%d %.1f,%.1f %.1f,%.1f %.1f,%d" fill="%s"/>', $x, $h, $x, $ya, $x1, $yb, $x1, $h, $col);
+        } else {
+            /* plage cible (type zones intervals.icu) : plein sous la borne basse, bande translucide jusqu'à la borne haute */
+            $out .= sprintf('<polygon points="%.1f,%d %.1f,%.1f %.1f,%.1f %.1f,%d" fill="%s"/>', $x, $h, $x, $ya, $x1, $ya, $x1, $h, $col);
+            if ($hi - $lo > 0.5)
+                $out .= sprintf('<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s" opacity="0.45"/>', $x, $ya, $x, $yb, $x1, $yb, $x1, $ya, $col);
+        }
         $x = $x1;
     }
     return '<svg viewBox="0 0 ' . $w . ' ' . $h . '" width="100%" height="' . $h . '" preserveAspectRatio="none" aria-hidden="true" style="display:block;border-radius:3px">' . $out . '</svg>';
@@ -1188,18 +1322,162 @@ function workout_save(array $d): int {
     return (int)db()->lastInsertId();
 }
 
+/**
+ * Importe une séance au format JSON intervals.icu (steps imbriqués, power.units = %ftp | power_zone | watts,
+ * répétitions via reps + steps) — ou déjà natif TRQ (tableau de blocs kind/dur/lo/hi).
+ * Convertit en structure TRQ + profile [[durée_s, début_%, fin_%], …], estime durée/TSS/IF, puis enregistre en banque.
+ * Retourne l'id créé. Lève une exception si le fichier est illisible ou vide d'étapes.
+ */
+function workout_import_icu(string $name, string $raw): int {
+    $j = json_decode($raw, true);
+    if (!is_array($j)) throw new RuntimeException('JSON invalide (fichier illisible).');
+
+    /* Déjà au format TRQ (export TRQ ou structure brute) → enregistrement direct. */
+    if (!isset($j['steps']) && !isset($j[0]) === false && isset($j[0]['dur'])) {
+        $structure = $j;
+        $profile = [];
+        foreach ($structure as $b) {
+            $rep = isset($b['steps']) ? max(1, (int)($b['reps'] ?? 1)) : 1;
+            $steps = isset($b['steps']) && is_array($b['steps']) ? $b['steps'] : [$b];
+            for ($r = 0; $r < $rep; $r++) foreach ($steps as $st) {
+                $profile[] = [(int)($st['dur'] ?? 0), (float)($st['lo'] ?? 100), (float)($st['hi'] ?? ($st['lo'] ?? 100)), !empty($st['ramp']) ? 1 : 0];
+            }
+        }
+        $total = array_sum(array_map(fn($p) => (int)$p[0], $profile));
+        return workout_save(['name' => $name, 'sport' => 'ride', 'mode' => 'power', 'unit' => 'pct',
+                             'structure' => $structure, 'profile' => $profile, 'duration' => $total]);
+    }
+
+    $ftp = (float)($j['sportSettings']['ftp'] ?? ($j['ftp'] ?? 0));
+    if ($ftp <= 0) $ftp = (float)cfg('ftp', 0);
+    if ($ftp <= 0) $ftp = 250.0;
+
+    /* Sport : les types ICU commençant par "Run" → run, sinon ride. */
+    $sport = 'ride';
+    foreach ((array)($j['sportSettings']['types'] ?? []) as $t) {
+        if (stripos((string)$t, 'run') === 0) { $sport = 'run'; break; }
+    }
+
+    /* Mode : cible POWER (défaut) ou HR ; unités ICU %lthr gérées telles quelles. */
+    $mode = in_array(strtolower((string)($j['target'] ?? 'power')), ['hr', 'heartrate'], true) ? 'hr' : 'power';
+    $zones = $j['sportSettings']['power_zones'] ?? null;      /* max % de chaque zone : [55,75,90,105,120,150,999] */
+    $zonesOk = is_array($zones) && count($zones) >= 2;
+
+    $step = function (array $s, bool $inRep, bool $first, bool $last) use ($ftp, $zones, $zonesOk): array {
+        $dur = max(1, (int)round((float)($s['duration'] ?? 0)));
+        $p = is_array($s['power'] ?? null) ? $s['power'] : [];
+        $units = strtolower((string)($p['units'] ?? '%ftp'));
+        if ($units === 'power_zone') {
+            $z1 = max(1, (int)round((float)($p['start'] ?? 2)));
+            $z2 = max($z1, (int)round((float)($p['end'] ?? $z1)));
+            $abs = is_array($s['_power'] ?? null) ? $s['_power'] : [];
+            if (isset($abs['start'], $abs['end']) && $ftp > 0) {
+                $lo = (float)$abs['start'] / $ftp * 100.0; $hi = (float)$abs['end'] / $ftp * 100.0;
+            } elseif ($zonesOk && $ftp > 0) {
+                $lo = $z1 > 1 ? (float)$zones[min(count($zones) - 1, $z1 - 2)] : 40.0;
+                $hi = (float)$zones[min(count($zones) - 1, $z2 - 1)];
+            } else { $lo = 45.0; $hi = 75.0; }
+        } elseif ($units === 'watts' || $units === 'power') {
+            $lo = (float)($p['start'] ?? 0) / max(1.0, $ftp) * 100.0;
+            $hi = (float)($p['end'] ?? ($p['start'] ?? 0)) / max(1.0, $ftp) * 100.0;
+        } else {                                                /* %ftp, %lthr, … : valeurs déjà en % */
+            $lo = (float)($p['start'] ?? 60); $hi = (float)($p['end'] ?? ($p['start'] ?? 60));
+        }
+        $lo = round(max(1.0, $lo), 1); $hi = round(max($lo, $hi), 1);
+        $avg = ($lo + $hi) / 2.0;
+        if ($inRep) $kind = $avg >= 60 ? 'work' : 'rest';
+        elseif ($first && $avg < 60) $kind = 'warmup';
+        elseif ($last && $avg < 60) $kind = 'cooldown';
+        elseif ($avg < 60) $kind = 'steady';
+        else $kind = 'work';
+        /* une plage de zones (power_zone) est une bande plate, pas une rampe : intervals.icu l'affiche à plat */
+        return ['kind' => $kind, 'dur' => $dur, 'lo' => $lo, 'hi' => $hi,
+                'ramp' => $units !== 'power_zone' && ($hi - $lo) > 8.0];
+    };
+
+    $top = array_values((array)($j['steps'] ?? []));
+    if (!$top) throw new RuntimeException('Aucune étape dans ce fichier.');
+    $singles = 0;
+    foreach ($top as $s) if (!isset($s['steps'])) $singles++;
+    $si = 0; $blocks = [];
+    foreach ($top as $s) {
+        if (isset($s['steps']) && is_array($s['steps'])) {
+            $inner = [];
+            $n = count($s['steps']);
+            foreach (array_values($s['steps']) as $i => $c) {
+                $inner[] = $step((array)$c, true, $i === 0, $i === $n - 1);
+            }
+            $blocks[] = ['reps' => max(1, (int)($s['reps'] ?? 1)), 'steps' => $inner];
+        } else {
+            /* premier/dernier palier isolé quand il y a plusieurs blocs : échauffement / retour au calme */
+            $blocks[] = $step((array)$s, false, $si === 0 && count($top) > 1, $si === count($top) - 1 && count($top) > 1);
+            $si++;
+        }
+    }
+
+    /* Profile aplati (répétitions déroulées) + durée + TSS/IF estimés (modèle : TSS = h × IF² × 100). */
+    $profile = []; $total = 0; $wsum = 0.0;
+    foreach ($blocks as $b) {
+        $rep = isset($b['steps']) ? max(1, (int)$b['reps']) : 1;
+        $steps = isset($b['steps']) && is_array($b['steps']) ? $b['steps'] : [$b];
+        for ($r = 0; $r < $rep; $r++) foreach ($steps as $st) {
+            $profile[] = [(int)$st['dur'], (float)$st['lo'], (float)$st['hi'], !empty($st['ramp']) ? 1 : 0];
+            $total += (int)$st['dur'];
+            $wsum += (int)$st['dur'] * ((float)$st['lo'] + (float)$st['hi']) / 2.0;
+        }
+    }
+    $ifv = $total > 0 ? round(($wsum / $total) / 100.0, 3) : null;
+    $tss = ($total > 0 && $ifv !== null) ? round($total / 3600.0 * $ifv * $ifv * 100.0, 1) : 0.0;
+
+    $desc = trim((string)($j['description'] ?? ''));
+    $wname = $desc !== '' ? $desc : (trim($name) !== '' ? trim($name) : 'Séance importée');
+    $notes = 'Importé depuis intervals.icu (JSON)' . ($mode === 'hr' ? ' — cible FC, TSS indicatif' : ' — TSS estimé (IF² × durée)') . ' ; ajustable dans le builder.';
+    return workout_save(['name' => $wname, 'sport' => $sport, 'mode' => $mode, 'unit' => 'pct',
+                         'structure' => $blocks, 'profile' => $profile, 'duration' => $total,
+                         'tss' => $tss, 'if' => $ifv, 'notes' => $notes]);
+}
+
 /** Envoie (ou met à jour) une séance planifiée dans le calendrier intervals.icu. Lève une exception en cas d'échec. */
 function push_planned_to_icu(int $planId): string {
     $st = db()->prepare('SELECT * FROM planned_workouts WHERE id=?'); $st->execute([$planId]); $p = $st->fetch();
     if (!$p) throw new RuntimeException('Séance planifiée introuvable.');
-    if (trim((string)($p['icu_text'] ?? '')) === '') throw new RuntimeException("Cette séance n'a pas de description structurée à envoyer (créée hors du builder).");
-    $ev = icu_send('POST', '/athlete/' . athlete_id() . '/events', [
-        'category' => 'WORKOUT', 'start_date_local' => $p['date'] . 'T00:00:00', 'type' => $p['sport'] === 'run' ? 'Run' : 'Ride',
-        'name' => $p['title'], 'description' => (string)$p['icu_text'], 'moving_time' => (int)$p['duration'], 'uid' => 'cyclolab-plan-' . $planId,
-    ], ['upsertOnUid' => 'true']);
+    if (trim((string)($p['icu_text'] ?? '')) === '' && trim((string)($p['structure'] ?? '')) === '') throw new RuntimeException("Cette séance n'a pas de description structurée à envoyer (créée hors du builder).");
+    /* Format natif intervals.icu (affichage structuré avec graphe) généré depuis la structure TRQ ; repli : le texte existant. */
+    $native = coach_icu_native_text((string)($p['structure'] ?? ''), ($p['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power');
+    $desc = trim($native) !== '' ? $native : (string)$p['icu_text'];
+    $body = [
+        'category' => 'WORKOUT', 'start_date_local' => $p['date'] . 'T00:00:00',
+        'type' => $p['sport'] === 'run' ? 'Run' : (($p['sport'] ?? '') === 'swim' ? 'Swim' : 'Ride'),
+        'name' => $p['title'], 'description' => $desc, 'moving_time' => (int)$p['duration'], 'uid' => 'cyclolab-plan-' . $planId,
+    ];
+    if (($p['tss_type'] ?? '') === 'power') $body['target'] = 'POWER';
+    if ((int)$p['tss'] > 0) $body['icu_training_load'] = (int)$p['tss'];
+    $ev = icu_send('POST', '/athlete/' . athlete_id() . '/events', $body, ['upsertOnUid' => 'true']);
     $eid = (string)($ev['id'] ?? '');
     db()->prepare('UPDATE planned_workouts SET icu_event_id=? WHERE id=?')->execute([$eid !== '' ? $eid : 'ok', $planId]);
     return $eid;
+}
+
+/**
+ * Envoi AUTOMATIQUE d'une séance planifiée structurée vers intervals.icu + Garmin Connect.
+ * Non bloquant (chaque cible attrape ses erreurs) et silencieux si la cible n'est pas connectée.
+ * intervals.icu : upsert par uid → aucun doublon même en renvoyant.
+ * Garmin : première séance du même jour déjà poussée → ignorée (garde garmin_pushed).
+ * Renvoie une liste [{ok, target, error?}].
+ */
+function auto_push_planned(int $planId): array {
+    $out = [];
+    /* intervals.icu — seulement si la clé API est en place */
+    if (trim((string)cfg('api_key', '')) !== '') {
+        try { push_planned_to_icu($planId); $out[] = ['ok' => true, 'target' => 'intervals.icu']; }
+        catch (Throwable $e) { $out[] = ['ok' => false, 'target' => 'intervals.icu', 'error' => $e->getMessage()]; }
+    }
+    /* Garmin Connect — seulement si le compte est relié */
+    if (function_exists('garmin_status') && garmin_status()['connected']) {
+        try { garmin_push_workout($planId); $out[] = ['ok' => true, 'target' => 'Garmin']; }
+        catch (Throwable $e) { $out[] = ['ok' => false, 'target' => 'Garmin', 'error' => $e->getMessage()]; }
+    }
+    return $out;
 }
 
 /** Planifie au calendrier ; envoie aussi à intervals.icu si demandé (l'échec de l'envoi n'annule pas la planification). */
@@ -1209,12 +1487,95 @@ function workout_plan(array $d): array {
     db()->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, tss_type, notes, structure, profile, workout_id, icu_text) VALUES (?,?,?,?,0,?,?,?,?,?,?,?)')
         ->execute([$date, $w['sport'], $w['name'], $w['duration'], $w['tss'], $w['mode'] === 'hr' ? 'hrtss' : 'power', $w['notes'], $w['structure'], $w['profile'], (int)($d['workout_id'] ?? 0) ?: null, mb_substr((string)($d['text'] ?? ''), 0, 20000)]);
     $planId = (int)db()->lastInsertId();
-    $res = ['planned_id' => $planId, 'icu' => null];
-    if (!empty($d['push'])) {
-        try { $res['icu'] = ['ok' => true, 'id' => push_planned_to_icu($planId)]; }
-        catch (Throwable $e) { $res['icu'] = ['ok' => false, 'error' => $e->getMessage()]; }
+    /* Envoi automatique vers intervals.icu + Garmin (auparavant : case à cocher, ICU seulement) */
+    return ['planned_id' => $planId, 'icu' => null, 'push' => auto_push_planned($planId)];
+}
+
+/* ---------- Rubriques de la bibliothèque (banque d'entraînement) ---------- */
+
+/** Rubriques définies + nombre de séances dans chacune : [['name' => .., 'n' => ..], ..]. */
+function wo_cat_list(): array {
+    try {
+        $cnt = [];
+        foreach (db()->query("SELECT COALESCE(category, '') c, COUNT(*) n FROM workouts GROUP BY c")->fetchAll() as $r) $cnt[$r['c']] = (int)$r['n'];
+        $out = [];
+        foreach (db()->query('SELECT name FROM workout_categories ORDER BY pos, name COLLATE NOCASE')->fetchAll(PDO::FETCH_COLUMN) as $c) {
+            $out[] = ['name' => (string)$c, 'n' => $cnt[(string)$c] ?? 0];
+        }
+        return $out;
+    } catch (Throwable $e) { return []; }
+}
+
+/** Crée une rubrique (60 caractères max, unicité insensible à la casse). */
+function wo_cat_add(string $name): void {
+    $name = trim(mb_substr($name, 0, 60));
+    if ($name === '') throw new RuntimeException('Nom de rubrique vide.');
+    try {
+        db()->prepare('INSERT INTO workout_categories(name) VALUES (?)')->execute([$name]);
+    } catch (Throwable $e) {
+        throw new RuntimeException('Cette rubrique existe déjà.');
     }
-    return $res;
+}
+
+/** Supprime une rubrique : les séances qu'elle contenait redeviennent « sans rubrique ». */
+function wo_cat_del(string $name): void {
+    $name = trim($name);
+    if ($name === '') return;
+    db()->prepare('DELETE FROM workout_categories WHERE name = ?')->execute([$name]);
+    db()->prepare('UPDATE workouts SET category = NULL WHERE category = ?')->execute([$name]);
+}
+
+/** Range une séance dans une rubrique (null = sans rubrique). */
+function wo_cat_set(int $woId, ?string $cat): void {
+    $cat = $cat === null ? null : trim(mb_substr($cat, 0, 60));
+    if ($cat === '') $cat = null;
+    db()->prepare('UPDATE workouts SET category = ? WHERE id = ?')->execute([$cat, $woId]);
+}
+
+/* ---------- Phases d'entraînement par semaine (calendrier, style Coros) ---------- */
+
+/** Liste ordonnée des phases disponibles (clé => libellé). */
+function week_phase_list(): array {
+    return [
+        'prep'    => 'Préparation',
+        'base'    => 'Base',
+        'build'   => 'Développement',
+        'peak'    => 'Affûtage',
+        'race'    => 'Course',
+        'recover' => 'Récupération',
+    ];
+}
+
+/** Phase enregistrée pour la semaine commençant le $weekStart (chaîne vide si jamais choisie). */
+function week_phase(string $weekStart): string {
+    try {
+        $st = db()->prepare('SELECT phase FROM calendar_weeks WHERE week_start = ?');
+        $st->execute([$weekStart]);
+        $p = $st->fetchColumn();
+        return $p === false ? '' : (string)$p;
+    } catch (Throwable $e) { return ''; }
+}
+
+/** Enregistre la phase d'une semaine (upsert par lundi de semaine). */
+function week_phase_set(string $weekStart, string $phase): void {
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $weekStart)) throw new RuntimeException('Semaine invalide.');
+    if ($phase !== '' && !array_key_exists($phase, week_phase_list())) throw new RuntimeException('Phase inconnue.');   // '' = aucune phase (retour au select vide)
+    db()->prepare('INSERT INTO calendar_weeks(week_start, phase) VALUES (?, ?) ON CONFLICT(week_start) DO UPDATE SET phase = excluded.phase')
+        ->execute([$weekStart, $phase]);
+}
+
+/** Renomme une rubrique : les séances suivent le nouveau nom. */
+function wo_cat_rename(string $old, string $new): void {
+    $old = trim(mb_substr($old, 0, 60));
+    $new = trim(mb_substr($new, 0, 60));
+    if ($old === '' || $new === '') throw new RuntimeException('Nom de rubrique vide.');
+    if (strcasecmp($old, $new) === 0) return;
+    try {
+        db()->prepare('UPDATE workout_categories SET name = ? WHERE name = ?')->execute([$new, $old]);
+        db()->prepare('UPDATE workouts SET category = ? WHERE category = ?')->execute([$new, $old]);
+    } catch (Throwable $e) {
+        throw new RuntimeException('Cette rubrique existe déjà.');
+    }
 }
 
 function process_activity(array $row): void {
@@ -1236,7 +1597,7 @@ function process_activity(array $row): void {
        $blob et $S restent vides et l'UPDATE écrase la séance avec des valeurs nulles. */
     $blob = null;
     try {
-        $types = ['time', 'watts', 'heartrate', 'velocity_smooth', 'cadence', 'altitude', 'distance', 'grade_smooth', 'temp', 'latlng'];
+        $types = ['time', 'watts', 'heartrate', 'velocity_smooth', 'cadence', 'altitude', 'distance', 'grade_smooth', 'temp', 'torque', 'latlng'];
         $raw = null;
         $tries = 0;
         while ($types && $tries++ < 6) {
@@ -1702,3 +2063,204 @@ function fmt_dur_full(int $s): string {
 function fmt_label(int $s): string {
     return $s < 60 ? "{$s}s" : ($s < 3600 ? intdiv($s, 60) . 'min' : round($s / 3600, 1) . 'h');
 }
+
+/* ---------- Notifications in-app + push Web (PWA iOS ≥ 16.4 / navigateurs, Web Push VAPID sans payload) ---------- */
+
+function push_b64url(string $b): string { return rtrim(strtr(base64_encode($b), '+/', '-_'), '='); }
+
+/** Paire de clés VAPID (EC P-256) — générée une fois, stockée globalement (auth.sqlite app_cfg) : privée = PEM, publique = point brut base64url. */
+function push_vapid(): array {
+    $pub = gcfg('vapid_pub'); $priv = gcfg('vapid_priv');
+    if ($pub && $priv) return ['pub' => $pub, 'priv' => $priv];
+    if (!function_exists('openssl_pkey_new')) throw new RuntimeException('Extension OpenSSL indisponible.');
+    $res = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]);
+    if (!$res) throw new RuntimeException('Génération des clés VAPID impossible.');
+    $d = openssl_pkey_get_details($res);
+    $ec = $d['ec'] ?? $d;                     /* PHP ≥ 8 : composants sous 'ec' ; anciennes versions : au premier niveau */
+    if (!($ec['x'] ?? false) || !($ec['y'] ?? false)) throw new RuntimeException('Clé VAPID illisible.');
+    $pem = '';
+    openssl_pkey_export($res, $pem);
+    $pub = push_b64url("\x04" . $ec['x'] . $ec['y']);
+    gcfg_set('vapid_pub', $pub);
+    gcfg_set('vapid_priv', $pem);
+    return ['pub' => $pub, 'priv' => $pem];
+}
+
+/** Signature ECDSA DER → r||s brut (64 octets) pour le JWT ES256. */
+function push_der_to_raw(string $der): string {
+    $len = ord($der[1]);
+    $i = $len & 0x80 ? 2 + ($len & 0x7f) : 2;
+    $rLen = ord($der[$i + 1]); $r = substr($der, $i + 2, $rLen);
+    $j = $i + 2 + $rLen;
+    $sLen = ord($der[$j + 1]); $s = substr($der, $j + 2, $sLen);
+    $r = ltrim($r, "\x00"); $s = ltrim($s, "\x00");
+    return str_pad($r, 32, "\x00", STR_PAD_LEFT) . str_pad($s, 32, "\x00", STR_PAD_LEFT);
+}
+
+/** JWT VAPID ES256 (aud = origine du endpoint, exp 12 h, sub = contact). */
+function push_jwt(string $aud, array $v): string {
+    $h = push_b64url(json_encode(['typ' => 'JWT', 'alg' => 'ES256']));
+    $p = push_b64url(json_encode(['aud' => $aud, 'exp' => time() + 43200,
+        'sub' => gcfg('vapid_sub', 'mailto:contact@trq-training-app.fr')]));
+    $pk = openssl_pkey_get_private($v['priv']);
+    openssl_sign($h . '.' . $p, $der, $pk, OPENSSL_ALGO_SHA256);
+    return $h . '.' . $p . '.' . push_b64url(push_der_to_raw($der));
+}
+
+/**
+ * Pousse une notification Web vers tous les appareils abonnés de la base donnée.
+ * Push SANS payload (RFC 8030 le permet) : le service worker va chercher le contenu via sync.php?action=push_get.
+ * Supprime les abonnements morts (404/410). Retourne le nombre d'envois acceptés.
+ */
+function push_send(PDO $pdo, string $title, string $body, string $link): int {
+    try {
+        $rows = $pdo->query('SELECT endpoint FROM push_subscriptions')->fetchAll();
+    } catch (\Throwable $e) { return 0; }              /* table absente : pas d'abonné */
+    if (!$rows) return 0;
+    try { $v = push_vapid(); } catch (\Throwable $e) { return 0; }
+    $sent = 0; $dead = [];
+    foreach ($rows as $r) {
+        $host = parse_url((string)$r['endpoint'], PHP_URL_HOST);
+        if (!$host) { $dead[] = (string)$r['endpoint']; continue; }
+        $scheme = parse_url((string)$r['endpoint'], PHP_URL_SCHEME) ?: 'https';
+        try {
+            $jwt = push_jwt($scheme . '://' . $host, $v);
+            $ch = curl_init((string)$r['endpoint']);
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true, CURLOPT_POSTFIELDS => '',
+                CURLOPT_HTTPHEADER => ["Authorization: vapid t=$jwt, k={$v['pub']}", 'TTL: 60', 'Urgency: normal', 'Content-Length: 0'],
+                CURLOPT_TIMEOUT => 5, CURLOPT_CONNECTTIMEOUT => 3, CURLOPT_RETURNTRANSFER => true,
+            ]);
+            curl_exec($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            curl_close($ch);
+            if ($code >= 200 && $code < 300) $sent++;
+            elseif ($code === 404 || $code === 410) $dead[] = (string)$r['endpoint'];
+        } catch (\Throwable $e) { /* endpoint suivant */ }
+    }
+    if ($dead) {
+        $st = $pdo->prepare('DELETE FROM push_subscriptions WHERE endpoint = ?');
+        foreach ($dead as $d) $st->execute([$d]);
+    }
+    return $sent;
+}
+
+/**
+ * Ajoute (ou restimule) une notification — dédoublonnée par (type, ref).
+ * Envoie aussi un push Web (1 seul par requête : le SW récupérera toutes les non lues).
+ */
+function notif_add(string $type, string $ref, string $title, string $body = '', string $link = '', string $level = 'info'): void {
+    db()->prepare('INSERT INTO notifications(ts, type, ref, level, title, body, link, read_at)
+        VALUES (?,?,?,?,?,?,?,NULL)
+        ON CONFLICT(type, ref) DO UPDATE SET
+            ts = excluded.ts, level = excluded.level, title = excluded.title,
+            body = excluded.body, link = excluded.link, read_at = NULL')
+        ->execute([time(), $type, $ref, $level, $title, $body, $link]);
+    static $queued = false;                            /* un push par requête suffit — le SW ramène tout */
+    if (!$queued) {
+        $queued = true;
+        try { push_send(db(), $title, $body, $link); } catch (\Throwable $e) { /* jamais bloquer la notif in-app */ }
+    }
+}
+
+function notif_latest(int $limit = 40): array {
+    return db()->query('SELECT id, ts, type, level, title, body, link, read_at FROM notifications ORDER BY ts DESC, id DESC LIMIT ' . max(1, min(200, $limit)))->fetchAll();
+}
+
+function notif_unread(): int {
+    return (int)db()->query('SELECT COUNT(*) FROM notifications WHERE read_at IS NULL')->fetchColumn();
+}
+
+function notif_read_id(int $id): void {
+    db()->prepare('UPDATE notifications SET read_at = ' . time() . ' WHERE id = ? AND read_at IS NULL')->execute([max(0, $id)]);
+}
+
+function notif_read_all(): void {
+    db()->exec('UPDATE notifications SET read_at = ' . time() . ' WHERE read_at IS NULL');
+}
+
+/** Purge des notifications de plus de 6 mois. */
+function notif_gc(): void {
+    db()->exec('DELETE FROM notifications WHERE ts < ' . (time() - 182 * 86400));
+}
+
+/** Libellé humain d'une durée de meilleur effort (5 → 5 s, 300 → 5 min, 1200 → 20 min). */
+function notif_dur_label(int $s): string {
+    return $s < 60 ? sprintf(t('%d s'), $s) : sprintf(t('%d min'), intdiv($s, 60));
+}
+
+/** Génère les notifications d'analyse (alertes, objectifs, records, rappels) — throttlé 30 min via cfg(notif_gen). */
+function notif_generate(): void {
+    if (time() - (int)cfg('notif_gen', 0) < 1800) return;
+    cfg_set('notif_gen', (string)time());
+    try { notif_gc(); } catch (Throwable $e) {}
+
+    /* 1. Alertes de surmenage (progress_lib) — refé/Data du jour pour permettre une réévaluation quotidienne */
+    try {
+        foreach (progress_alerts() as $a) {
+            $lvl = ($a['sev'] ?? 'info') === 'bad' ? 'crit' : (($a['sev'] ?? 'info') === 'warn' ? 'warn' : 'info');
+            notif_add('alert', 'alert-' . $lvl . '-' . md5((string)$a['title']) . '-' . date('Ymd'), (string)t($a['title']), (string)t($a['msg']), '?p=progress&alert=1', $lvl);
+        }
+    } catch (Throwable $e) {}
+
+    /* 2. Objectifs hebdomadaires : atteint / en retard */
+    try {
+        $gs = progress_goal_status();
+        if (!empty($gs['goals_set']) && $gs['goal_tss'] > 0) {
+            $pct = $gs['total_tss'] / $gs['goal_tss'];
+            if ($pct >= 1) {
+                notif_add('goal', 'goal-done-' . $gs['week_monday'], t('Objectif de la semaine atteint'),
+                    sprintf(t('%s TSS sur %s visés.'), n($gs['total_tss']), n($gs['goal_tss'])), '?p=progress&alert=1', 'good');
+            } elseif ((int)date('N') >= 4 && $pct < 0.55) {
+                notif_add('goal', 'goal-late-' . $gs['week_monday'], t('Objectif de la semaine en retard'),
+                    sprintf(t('%s TSS sur %s visés — prévois une séance pour rester dans la cible.'), n($gs['total_tss']), n($gs['goal_tss'])), '?p=progress&alert=1', 'warn');
+            }
+        }
+    } catch (Throwable $e) {}
+
+    /* 3. Records personnels — compare au snapshot cfg(pr_notif_snap) ; premier passage sans notif */
+    try {
+        $prs = progress_prs();
+        $flat = [];
+        foreach (($prs['pw'] ?? []) as $d => $r) if (($r['val'] ?? 0) > 0) $flat["pw-$d"] = $r;
+        foreach (($prs['hr'] ?? []) as $d => $r) if (($r['val'] ?? 0) > 0) $flat["hr-$d"] = $r;
+        $snap = json_decode((string)cfg('pr_notif_snap', ''), true) ?: [];
+        foreach ($flat as $k => $r) {
+            $old = $snap[$k] ?? null;
+            if (is_array($old) && (float)$r['val'] > (float)($old['val'] ?? 0) + 0.01) {
+                $isPw = str_starts_with($k, 'pw-');
+                $unit = $isPw ? t('W') : t('bpm');
+                notif_add('pr', 'pr-' . $k, t('Nouveau record personnel'),
+                    sprintf(t('%s %s sur %s — %s'), n((float)$r['val']), $unit, notif_dur_label((int)substr($k, 3)), $r['name'] ?: t('Séance')),
+                    '?p=activity&id=' . urlencode((string)($r['act_id'] ?? '')), 'good');
+            }
+            $snap[$k] = ['val' => (float)$r['val']];
+        }
+        if ($flat) cfg_set('pr_notif_snap', json_encode($snap));
+    } catch (Throwable $e) {}
+
+    /* 4. Rappel de séance planifiée (aujourd'hui / demain) */
+    try {
+        $tom = date('Y-m-d', strtotime('+1 day'));
+        $today = date('Y-m-d');
+        $st = db()->prepare("SELECT id, date, title, ROUND(tss) tss FROM planned_workouts WHERE completed=0 AND substr(date,1,10) IN (?, ?) ORDER BY date");
+        $st->execute([$today, $tom]);
+        foreach ($st->fetchAll() as $w) {
+            $when = substr($w['date'], 0, 10) === $today ? t('aujourd\'hui') : t('demain');
+            notif_add('plan', 'plan-' . $w['id'] . '-' . substr($w['date'], 0, 10), t('Séance planifiée'),
+                sprintf(t('%s le %s — %s TSS'), $when, date('d/m', strtotime($w['date'])), n((float)$w['tss'])), '?p=calendar', 'info');
+        }
+    } catch (Throwable $e) {}
+
+    /* 5. Données wellness manquantes (HRV / FC repos jamais synchronisées depuis > 2 jours) */
+    try {
+        $last = db()->query("SELECT MAX(date) FROM wellness WHERE hrv IS NOT NULL OR resting_hr IS NOT NULL")->fetchColumn();
+        if (!$last || strtotime(substr((string)$last, 0, 10)) < strtotime('-2 days')) {
+            notif_add('well', 'well-missing-' . date('Y-m-d'), t('Données de récupération manquantes'),
+                t('HRV / FC repos non synchronisés depuis plus de 2 jours — vérifie la connexion wellness (intervals.icu).'), '?p=wellness', 'info');
+        }
+    } catch (Throwable $e) {}
+}
+
+/* ---------- i18n : filtre de sortie traduit le HTML des pages (index, login) ---------- */
+ob_start('trq_translate_html');

@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/lib.php';
+require_once __DIR__ . '/coach_lib.php';     // module coach (liens athlète, snapshots, planification, commentaires)
 bootstrap_errors();
 $me = require_login();                       // redirige vers login.php si non connecté ; jeton CSRF exigé sur les POST
 ob_start('csrf_inject_cb');                  // ajoute le jeton CSRF à tous les <form method="post">
@@ -7,10 +8,103 @@ ob_start('csrf_inject_cb');                  // ajoute le jeton CSRF à tous les
 $p = $_GET['p'] ?? 'dashboard';
 $pdo = db();
 
+/* ---------- Notifications in-app : génération throttlée (30 min) des alertes/objectifs/records/rappels ---------- */
+if ($p !== 'avatar') {
+    try { notif_generate(); } catch (Throwable $e) {}
+    $notifUnread = notif_unread();
+} else {
+    $notifUnread = 0;
+}
+$nNotifs = ($p !== 'avatar') ? notif_latest(40) : [];
+
+/* ---------- Photo de profil servie depuis auth.sqlite ---------- */
+if ($p === 'avatar') {
+    $st = auth_db()->prepare('SELECT avatar, avatar_mime FROM users WHERE id=?');
+    $st->execute([current_uid()]);
+    $row = $st->fetch();
+    $blob = $row && $row['avatar'] !== null ? (is_resource($row['avatar']) ? stream_get_contents($row['avatar']) : (string)$row['avatar']) : null;
+    if ($blob === null || $blob === '') { http_response_code(404); exit; }
+    header('Content-Type: ' . ($row['avatar_mime'] ?: 'application/octet-stream'));
+    header('Content-Length: ' . strlen($blob));
+    header('Cache-Control: private, max-age=86400');
+    echo $blob;
+    exit;
+}
+
 /* ---------- Paramètres POST ---------- */
 if ($p === 'settings' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    /* Photo de profil : mini-formulaire dédié (upload ou suppression) */
+    if (array_key_exists('avatar_post', $_POST)) {
+        try {
+            if (array_key_exists('avatar_remove', $_POST)) {
+                auth_db()->prepare('UPDATE users SET avatar=NULL, avatar_mime=NULL, avatar_ts=NULL WHERE id=?')->execute([current_uid()]);
+            } else {
+                [$blob, $mime] = avatar_process($_FILES['avatar_file'] ?? []);
+                auth_db()->prepare('UPDATE users SET avatar=?, avatar_mime=?, avatar_ts=? WHERE id=?')->execute([$blob, $mime, time(), current_uid()]);
+            }
+            header('Location: ?p=settings&saved=1');
+        } catch (RuntimeException $e) {
+            header('Location: ?p=settings&err=' . urlencode($e->getMessage()));
+        }
+        exit;
+    }
+    /* Sélecteur de langue : mini-formulaire dédié (ne touche pas aux autres réglages) */
+    if (array_key_exists('lang', $_POST) && !array_key_exists('api_key', $_POST)) {
+        $lang = trim($_POST['lang']);
+        if (array_key_exists($lang, trq_langs())) cfg_set('lang', $lang);
+        header('Location: ?p=settings&saved=1');
+        exit;
+    }
+    /* Module coach : mini-formulaires dédiés (rôle, invitation, liens) — auth multi-comptes uniquement */
+    if (array_key_exists('coach_act', $_POST)) {
+        if (coach_enabled()) {
+            $meC = current_uid();
+            $actC = (string)$_POST['coach_act'];
+            try {
+                if ($actC === 'role') {
+                    $nr = coach_role_toggle($meC);
+                    if ($nr === 'admin') $_SESSION['coach_flash_msg'] = ['ok' => false, 'msg' => 'Ton compte est administrateur : il dispose du rôle coach de fait, qui ne peut pas être retiré.'];
+                }
+                elseif ($actC === 'invite') $_SESSION['coach_flash'] = coach_invite_create($meC);
+                elseif ($actC === 'invite_cancel') coach_invite_revoke($meC);
+                elseif ($actC === 'accept') coach_accept($meC, (int)($_POST['link_id'] ?? 0));
+                elseif ($actC === 'reject') coach_reject($meC, (int)($_POST['link_id'] ?? 0));
+                elseif ($actC === 'revoke') coach_revoke($meC, (int)($_POST['coach_id'] ?? 0));
+                elseif ($actC === 'join') $_SESSION['coach_flash_msg'] = coach_request_via_code($meC, (string)($_POST['code'] ?? ''));
+            } catch (Throwable $e) {
+                header('Location: ?p=settings&err=' . urlencode($e->getMessage()));
+                exit;
+            }
+        }
+        header('Location: ?p=settings&saved=1');
+        exit;
+    }
+    $prevIcuKey = (string)cfg('api_key', '');
     foreach (['api_key', 'athlete_id', 'ftp', 'lthr', 'max_hr', 'rest_hr', 'base_hrv', 'weight', 'body_fat'] as $k) {
         cfg_set($k, trim($_POST[$k] ?? ''));
+    }
+    /* Date de première liaison intervals.icu (affichée « connecté depuis ») : première clé non vide enregistrée */
+    $newIcuKey = trim((string)($_POST['api_key'] ?? ''));
+    if ($newIcuKey !== '' && $newIcuKey !== $prevIcuKey && (string)cfg('icu_linked_at', '0') === '0') {
+        cfg_set('icu_linked_at', (string)time());
+    }
+    /* Identifiants OAuth Garmin : réglages APPLICATION (partagés par tous les comptes, table app_cfg
+       d'auth.sqlite) — champs présents uniquement dans le POST quand le bloc est affiché (administrateur) */
+    if (!auth_enabled() || is_admin()) {
+        if (array_key_exists('garmin_client_id', $_POST)) {
+            gcfg_set('garmin_client_id', trim((string)$_POST['garmin_client_id']));
+        }
+        /* Secret : write-only — on ne l'écrase que si un nouveau (non vide) est saisi */
+        if (array_key_exists('garmin_client_secret', $_POST) && trim((string)$_POST['garmin_client_secret']) !== '') {
+            gcfg_set('garmin_client_secret', trim((string)$_POST['garmin_client_secret']));
+        }
+        /* Identifiants OAuth Zepp / Amazfit (Zepp Open Platform — devopen.zepp.com) : mêmes règles */
+        if (array_key_exists('zepp_client_id', $_POST)) {
+            gcfg_set('zepp_client_id', trim((string)$_POST['zepp_client_id']));
+        }
+        if (array_key_exists('zepp_client_secret', $_POST) && trim((string)$_POST['zepp_client_secret']) !== '') {
+            gcfg_set('zepp_client_secret', trim((string)$_POST['zepp_client_secret']));
+        }
     }
     /* SSL : champ présent uniquement dans le POST quand le bloc SSL est affiché (administrateur) */
     if (array_key_exists('ca_bundle', $_POST)) {
@@ -20,7 +114,72 @@ if ($p === 'settings' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if (preg_match('/^(\d+):(\d{2})$/', trim($_POST['run_thr_pace'] ?? ''), $m)) {
         cfg_set('run_thr_pace', (string)($m[1] * 60 + $m[2]));
     }
+    /* Profil athlète : niveau + disciplines — calibrent les diagnostics, la forme du jour et les conseils */
+    $lv = (string)($_POST['profile_level'] ?? '');
+    if (in_array($lv, ['debutant', 'intermediaire', 'confirme', 'elite', 'pro'], true)) cfg_set('profile_level', $lv);
+    $sp = array_values(array_intersect((array)($_POST['profile_sports'] ?? []), ['road', 'mtb', 'run', 'tri']));
+    cfg_set('profile_sports', implode(',', $sp));
     header('Location: ?p=settings&saved=1');
+    exit;
+}
+
+/* ---------- Post planification coach (le coach écrit dans le calendrier de l'athlète) ---------- */
+if ($p === 'coach_athlete' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (coach_enabled() && coach_is_coach()) {
+        $cid = current_uid();
+        $pid = (int)($_POST['athlete_id'] ?? 0);
+        if ($pid > 0 && coach_is_active($cid, $pid)) {
+            $act = (string)($_POST['coach_plan_act'] ?? '');
+            try {
+                if ($act === 'add') {
+                    /* séance structurée : structure/profile copiés depuis la bibliothèque du coach (séances en % → portable entre athlètes) */
+                    $woId = (int)($_POST['wo_id'] ?? 0); $structure = null; $profile = null; $mode = 'power';
+                    if ($woId > 0) {
+                        $rw = db()->prepare('SELECT mode, structure, profile FROM workouts WHERE id = ?');
+                        $rw->execute([$woId]); $wo = $rw->fetch();
+                        if ($wo) { $structure = (string)$wo['structure']; $profile = (string)$wo['profile']; $mode = ($wo['mode'] ?? '') === 'hr' ? 'hr' : 'power'; }
+                        else $woId = 0;
+                    }
+                    $ok = coach_plan_add($cid, $pid, trim((string)($_POST['date'] ?? '')), (string)($_POST['sport'] ?? 'ride'),
+                        trim((string)($_POST['title'] ?? '')) ?: t('Séance planifiée'),
+                        (int)($_POST['duration_min'] ?? 0) * 60, (float)($_POST['distance_km'] ?? 0) * 1000,
+                        isset($_POST['tss']) && trim((string)$_POST['tss']) !== '' ? (float)$_POST['tss'] : null,
+                        trim((string)($_POST['notes'] ?? '')), $structure, $profile, $woId ?: null, $mode);
+                    header('Location: ?p=coach_athlete&id=' . $pid . ($ok ? '&plan=1' : '&plan=0'));
+                    exit;
+                } elseif ($act === 'del') {
+                    coach_plan_del($cid, $pid, (int)($_POST['plan_id'] ?? 0));
+                    header('Location: ?p=coach_athlete&id=' . $pid . '&plan=1');
+                    exit;
+                }
+            } catch (Throwable $e) {
+                header('Location: ?p=coach_athlete&id=' . $pid . '&err=' . urlencode($e->getMessage()));
+                exit;
+            }
+        }
+    }
+    header('Location: ?p=coach');
+    exit;
+}
+
+/* ---------- Post commentaire coach sur une séance de l'athlète ---------- */
+if (($p === 'coach_athlete' || $p === 'coach_activity') && $_SERVER['REQUEST_METHOD'] === 'POST'
+    && array_key_exists('coach_cmt_act', $_POST)) {
+    if (coach_enabled() && coach_is_coach()) {
+        $cid = current_uid();
+        $pid = (int)($_POST['athlete_id'] ?? 0);
+        $actId = trim((string)($_POST['activity_id'] ?? ''));
+        $back = $p === 'coach_athlete' ? '?p=coach_athlete&id=' . $pid : '?p=coach_activity&aid=' . $pid . '&id=' . urlencode($actId);
+        try {
+            coach_comment_add($cid, $pid, $actId, (string)($_POST['body'] ?? ''));
+            header('Location: ' . $back . '&cmt=1');
+            exit;
+        } catch (Throwable $e) {
+            header('Location: ' . $back . '&err=' . urlencode($e->getMessage()));
+            exit;
+        }
+    }
+    header('Location: ?p=coach');
     exit;
 }
 
@@ -54,7 +213,133 @@ if ($p === 'wellness' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     exit;
 }
 
+/* ---------- Icônes SVG monochromes (remplacent les emojis, suivent la couleur du thème) ---------- */
+function ico(string $name, string $cls = 'inline-block size-4 shrink-0 align-[-2px]'): string {
+    static $P = [
+        'bolt'        => '<path d="M13 2 4.5 13.5H11l-1 8.5L18.5 10H12l1-8Z"/>',
+        'check'       => '<path d="M20 6 9 17l-5-5"/>',
+        'plus'        => '<path d="M5 12h14"/><path d="M12 5v14"/>',
+        'bike'        => '<circle cx="18.5" cy="17.5" r="3.5"/><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="15" cy="5" r="1"/><path d="M12 17.5V14l-3-3 4-3 2 3h2"/>',
+        'run'         => '<path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"/><path d="M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z"/><path d="M16 17h4"/><path d="M4 13h4"/>',
+        'swim'        => '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 1.3 0 1.9-.5 2.5-1s1.2-1 2.5-1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 1.3 0 1.9-.5 2.5-1s1.2-1 2.5-1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 1.3 0 1.9-.5 2.5-1s1.2-1 2.5-1"/>',
+        'tri'         => '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+        'umbrella'    => '<path d="M22 12a10.06 10.06 0 0 0-20 0Z"/><path d="M12 12v8a2 2 0 0 0 4 0"/><path d="M12 2v1"/>',
+        'cross'       => '<path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h5v5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2h-2z"/>',
+        'moon'        => '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+        'plane'       => '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+        'thermometer' => '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/>',
+        'flag'        => '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
+        'pen'         => '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+        'folder'      => '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+        'folder-open' => '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+        'trash'       => '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+        'calendar'    => '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+        'download'    => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+        'upload'      => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+        'watch'       => '<circle cx="12" cy="12" r="6"/><polyline points="12 10 12 12 13 13"/><path d="M16.13 7.66l-.81-4.05a2 2 0 0 0-2-1.61h-2.68a2 2 0 0 0-2 1.61l-.78 4.05"/><path d="M7.88 16.36l.8 4a2 2 0 0 0 2 1.61h2.72a2 2 0 0 0 2-1.61l.81-4"/>',
+        'save'        => '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+        'repeat'      => '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+        'chat'        => '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+        'gear'        => '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+        'grid'        => '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+        'layers'      => '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+        'key'         => '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>',
+        'lock'        => '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+        'plug'        => '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+        'book'        => '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+        'ruler'       => '<path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.3 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/>',
+        'chart'       => '<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+        'heart'       => '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
+        'pulse'       => '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+        'bell'        => '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+        'alert'       => '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+        'target'      => '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+        'battery'     => '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/>',
+        'mountain'    => '<path d="m8 3 4 8 5-5 5 15H2L8 3z"/>',
+        'scale'       => '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+        'gauge'       => '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+        'refresh'     => '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+        'disc'        => '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/>',
+        'trending-up' => '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+        'expand'      => '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>',
+    ];
+    $p = $P[$name] ?? '';
+    if ($p === '') return '';
+    return '<svg class="' . $cls . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $p . '</svg>';
+}
+
+/* ---------- Notes du calendrier : types prédéfinis ---------- */
+$NOTE_TYPES = [
+    'off'     => [ico('umbrella'), 'Congé', 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30'],
+    'injury'  => [ico('cross'), 'Blessure', 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30'],
+    'rest'    => [ico('moon'), 'Repos', 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'],
+    'travel'  => [ico('plane'), 'Voyage', 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'],
+    'sick'    => [ico('thermometer'), 'Maladie', 'bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30'],
+    'race'    => [ico('flag'), 'Compétition', 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'],
+    'custom'  => [ico('pen'), 'Personnalisée', 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30'],
+];
+
 /* ---------- Post Workout rapide ---------- */
+if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['note_save'])) {
+    $s = (string)($_POST['note_start'] ?? '');
+    $e = (string)($_POST['note_end'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $s)) $s = date('Y-m-d');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $e) || $e < $s) $e = $s;
+    $type = (string)($_POST['note_type'] ?? 'custom');
+    if (!isset($NOTE_TYPES[$type])) $type = 'custom';
+    $label = trim((string)($_POST['note_label'] ?? ''));
+    $notes = trim((string)($_POST['note_text'] ?? ''));
+    if (mb_strlen($label) > 60) $label = mb_substr($label, 0, 60);
+    if (mb_strlen($notes) > 500) $notes = mb_substr($notes, 0, 500);
+    if ($type === 'custom' && $label === '') {
+        header('Location: ?p=calendar&note=0&m=' . substr($s, 0, 7));
+        exit;
+    }
+    $ins = $pdo->prepare('INSERT INTO calendar_notes (start_date, end_date, type, label, notes, created_at) VALUES (?,?,?,?,?,?)');
+    $ins->execute([$s, $e, $type, $label, $notes, time()]);
+    header('Location: ?p=calendar&note=1&m=' . substr($s, 0, 7));
+    exit;
+}
+if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['note_del'])) {
+    $nid = (int)($_POST['note_id'] ?? 0);
+    $nm = (string)($_POST['note_m'] ?? date('Y-m'));
+    if (!preg_match('/^\d{4}-\d{2}$/', $nm)) $nm = date('Y-m');
+    if ($nid > 0) $pdo->prepare('DELETE FROM calendar_notes WHERE id = ?')->execute([$nid]);
+    header('Location: ?p=calendar&note=1&m=' . $nm);
+    exit;
+}
+
+/* ---------- Courses / objectifs du calendrier ---------- */
+$RACE_SPORTS = ['ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'), 'triathlon' => ico('tri'), 'other' => ico('bolt')];
+$RACE_PRIOS  = ['A' => 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
+                'B' => 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+                'C' => 'bg-muted text-muted-foreground border-border'];
+if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['race_save'])) {
+    $rd = (string)($_POST['race_date'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $rd)) $rd = date('Y-m-d');
+    $rname = trim((string)($_POST['race_name'] ?? ''));
+    if ($rname === '') $rname = 'Course';
+    if (mb_strlen($rname) > 80) $rname = mb_substr($rname, 0, 80);
+    $rsport = (string)($_POST['race_sport'] ?? 'ride');
+    if (!isset($RACE_SPORTS[$rsport])) $rsport = 'ride';
+    $rprio = strtoupper(trim((string)($_POST['race_prio'] ?? 'B')));
+    if (!isset($RACE_PRIOS[$rprio])) $rprio = 'B';
+    $rdist = max(0.0, (float)($_POST['race_dist'] ?? 0));
+    $rnotes = trim((string)($_POST['race_notes'] ?? ''));
+    if (mb_strlen($rnotes) > 500) $rnotes = mb_substr($rnotes, 0, 500);
+    $ins = $pdo->prepare('INSERT INTO races (date, name, sport, priority, distance, notes) VALUES (?,?,?,?,?,?)');
+    $ins->execute([$rd, $rname, $rsport, $rprio, $rdist, $rnotes]);
+    header('Location: ?p=calendar&race=1&m=' . substr($rd, 0, 7));
+    exit;
+}
+if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['race_del'])) {
+    $rid = (int)($_POST['race_id'] ?? 0);
+    $nm = (string)($_POST['race_m'] ?? date('Y-m'));
+    if (!preg_match('/^\d{4}-\d{2}$/', $nm)) $nm = date('Y-m');
+    if ($rid > 0) $pdo->prepare('DELETE FROM races WHERE id = ?')->execute([$rid]);
+    header('Location: ?p=calendar&race=1&m=' . $nm);
+    exit;
+}
 if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $d = trim($_POST['date'] ?? date('Y-m-d'));
     $sport = trim($_POST['sport'] ?? 'ride');
@@ -63,9 +348,10 @@ if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $dist = (float)($_POST['distance_km'] ?? 0) * 1000;
     $tss = !empty($_POST['tss']) ? (float)$_POST['tss'] : 50.0;
     $notes = trim($_POST['notes'] ?? '');
+    $isRace = !empty($_POST['is_race']) ? 1 : 0;
 
-    $ins = $pdo->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, notes) VALUES (?,?,?,?,?,?,?)');
-    $ins->execute([$d, $sport, $title, $dur, $dist, $tss, $notes]);
+    $ins = $pdo->prepare('INSERT INTO planned_workouts (date, sport, title, duration, distance, tss, notes, is_race) VALUES (?,?,?,?,?,?,?,?)');
+    $ins->execute([$d, $sport, $title, $dur, $dist, $tss, $notes, $isRace]);
     header("Location: ?p=calendar&saved=1&m=" . substr($d, 0, 7));
     exit;
 }
@@ -101,12 +387,32 @@ function tss_badge(?float $tss, ?string $type = 'power'): string {
     return '<span class="badge" ' . $variant . ' title="' . h($sub) . '">' . $label . ' <span class="text-[10px] opacity-75 font-normal ml-0.5">' . $sub . '</span></span>';
 }
 
+/* Badge de provenance d'une séance : Garmin (source directe), intervals.icu (tiers), Zepp.
+   La source 'manual' = saisie sans montre, affichée à part (badge « Saisie manuelle »).
+   En cas de doublon Garmin + intervals, la provenance directe (Garmin) est conservée : le
+   badge reflète d'où viennent réellement les données, pas le dernier import. */
+function activity_source_badge(array $a): string {
+    $src = trim((string)($a['source'] ?? ''));
+    if ($src === 'manual') return '';
+    if ($src === '') {
+        $sync = (int)($a['synced'] ?? 0);
+        if ($sync === 1) return '';   /* 1 = séance de démonstration */
+        $src = $sync === 2 ? 'garmin' : ($sync === 3 ? 'zepp' : (str_starts_with((string)($a['id'] ?? ''), 'g-') ? 'garmin' : 'icu'));
+    }
+    return match($src) {
+        'garmin' => '<span class="badge bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/25 gap-1" title="Importée directement depuis Garmin Connect (push webhook + fichier FIT)">' . ico('watch') . ' Garmin</span>',
+        'zepp'   => '<span class="badge bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/25 gap-1" title="Importée depuis Zepp">' . ico('pulse') . ' Zepp</span>',
+        'icu'    => '<span class="badge bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/25 gap-1" title="Importée depuis intervals.icu (tiers : les données passent d\'abord par ICU)">' . ico('gauge') . ' intervals.icu</span>',
+        default  => '',
+    };
+}
+
 function sport_badge(string $sport, string $type = ''): string {
     return match($sport) {
-        'ride' => '<span class="badge bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/25 gap-1">🚴 ' . h($type ?: 'Vélo') . '</span>',
-        'run' => '<span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 gap-1">🏃 ' . h($type ?: 'Course') . '</span>',
-        'swim' => '<span class="badge bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/25 gap-1">🏊 ' . h($type ?: 'Natation') . '</span>',
-        default => '<span class="badge" data-variant="secondary">⚡ ' . h($type ?: 'Autre') . '</span>',
+        'ride' => '<span class="badge bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/25 gap-1">' . ico('bike') . ' ' . h($type ?: 'Vélo') . '</span>',
+        'run' => '<span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 gap-1">' . ico('run') . ' ' . h($type ?: 'Course') . '</span>',
+        'swim' => '<span class="badge bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/25 gap-1">' . ico('swim') . ' ' . h($type ?: 'Natation') . '</span>',
+        default => '<span class="badge" data-variant="secondary">' . ico('bolt') . ' ' . h($type ?: 'Autre') . '</span>',
     };
 }
 
@@ -126,7 +432,7 @@ function render_goals_grid(array $gs): void {
     };
     $gcol = ['ride' => 'bg-sky-500', 'run' => 'bg-emerald-500', 'other' => 'bg-purple-500'];
     foreach ($gs['sports'] as $sp => $s) {
-        $ico = $sp === 'ride' ? '🚴' : ($sp === 'run' ? '🏃' : '⚡');
+        $ico = $sp === 'ride' ? ico('bike') : ($sp === 'run' ? ico('run') : ico('bolt'));
         echo '<div class="rounded-lg border p-3 space-y-1.5 min-w-0">';
         echo '<p class="text-sm font-medium">' . $ico . ' ' . h($s['label']) . '</p>';
         if ($s['goal_tss'] > 0) {
@@ -141,7 +447,7 @@ function render_goals_grid(array $gs): void {
         echo '</div>';
     }
     echo '<div class="rounded-lg border p-3 space-y-1.5 bg-muted/30 min-w-0">';
-    echo '<p class="text-sm font-medium">📊 Total</p>';
+    echo '<p class="text-sm font-medium">' . ico('chart') . ' Total</p>';
     echo '<p class="text-xs text-muted-foreground tabular-nums">TSS : <span class="font-medium text-foreground">' . n($gs['total_tss']) . '</span> / ' . n($gs['goal_tss']) . '</p>';
     echo $gbar($gs['total_tss'], $gs['goal_tss'], 'bg-emerald-500');
     echo '<p class="text-xs text-muted-foreground tabular-nums">Temps : <span class="font-medium text-foreground">' . fmt_dur($gs['total_time']) . '</span> / ' . n($gs['goal_time'] / 3600, 1) . ' h</p>';
@@ -150,34 +456,42 @@ function render_goals_grid(array $gs): void {
 }
 
 function readiness_badge(?float $score): string {
-    if ($score === null) return '<span class="badge" data-variant="outline">Non renseigné</span>';
-    if ($score >= 80) return '<span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">Optimal (' . round($score) . ')</span>';
-    if ($score >= 65) return '<span class="badge bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30">Bon (' . round($score) . ')</span>';
-    if ($score >= 50) return '<span class="badge bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">Modéré (' . round($score) . ')</span>';
-    return '<span class="badge" data-variant="destructive">Récup. requise (' . round($score) . ')</span>';
+    if ($score === null) return '<span class="badge" data-variant="outline">' . t('Non renseigné') . '</span>';
+    if ($score >= 80) return '<span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">' . t('Optimal (') . round($score) . ')</span>';
+    if ($score >= 65) return '<span class="badge bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30">' . t('Bon (') . round($score) . ')</span>';
+    if ($score >= 50) return '<span class="badge bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">' . t('Modéré (') . round($score) . ')</span>';
+    return '<span class="badge" data-variant="destructive">' . t('Récup. requise (') . round($score) . ')</span>';
 }
 
 function head(string $title, string $active): void {
+    global $notifUnread, $nNotifs;             // badge notifs rendu côté serveur (sinon null dans cette fonction)
+    if (!headers_sent()) header('Cache-Control: no-store, must-revalidate');   // page HTML jamais servie du cache (sinon vieilles versions après un déploiement)
     $nav = [
-        'dashboard' => ['Tableau de bord', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>'],
-        'activities' => ['Activités', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>'],
-        'calendar' => ['Calendrier', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>'],
-        'power' => ['Courbes de puissance', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>'],
-        'workouts' => ['Entraînements', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h.01M3 12h.01M3 17h.01"/><path d="M8 7h13M8 12h13M8 17h13"/></svg>'],
-        'admin' => ['Administration', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>'],
-        'wellness' => ['Wellness & Santé', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>'],
-        'nutrition' => ['Nutrition', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>'],
-        'progress' => ['Progression', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>'],
-        'zones' => ['Zones', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>'],
-        'settings' => ['Paramètres', '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'],
+        'dashboard' => [t('Tableau de bord'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>'],
+        'activities' => [t('Activités'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>'],
+        'calendar' => [t('Calendrier'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>'],
+        'records' => [t('Records'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>'],
+        'power' => [t('Courbes de puissance'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>'],
+        'workouts' => [t('Entraînements'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h.01M3 12h.01M3 17h.01"/><path d="M8 7h13M8 12h13M8 17h13"/></svg>'],
+        'admin' => [t('Administration'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>'],
+        'diag' => [t('Diagnostic'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>'],
+        'wellness' => [t('Wellness & Santé'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>'],
+        'nutrition' => [t('Nutrition'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>'],
+        'progress' => [t('Progression'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>'],
+        'zones' => [t('Zones'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>'],
+        'coach' => [t('Mes athlètes'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="15" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>'],
+        'settings' => [t('Paramètres'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'],
     ];
     ?>
 <!doctype html>
-<html lang="fr" class="antialiased">
+<html lang="<?= trq_lang() ?>" class="antialiased">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title><?= h($title) ?> · TRQ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f3ab2">
+<link rel="apple-touch-icon" href="assets/logo-192.png">
 <?= brand_head_tags() ?>
 <meta name="csrf-token" content="<?= h(csrf_token()) ?>">
 <script>
@@ -241,11 +555,48 @@ window.__CSRF = document.querySelector('meta[name=csrf-token]').content;
 <script src="assets/vendor/chart.umd.js"></script>
 <script>
 // Filet de sécurité : toute erreur JavaScript s'affiche au lieu de laisser un écran vide
-window.addEventListener('error', function (e) {
-  var d = document.getElementById('jsErr') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'jsErr'}));
-  d.style.cssText = 'position:fixed;right:12px;bottom:12px;max-width:min(32rem,90vw);z-index:99999;padding:10px 14px;border-radius:10px;background:#7f1d1d;color:#fff;font:12px/1.4 system-ui';
-  d.textContent = 'Erreur JavaScript : ' + e.message + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : '');
-});
+(function () {
+  function jsShow(txt, bg) {
+    var d = document.getElementById('jsErr') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'jsErr'}));
+    d.style.cssText = 'position:fixed;right:12px;bottom:12px;max-width:min(32rem,90vw);z-index:99999;padding:10px 14px;border-radius:10px;background:' + (bg || '#7f1d1d') + ';color:#fff;font:12px/1.4 system-ui';
+    d.textContent = txt;
+  }
+  function jsPage() { return location.pathname.split('/').pop() + location.search; }
+  // capture=true : intercepte aussi les échecs de chargement (script/css/img), qui ne remontent pas en bubbling
+  window.addEventListener('error', function (e) {
+    var t = e.target;
+    if (t && t !== window && t.tagName) {
+      if (t.tagName === 'IMG' && /tile|osm|openstreetmap|opentopomap|cyclosm/i.test(t.src || '')) return; // tuiles de carte hors ligne : pas d'alerte
+      var url = (t.src || t.href || '').split('/').pop() || '(sans url)';
+      jsShow('Ressource introuvable : <' + t.tagName.toLowerCase() + '> ' + url + ' — page : ' + jsPage(), '#92400e');
+      return;
+    }
+    var msg = e.message || 'Script error.';
+    var loc = e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + (e.colno ? ':' + e.colno : '') + ')' : '';
+    if (msg === 'Script error.') loc += ' — origine masquée (extension navigateur ?)';
+    jsShow('Erreur JavaScript : ' + msg + loc + ' — page : ' + jsPage());
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e.reason;
+    jsShow('Erreur (promesse rejetée) : ' + ((r && (r.stack || r.message)) || String(r)).split('\n')[0] + ' — page : ' + jsPage(), '#92400e');
+  });
+})();
+</script>
+<script>
+/* Style global des graphiques : moderne, sans grille de fond, courbes lissées, tooltips arrondis */
+if (window.Chart) {
+  Chart.defaults.scale.grid.display = false;
+  Chart.defaults.scale.border.display = false;
+  Chart.defaults.elements.line.tension = 0.35;
+  Chart.defaults.elements.line.borderWidth = 2;
+  Chart.defaults.elements.point.radius = 0;
+  Chart.defaults.elements.point.hoverRadius = 4;
+  Chart.defaults.plugins.tooltip.cornerRadius = 10;
+  Chart.defaults.plugins.tooltip.padding = 10;
+  Chart.defaults.plugins.tooltip.boxPadding = 4;
+  Chart.defaults.plugins.tooltip.usePointStyle = true;
+  Chart.defaults.plugins.tooltip.titleMarginBottom = 8;
+}
 </script>
 <style>
 /* Header 100% opaque (évite toute transparence gênante) */
@@ -306,6 +657,12 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
 .trq-pulse { animation: trqPulse 1.6s ease-in-out infinite; }
 @keyframes trqPulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
 
+/* Splash d'ouverture — GIF TRQ (fond bleu marque), une seule fois par session (pas à la navigation) */
+#bootSplash { position: fixed; inset: 0; z-index: 99999; background: #0f3ab2; display: flex; align-items: center; justify-content: center; transition: opacity .3s ease; }
+#bootSplash.trq-done { opacity: 0; pointer-events: none; }
+#bootSplash img { width: min(56vmin, 320px); height: auto; }
+#bootSplash .trq-splash-fb { display: none; align-items: center; justify-content: center; width: 96px; height: 96px; border-radius: 24px; background: rgba(255, 255, 255, .14); color: #fff; font-size: 26px; font-weight: 800; letter-spacing: .02em; }
+
 /* Navigation mobile : dock flottant en bas (la sidebar reste réservée au desktop) */
 #mobileDock, #mobileSheet { display: none; }
 @media (max-width: 767.98px) {
@@ -333,6 +690,7 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
     background: var(--primary); color: var(--primary-foreground);
     font-size: 11px; font-weight: 600;
   }
+  .dock-ava img { width: 100%; height: 100%; border-radius: 999px; object-fit: cover; display: block; }
   #mobileSheet.trq-open { display: block; position: fixed; inset: 0; z-index: 60; }
   body.trq-sheet-open { overflow: hidden; }
   .trq-sheet-bg { position: absolute; inset: 0; background: rgba(0, 0, 0, .5); }
@@ -364,9 +722,20 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
   .trq-sheet-item svg { width: 16px; height: 16px; flex: none; }
   @keyframes trqSheetUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
 }
+  /* ---------- Plein écran des graphes (analyse) : overlay fixe ; téléphone en portrait = « horizontal virtuel » (rotation CSS, l'utilisateur pivote l'appareil pour lire) ---------- */
+  .trq-no-scroll { overflow: hidden !important; }
+  .trq-fs-rot { position: fixed; inset: 0; z-index: 100; background: var(--background); overflow: auto; }
+  .trq-fs-rot .card { margin: .75rem; box-shadow: none; }
+  @media (orientation: portrait) {
+    .trq-fs-rot { top: 0; left: 100vw; right: auto; bottom: auto; width: 100vh; height: 100vw; transform: rotate(90deg); transform-origin: top left; }
+  }
 </style>
 </head>
 <body>
+<div id="bootSplash" aria-hidden="true">
+  <img src="assets/trq_loader.gif" alt="" width="800" height="800" decoding="async" fetchpriority="high" onerror="this.remove();var fb=document.getElementById('bootSplashFb');if(fb)fb.style.display='flex';">
+  <div id="bootSplashFb" class="trq-splash-fb">TRQ</div>
+</div>
 <div id="topLoader" aria-hidden="true"></div>
 <div id="bootSkeleton" aria-hidden="true">
   <div class="mx-auto w-full max-w-6xl px-4 py-6 space-y-4">
@@ -391,27 +760,43 @@ tr.lap-flash { animation: lapflash 1.6s ease-out; }
 <script>
 (function () {
   const sk = document.getElementById('bootSkeleton');
+  const sp = document.getElementById('bootSplash');
+  let splash = false;
+  try { splash = !sessionStorage.getItem('trq_splash'); if (splash) sessionStorage.setItem('trq_splash', '1'); } catch (e) { splash = false; }
+  if (sp && !splash) sp.remove();                                                              /* navigation dans la même session : pas de splash */
+  if (sk && splash) { sk.classList.add('trq-done'); setTimeout(() => sk.remove(), 350); }      /* à l'ouverture : le splash remplace le skeleton */
   let finished = false;
-  const done = () => { if (finished || !sk) return; finished = true; sk.classList.add('trq-done'); setTimeout(() => sk.remove(), 350); };
-  window.addEventListener('load', done);
+  const done = () => {
+    if (finished) return; finished = true;
+    if (sk) { sk.classList.add('trq-done'); setTimeout(() => sk.remove(), 350); }              /* skeleton : navigation ET ouverture */
+    if (sp && splash) { sp.classList.add('trq-done'); setTimeout(() => sp.remove(), 400); }    /* splash : ouverture seulement */
+  };
+  if (splash) {
+    const t0 = Date.now(), MIN = 900;                                                          /* l'animation du GIF se voit au minimum 0,9 s */
+    window.addEventListener('load', () => setTimeout(done, Math.max(0, MIN - (Date.now() - t0))));
+    setTimeout(done, 3500);                                                                    /* filet de sécurité si 'load' traîne */
+  } else {
+    window.addEventListener('load', done);
+    setTimeout(done, 2500);                                                                    /* filet de sécurité si 'load' traîne */
+  }
   window.addEventListener('pageshow', function (e) { if (e.persisted) done(); });
-  setTimeout(done, 2500);                      // filet de sécurité si 'load' traîne (tuile hors ligne, etc.)
 })();
 </script>
 <?php
 $groups = [
-    'Analyse'     => ['dashboard', 'activities', 'calendar'],
-    'Performance' => ['power', 'workouts', 'zones', 'progress'],
-    'Santé'       => ['wellness', 'nutrition'],
-    'Compte'      => array_merge(['settings'], (auth_enabled() && is_admin()) ? ['admin'] : []),
+    t('Analyse')     => ['dashboard', 'activities', 'calendar'],
+    t('Performance') => ['records', 'power', 'workouts', 'zones', 'progress'],
+    t('Santé')       => ['wellness', 'nutrition'],
+    t('Compte')      => array_merge(['settings'], (auth_enabled() && is_admin()) ? ['admin'] : [], (!auth_enabled() || is_admin()) ? ['diag'] : []),
 ];
+if (coach_enabled() && coach_is_coach()) $groups[t('Pilotage')] = ['coach'];   // module coach : onglet réservé au rôle coach
 ?>
 <aside id="sidebar" class="sidebar" data-side="left">
   <nav aria-label="Navigation principale">
     <header>
       <a href="?p=dashboard" class="flex items-center gap-3">
         <img src="assets/logo-192.png" alt="TRQ" class="size-8 rounded-lg">
-        <span class="grid text-left leading-tight"><span class="font-semibold tracking-tight">TRQ</span><span class="text-xs text-muted-foreground">v0.3 · intervals.icu</span></span>
+        <span class="grid text-left leading-tight"><span class="font-semibold tracking-tight">TRQ</span><span class="text-xs text-muted-foreground">v0.3 · Training App</span></span>
       </a>
     </header>
     <section class="scrollbar-sm">
@@ -427,10 +812,11 @@ $groups = [
       <?php endforeach; ?>
     </section>
     <footer>
-      <?php $cu = current_user(); $ini = mb_strtoupper(mb_substr(trim((string)($cu['name'] ?? '?')) ?: '?', 0, 1)); ?>
+      <?php $cu = current_user(); $ini = mb_strtoupper(mb_substr(trim((string)($cu['name'] ?? '?')) ?: '?', 0, 1)); $av = avatar_info(); ?>
       <div class="flex items-center gap-2 px-2 py-1">
         <a href="?p=settings" class="flex min-w-0 flex-1 items-center gap-2 -m-1 rounded-md p-1 transition hover:bg-muted" title="Mes paramètres">
-          <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground"><?= h($ini) ?></span>
+          <?php if ($av): ?><img class="size-8 shrink-0 rounded-full object-cover" alt="" src="?p=avatar&v=<?= (int)$av['ts'] ?>"><?php else: ?>
+          <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground"><?= h($ini) ?></span><?php endif; ?>
           <div class="min-w-0 flex-1 leading-tight">
             <p class="truncate text-sm font-medium"><?= h($cu['name'] ?? '') ?></p>
             <p class="truncate text-[11px] text-muted-foreground">FTP <?= h(cfg('ftp', '–')) ?> W<?= cfg('weight') ? ' · ' . h(cfg('weight')) . ' kg' : '' ?></p>
@@ -462,6 +848,22 @@ $groups = [
       <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
       <span class="hidden sm:inline">Synchroniser</span>
     </button>
+    <div class="relative" id="notifWrap">
+      <button class="btn relative" data-variant="ghost" data-size="icon-sm" id="notifBtn" aria-label="Notifications">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span id="notifBadge" class="<?= $notifUnread > 0 ? '' : 'hidden' ?> absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white"><?= $notifUnread > 0 ? $notifUnread : '' ?></span>
+      </button>
+      <div id="notifPanel" class="hidden absolute right-0 top-full z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border bg-popover shadow-lg">
+        <div class="flex items-center justify-between border-b px-3 py-2">
+          <span class="text-sm font-semibold"><?= h(t('Notifications')) ?></span>
+          <span class="flex items-center gap-2">
+            <button type="button" id="pushToggle" class="text-xs text-muted-foreground hover:underline" title="Recevoir les notifications sur l’écran de verrouillage (PWA)"><?= ico('bell') ?> Push</button>
+            <button type="button" id="notifReadAll" class="text-xs text-muted-foreground hover:underline"><?= h(t('Tout marquer lu')) ?></button>
+          </span>
+        </div>
+        <div id="notifList" class="max-h-80 overflow-y-auto"></div>
+      </div>
+    </div>
     <button class="btn" data-variant="ghost" data-size="icon-sm" id="themeBtn" aria-label="Basculer thème">
       <svg class="w-4 h-4 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
       <svg class="w-4 h-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-14.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
@@ -482,13 +884,14 @@ $groups = [
 <?php }
 
 function foot(): void { ?>
+  <?php global $NOTE_TYPES, $nNotifs, $notifUnread; // rendu dans foot() : les variables top-level ne sont pas en portée dans une fonction ?>
   </div>
 </main>
 
 <?php if (!empty($GLOBALS['trq_nav'])): [$trqNav, $trqGroups, $trqActive] = $GLOBALS['trq_nav']; [$trqCu, $trqIni] = $GLOBALS['trq_user'] ?? ['', '?']; ?>
 <nav id="mobileDock" aria-label="Navigation mobile">
   <a href="?p=settings" class="dock-btn" title="Mes paramètres">
-    <span class="dock-ava"><?= h($trqIni) ?></span>
+    <span class="dock-ava"><?php if (!empty($GLOBALS['trq_user'][0]) && avatar_info()): ?><img alt="" src="?p=avatar&v=<?= (int)avatar_info()['ts'] ?>"><?php else: ?><?= h($trqIni) ?><?php endif; ?></span>
   </a>
   <?php foreach (['dashboard', 'activities', 'calendar', 'progress'] as $trqK): [$trqL, $trqIco] = $trqNav[$trqK]; ?>
   <a href="?p=<?= $trqK ?>" class="dock-btn<?= $trqActive === $trqK ? ' is-active' : '' ?>" aria-label="<?= h($trqL) ?>"<?= $trqActive === $trqK ? ' aria-current="page"' : '' ?>><?= $trqIco ?></a>
@@ -649,10 +1052,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') trqSheet(fal
           <div class="field">
             <label class="text-xs font-medium">Discipline</label>
             <select class="select text-sm" name="sport">
-              <option value="ride">🚴 Vélo</option>
-              <option value="run">🏃 Course à pied</option>
-              <option value="swim">🏊 Natation</option>
-              <option value="other">⚡ Renforcement / Autre</option>
+              <option value="ride">Vélo</option>
+              <option value="run">Course à pied</option>
+              <option value="swim">Natation</option>
+              <option value="other">Renforcement / Autre</option>
             </select>
           </div>
         </div>
@@ -677,9 +1080,125 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') trqSheet(fal
           <textarea class="textarea text-sm" name="notes" rows="2" placeholder="Cibles de puissance, fractionné, RPE…"></textarea>
         </div>
 
+        <label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-sm">
+          <input type="checkbox" name="is_race" value="1" class="size-4 accent-red-500">
+          <span class="inline-flex items-center gap-1.5 font-medium"><?= ico('flag') ?> <?= t('C’est une course (compétition)') ?></span>
+        </label>
+
         <footer class="flex items-center justify-end gap-2 pt-2 border-t">
           <button class="btn" data-variant="outline" type="button" onclick="this.closest('dialog').close()">Annuler</button>
           <button class="btn" type="submit">Ajouter au calendrier</button>
+        </footer>
+      </form>
+    </section>
+  </div>
+</dialog>
+
+<!-- Modal Note calendrier -->
+<dialog class="dialog" id="modal-note"
+        onpointerdown="this.dataset.backdropPress = event.target === this"
+        onclick="if (event.target === this && this.dataset.backdropPress === 'true') this.close()">
+  <div class="sm:max-w-md w-full">
+    <header class="flex items-center justify-between pb-3 border-b mb-4">
+      <div>
+        <h3 class="text-base font-semibold"><?= t('Ajouter une note au calendrier') ?></h3>
+        <p class="text-xs text-muted-foreground"><?= t('Congé, blessure, repos…') ?></p>
+      </div>
+      <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
+    </header>
+    <section>
+      <form method="post" action="?p=calendar" class="space-y-4">
+        <input type="hidden" name="note_save" value="1">
+        <div class="grid grid-cols-2 gap-3">
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Du') ?></label>
+            <input class="input text-sm" type="date" name="note_start" id="note-start" value="<?= date('Y-m-d') ?>" required>
+          </div>
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Au') ?></label>
+            <input class="input text-sm" type="date" name="note_end" id="note-end" value="<?= date('Y-m-d') ?>" required>
+          </div>
+        </div>
+        <div class="field">
+          <label class="text-xs font-medium"><?= t('Type') ?></label>
+          <select class="select text-sm" name="note_type" onchange="document.getElementById('noteLabelWrap').classList.toggle('hidden', this.value !== 'custom')">
+            <?php foreach ($NOTE_TYPES as $nKey => $nT): ?>
+              <option value="<?= h($nKey) ?>"><?= $nT[0] ?> <?= h(t($nT[1])) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="field hidden" id="noteLabelWrap">
+          <label class="text-xs font-medium"><?= t('Libellé personnalisé') ?></label>
+          <input class="input text-sm" type="text" name="note_label" maxlength="60" placeholder="<?= h(t('Ex : stage, vacances, examen…')) ?>">
+        </div>
+        <div class="field">
+          <label class="text-xs font-medium"><?= t('Détail (facultatif)') ?></label>
+          <textarea class="textarea text-sm" name="note_text" rows="2" maxlength="500" placeholder="<?= h(t('Précisions…')) ?>"></textarea>
+        </div>
+        <footer class="flex items-center justify-end gap-2 pt-2 border-t">
+          <button class="btn" data-variant="outline" type="button" onclick="this.closest('dialog').close()"><?= t('Annuler') ?></button>
+          <button class="btn" type="submit"><?= t('Ajouter au calendrier') ?></button>
+        </footer>
+      </form>
+    </section>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="modal-race"
+        onpointerdown="this.dataset.backdropPress = event.target === this"
+        onclick="if (event.target === this && this.dataset.backdropPress === 'true') this.close()">
+  <div class="sm:max-w-md w-full">
+    <header class="flex items-center justify-between pb-3 border-b mb-4">
+      <div>
+        <h3 class="text-base font-semibold"><?= t('Ajouter une course / un objectif') ?></h3>
+        <p class="text-xs text-muted-foreground"><?= t('Compétition, objectif A-B-C, échéance…') ?></p>
+      </div>
+      <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
+    </header>
+    <section>
+      <form method="post" action="?p=calendar" class="space-y-4">
+        <input type="hidden" name="race_save" value="1">
+        <div class="field">
+          <label class="text-xs font-medium"><?= t('Nom de la course') ?></label>
+          <input class="input text-sm" type="text" name="race_name" maxlength="80" placeholder="<?= h(t('Ex : Semi de Lyon, Gran Fondo…')) ?>" required>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Date') ?></label>
+            <input class="input text-sm" type="date" name="race_date" id="race-date" value="<?= date('Y-m-d') ?>" required>
+          </div>
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Objectif') ?></label>
+            <select class="select text-sm" name="race_prio">
+              <option value="A"><?= t('A — objectif principal') ?></option>
+              <option value="B" selected><?= t('B — important') ?></option>
+              <option value="C"><?= t('C — préparation') ?></option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Type de sport') ?></label>
+            <select class="select text-sm" name="race_sport">
+              <option value="ride"><?= t('Vélo') ?></option>
+              <option value="run"><?= t('Course à pied') ?></option>
+              <option value="swim"><?= t('Natation') ?></option>
+              <option value="triathlon"><?= t('Triathlon') ?></option>
+              <option value="other"><?= t('Autre') ?></option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="text-xs font-medium"><?= t('Distance (km, facultatif)') ?></label>
+            <input class="input text-sm" type="number" name="race_dist" min="0" step="0.1" placeholder="21.1">
+          </div>
+        </div>
+        <div class="field">
+          <label class="text-xs font-medium"><?= t('Détail (facultatif)') ?></label>
+          <textarea class="textarea text-sm" name="race_notes" rows="2" maxlength="500" placeholder="<?= h(t('Objectif chrono, parc, remarques…')) ?>"></textarea>
+        </div>
+        <footer class="flex items-center justify-end gap-2 pt-2 border-t">
+          <button class="btn" data-variant="outline" type="button" onclick="this.closest('dialog').close()"><?= t('Annuler') ?></button>
+          <button class="btn" type="submit"><?= t('Ajouter au calendrier') ?></button>
         </footer>
       </form>
     </section>
@@ -696,6 +1215,20 @@ function openWorkoutModal(dateStr = '') {
     if (d) d.showModal();
 }
 
+function openNoteModal(dateStr = '') {
+    const s = document.getElementById('note-start'), e = document.getElementById('note-end');
+    if (dateStr && s) { s.value = dateStr; if (e) e.value = dateStr; }
+    const d = document.getElementById('modal-note');
+    if (d) d.showModal();
+}
+
+function openRaceModal(dateStr = '') {
+    const inp = document.getElementById('race-date');
+    if (dateStr && inp) inp.value = dateStr;
+    const d = document.getElementById('modal-race');
+    if (d) d.showModal();
+}
+
 function openWellnessModal(dateStr = '') {
     if (dateStr) {
         const inp = document.getElementById('well-date');
@@ -705,7 +1238,7 @@ function openWellnessModal(dateStr = '') {
     if (d) d.showModal();
 }
 
-const styleSel = document.getElementById('styleSel');
+var styleSel = document.getElementById('styleSel');
 if (styleSel) {
     styleSel.value = localStorage.bcStyle || 'mira';
     styleSel.onchange = e => { localStorage.bcStyle = e.target.value; location.reload(); };
@@ -716,6 +1249,166 @@ document.getElementById('themeBtn').onclick = () => {
     location.reload();
 };
 
+/* ---------- Notifications in-app : cloche, panneau, badge, toasts ---------- */
+var NOTIF0 = <?= json_encode($nNotifs, JSON_UNESCAPED_UNICODE) ?>;
+var NOTIF_NS = {
+    items: (NOTIF0) ? NOTIF0 : [],
+    maxSeen: 0,
+    lvlCol: {good: 'bg-emerald-500', info: 'bg-sky-500', warn: 'bg-amber-500', crit: 'bg-red-500'},
+    fmtAgo(ts) {
+        const en = document.documentElement.lang === 'en';
+        let d = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (d < 60) return en ? 'just now' : 'à l’instant';
+        if (d < 3600) { const m = Math.floor(d / 60); return en ? m + ' min ago' : 'il y a ' + m + ' min'; }
+        if (d < 86400) { const h = Math.floor(d / 3600); return en ? h + 'h ago' : 'il y a ' + h + ' h'; }
+        const j = Math.floor(d / 86400); return en ? j + (j > 1 ? ' days ago' : ' day ago') : 'il y a ' + j + ' j';
+    },
+    render(list) {
+        this.items = list;
+        const box = document.getElementById('notifList');
+        if (!box) return;
+        if (!list.length) { box.innerHTML = '<p class="px-3 py-6 text-center text-xs text-muted-foreground">' + (document.documentElement.lang === 'en' ? 'No notifications' : 'Aucune notification') + '</p>'; }
+        else {
+            box.innerHTML = '';
+            for (const n of list) {
+                const col = this.lvlCol[n.level] || this.lvlCol.info;
+                const el = document.createElement('button');
+                el.type = 'button';
+                el.className = 'block w-full border-b px-3 py-2.5 text-left last:border-b-0 hover:bg-muted/60 ' + (n.read_at ? 'opacity-55' : '');
+                el.dataset.nid = n.id;
+                el.innerHTML = '<span class="flex items-start gap-2">'
+                    + '<span class="mt-1 inline-block size-2 shrink-0 rounded-full ' + col + '"></span>'
+                    + '<span class="min-w-0 flex-1">'
+                    + '<span class="flex items-baseline justify-between gap-2"><span class="truncate text-xs font-semibold">' + this.esc(n.title) + '</span>'
+                    + '<span class="shrink-0 text-[10px] text-muted-foreground">' + this.fmtAgo(+n.ts) + '</span></span>'
+                    + (n.body ? '<span class="mt-0.5 block text-[11px] leading-snug text-muted-foreground">' + this.esc(n.body) + '</span>' : '')
+                    + '</span></span>';
+                el.onclick = () => this.open(n);
+                box.appendChild(el);
+            }
+        }
+    },
+    esc(s) { const d = document.createElement('span'); d.textContent = (s ?? '') + ''; return d.innerHTML; },
+    badge(count) {
+        const b = document.getElementById('notifBadge');
+        if (!b) return;
+        if (count > 0) { b.classList.remove('hidden'); b.textContent = count; }
+        else b.classList.add('hidden');
+    },
+    async refresh(announce) {
+        try {
+            const j = await call('notif_list');
+            this.badge(j.unread);
+            const fresh = (j.items || []).filter(n => !n.read_at && n.id > this.maxSeen);
+            this.render(j.items || []);
+            const top = (j.items || [])[0];
+            if (top) this.maxSeen = Math.max(this.maxSeen, top.id);
+            if (announce) for (const n of fresh.slice(0, 3)) this.toast(n);
+        } catch (e) {}
+    },
+    async open(n) {
+        try { if (!n.read_at) { await call('notif_read', {id: n.id}); this.badge(this.badgeCount() - 1); } } catch (e) {}
+        document.getElementById('notifPanel').classList.add('hidden');
+        if (n.link) location.href = n.link;
+        else this.refresh(false);
+    },
+    badgeCount() { const b = document.getElementById('notifBadge'); if (!b || b.classList.contains('hidden')) return 0; return +b.textContent || 0; },
+    toast(n) {
+        let host = document.getElementById('trqToasts');
+        if (!host) {
+            host = document.createElement('div');
+            host.id = 'trqToasts';
+            host.className = 'fixed bottom-4 right-4 z-50 flex w-72 flex-col gap-2';
+            document.body.appendChild(host);
+        }
+        const col = this.lvlCol[n.level] || this.lvlCol.info;
+        const t = document.createElement('div');
+        t.className = 'rounded-lg border bg-popover px-3 py-2 shadow-lg';
+        t.innerHTML = '<span class="flex items-start gap-2"><span class="mt-1 inline-block size-2 shrink-0 rounded-full ' + col + '"></span>'
+            + '<span class="min-w-0 flex-1"><span class="block text-xs font-semibold">' + this.esc(n.title) + '</span>'
+            + (n.body ? '<span class="mt-0.5 block text-[11px] leading-snug text-muted-foreground">' + this.esc(n.body) + '</span>' : '')
+            + '</span></span>';
+        t.onclick = () => { t.remove(); if (n.link) location.href = n.link; };
+        host.appendChild(t);
+        setTimeout(() => t.remove(), 6000);
+    }
+};
+var notifBtn = document.getElementById('notifBtn');
+var notifPanel = document.getElementById('notifPanel');
+if (notifBtn && notifPanel) {
+    notifBtn.onclick = (e) => { e.stopPropagation(); notifPanel.classList.toggle('hidden'); if (!notifPanel.classList.contains('hidden')) NOTIF_NS.refresh(false); };
+    document.addEventListener('click', (e) => { if (!notifPanel.classList.contains('hidden') && !notifPanel.contains(e.target) && e.target !== notifBtn) notifPanel.classList.add('hidden'); });
+}
+var notifReadAll = document.getElementById('notifReadAll');
+if (notifReadAll) notifReadAll.onclick = async (e) => { e.stopPropagation(); try { const j = await call('notif_read_all'); NOTIF_NS.badge(j.unread); NOTIF_NS.refresh(false); } catch (err) {} };
+NOTIF_NS.badge(<?= (int)$notifUnread ?>);
+NOTIF_NS.render(NOTIF0 || []);
+{ const top = (NOTIF0 || [])[0]; if (top) NOTIF_NS.maxSeen = top.id; }
+NOTIF_NS.refresh(false);                                   // recalcul immédiat du badge à l'ouverture
+setInterval(() => NOTIF_NS.refresh(true), 60000);
+
+/* ---------- Push Web (PWA) : abonnement, état, désabonnement ---------- */
+var PUSH_NS = {
+  b64ToU8(b64) {
+    const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+    const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  },
+  supported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; },
+  standalone() { return (matchMedia('(display-mode: standalone)').matches || navigator.standalone === true); },
+  async state() {
+    const b = document.getElementById('pushToggle');
+    if (!b) return;
+    if (!this.supported()) { b.textContent = 'Push (non dispo)'; b.disabled = true; return; }
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      b.textContent = sub ? 'Push activé' : 'Push';
+    } catch (e) { b.textContent = 'Push'; }
+  },
+  async enable() {
+    if (!this.supported()) { alert('Les notifications push ne sont pas prises en charge par ce navigateur.'); return; }
+    const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    if (iOS && !this.standalone()) {
+      alert('Sur iPhone/iPad, les notifications exigent que TRQ soit installé :\n1) bouton Partager → « Sur l\'écran d\'accueil »\n2) ouvrez TRQ depuis la nouvelle icône\n3) revenez ici et activez le push.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { alert(iOS ? 'Autorisation refusée — réactivez-la dans Réglages iOS → Notifications → TRQ.' : 'Autorisation de notification refusée.'); return; }
+    const reg = await navigator.serviceWorker.register('sw.js');
+    await navigator.serviceWorker.ready;
+    try {
+      const k = await call('push_key');
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: this.b64ToU8(k.pub) });
+      const j = sub.toJSON();
+      await call('push_subscribe', { endpoint: j.endpoint, keys: JSON.stringify(j.keys || {}) });
+    } catch (e) { alert('Abonnement push impossible : ' + e.message); }
+    this.state();
+  },
+  async disable() {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { try { await call('push_unsubscribe', { endpoint: sub.endpoint }); } catch (e) {} await sub.unsubscribe(); }
+    } catch (e) {}
+    this.state();
+  },
+  async toggle() {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) await this.disable(); else await this.enable();
+  }
+};
+var pushToggle = document.getElementById('pushToggle');
+if (pushToggle) pushToggle.addEventListener('click', (e) => { e.stopPropagation(); PUSH_NS.toggle(); });
+PUSH_NS.state();
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+}
+
 async function pushPlanned(id) {
   try { await call('plan_push', {id}); location.reload(); } catch (e) { alert(e.message); }
 }
@@ -725,7 +1418,13 @@ async function deletePlanned(id) {
 }
 async function call(action, extra = {}) {
   const r = await fetch('sync.php', {method: 'POST', body: new URLSearchParams({action, ...extra})});
-  let j; try { j = await r.json(); } catch (e) { throw new Error('Réponse invalide du serveur (HTTP ' + r.status + ').'); }
+  let txt = '';
+  try { txt = await r.text(); } catch (e) {}
+  let j;
+  try { j = JSON.parse(txt); } catch (e) {
+    const frag = txt.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    throw new Error('Réponse invalide du serveur (HTTP ' + r.status + ')' + (frag ? ' : ' + frag : ' — réponse vide'));
+  }
   if (j.login) { location.href = 'login.php'; throw new Error(j.error); }
   if (!j.ok) throw new Error(j.error);
   return j;
@@ -748,12 +1447,18 @@ async function runSync(days = 365, recompute = false) {
             try { await call('sync_wellness', {days: 90}); } catch(e){}
         }
         total = j.remaining || 1;
+        let stall = 0, last = total;
         while (j.remaining > 0) {
             msg.textContent = `Traitement des flux & analyse : ${total - j.remaining} / ${total}`;
             count.textContent = Math.round(((total - j.remaining) / total) * 100) + '%';
+            await new Promise(r => setTimeout(r, 350));
             j = await call('process');
+            stall = j.remaining < last ? 0 : stall + 1;
+            last = j.remaining;
+            if (stall >= 5) throw new Error('des séances résistent au traitement (rate-limit intervals.icu ou données manquantes) — réessaie plus tard ou resynchronise la séance concernée depuis son détail');
         }
-        msg.textContent = 'Synchronisation terminée avec succès !';
+        const tail = !recompute && j.created ? ` — ${j.created} nouvelle${j.created > 1 ? 's' : ''} séance${j.created > 1 ? 's' : ''}` : '';
+        msg.textContent = 'Synchronisation terminée avec succès !' + tail;
         setTimeout(() => location.reload(), 600);
     } catch (e) {
         msg.textContent = 'Erreur : ' + e.message;
@@ -762,7 +1467,7 @@ async function runSync(days = 365, recompute = false) {
 document.getElementById('syncBtn').onclick = () => runSync(365);
 
 // Configuration palette moderne Chart.js
-const isDarkTheme = document.documentElement.classList.contains('dark');
+var isDarkTheme = document.documentElement.classList.contains('dark');
 Chart.defaults.color = isDarkTheme ? '#94a3b8' : '#64748b';
 Chart.defaults.borderColor = isDarkTheme ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
 Chart.defaults.font.family = 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -774,7 +1479,7 @@ Chart.defaults.font.family = 'ui-sans-serif, system-ui, -apple-system, BlinkMacS
 function empty_state(): void { ?>
     <div class="card p-8 text-center max-w-xl mx-auto my-12 border-dashed">
       <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-primary/10 text-primary mb-4 text-2xl">
-        ⚡
+        <?= ico('bolt', 'size-6') ?>
       </div>
       <h3 class="text-xl font-bold tracking-tight">Aucune activité enregistrée</h3>
       <p class="text-sm text-muted-foreground mt-2 mb-6">
@@ -782,10 +1487,10 @@ function empty_state(): void { ?>
       </p>
       <div class="flex items-center justify-center gap-3 flex-wrap">
         <button class="btn" onclick="call('seed_demo').then(()=>location.reload())">
-          ✨ Générer données de démo
+          Générer données de démo
         </button>
         <a href="?p=settings" class="btn" data-variant="outline">
-          ⚙️ Configurer clé API
+          Configurer clé API
         </a>
       </div>
     </div>
@@ -799,7 +1504,7 @@ $count = (int)$pdo->query('SELECT COUNT(*) FROM activities')->fetchColumn();
    TABLEAU DE BORD (DASHBOARD)
    ======================================================== */
 if ($p === 'dashboard') {
-    head('Tableau de bord', 'dashboard');
+    head(t('Tableau de bord'), 'dashboard');
     if (!$count) { empty_state(); foot(); exit; }
 
     $sport = in_array($_GET['sport'] ?? '', ['ride', 'run'], true) ? $_GET['sport'] : null;
@@ -855,13 +1560,142 @@ if ($p === 'dashboard') {
         <?php endforeach; ?>
       </div>
     </div>
+  
+    <!-- KPIs : 3 cartes métriques avec sparkline (Forme bleu app · Fatigue rouge rosé · Fraîcheur orange) -->
 
-    <!-- KPIs -->
-    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+    <div class="grid grid-cols-3 gap-2 sm:gap-4">
       <?php
-      stat_card('Forme (CTL)', n($cur['ctl'], 1), 'Rampe 7j : ' . sprintf('%+.1f', $cur['ctl'] - $prev['ctl']));
-      stat_card('Fatigue (ATL)', n($cur['atl'], 1), 'Moyenne 7 jours');
-      stat_card('Fraîcheur (TSB)', n($tsb, 1), '<span ' . $state[1] . '>' . $state[0] . '</span>');
+      $icoCtl = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>';
+      $icoAtl = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>';
+      $icoTsb = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2V9.6a4.6 4.6 0 0 1 7-3.9l1.4.9a2.5 2.5 0 0 0 2-.4z"/><path d="M2 12h13.5a2.5 2.5 0 0 1 0 5H12"/></svg>';
+      $chip = fn($svg, string $bg, string $fg) => '<span class="hidden sm:inline-flex items-center justify-center size-6 rounded-md shrink-0 ' . $bg . ' ' . $fg . '">' . $svg . '</span>';
+      $dCtl = $cur['ctl'] - $prev['ctl']; $dAtl = $cur['atl'] - $prev['atl']; $dTsb = $tsb - $prev['tsb'];
+      $tr = fn($d) => '<span class="inline-flex items-center gap-0.5 sm:gap-1 text-[9px] sm:text-[11px] font-semibold ' . ($d >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400') . '">' . ($d >= 0 ? '▲ +' : '▼ −') . n(abs($d), 1) . '<span class="font-normal text-muted-foreground">7j</span></span>';
+      $spark = fn(string $id) => '<div class="mt-1 h-6 sm:mt-2 sm:h-10 -mx-1"><canvas id="' . $id . '" aria-hidden="true"></canvas></div>';
+      ?>
+      <div class="card p-2.5 sm:p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-[9px] sm:text-[11px] font-semibold uppercase tracking-wider text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Forme <span class="hidden sm:inline">(CTL)</span></p>
+            <p class="mt-0.5 sm:mt-1 text-base sm:text-2xl font-bold tabular-nums text-[#0f3ab2] dark:text-[#6b8cf0]"><?= n($cur['ctl'], 1) ?></p>
+            <p class="mt-0.5"><?= $tr($dCtl) ?></p>
+          </div>
+          <?= $chip($icoCtl, 'bg-[#0f3ab2]/10', 'text-[#0f3ab2] dark:text-[#6b8cf0]') ?>
+        </div>
+        <?= $spark('sparkCtl') ?>
+      </div>
+      <div class="card p-2.5 sm:p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-[9px] sm:text-[11px] font-semibold uppercase tracking-wider text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Fatigue <span class="hidden sm:inline">(ATL)</span></p>
+            <p class="mt-0.5 sm:mt-1 text-base sm:text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400"><?= n($cur['atl'], 1) ?></p>
+            <p class="mt-0.5"><?= $tr($dAtl) ?></p>
+          </div>
+          <?= $chip($icoAtl, 'bg-rose-500/10', 'text-rose-600 dark:text-rose-400') ?>
+        </div>
+        <?= $spark('sparkAtl') ?>
+      </div>
+      <div class="card p-2.5 sm:p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <p class="text-[9px] sm:text-[11px] font-semibold uppercase tracking-wider text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Fraîcheur <span class="hidden sm:inline">(TSB)</span></p>
+            <p class="mt-0.5 sm:mt-1 text-base sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400"><?= n($tsb, 1) ?></p>
+            <p class="mt-0.5"><?= '<span ' . $state[1] . '>' . $state[0] . '</span>' ?></p>
+          </div>
+          <?= $chip($icoTsb, 'bg-amber-500/10', 'text-amber-600 dark:text-amber-400') ?>
+        </div>
+        <?= $spark('sparkTsb') ?>
+      </div>
+    </div>
+
+
+    
+    <?php $dashAlerts = progress_alerts(); ?>
+    <div class="table-container">
+<table class="table">
+    
+  <tbody>
+    <tr>
+      <td class="font-medium">7 derniers jours</td>
+      <td><?php echo n($w7['t']) ?> TSS</td>
+    </tr>
+    <tr>
+      <td class="font-medium">FTP réglé</td>
+      <td><?php echo n($ftp) ?> W</td>
+    </tr>
+    <tr>
+      <?php 
+      if ($todayWell) {
+         
+        echo  '<td class="font-medium">Wellness & HRV</td>';
+       echo  '<td>'.(!empty($todayWell['hrv']) ? round($todayWell['hrv']) . ' ms' : '–'). '<span style="margin-left:10px" >'.readiness_badge($todayWell['readiness'] ?? null).' </span></td>';
+
+      } else {
+         
+       echo '<td class="font-medium">Wellness</td>';
+     echo  '<td> - <button onclick="openWellnessModal()" class="underline text-xs">Enregistrer</button></span></td>';
+        
+      }
+      ?>
+    </tr>
+    <?php foreach (($dashAlerts ?? []) as $al): $alSev = alert_sev((string)$al['sev']); ?>
+    <tr>
+      <td class="font-medium"><?= $alSev['dot'] ?> <?= h($al['title']) ?></td>
+      <td class="text-muted-foreground"><?= h($al['msg']) ?> <a class="whitespace-nowrap font-medium text-primary hover:underline" href="?p=progress">Progression →</a></td>
+    </tr>
+    <?php endforeach; ?>
+  </tbody>
+</table>
+</div>
+
+    <?php /* Séance du jour — séance(s) réalisée(s) ce jour ; si une séance structurée planifiée est appariée, son graphe est affiché comme au calendrier */
+    $todayActs = [];
+    try {
+        $tq = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE substr(date,1,10) = date(\'now\')' . ($sport ? ' AND sport=?' : '') . ' ORDER BY date, id');
+        $tq->execute($sport ? [$sport] : []);
+        $todayActs = $tq->fetchAll();
+    } catch (Throwable $e) {}
+    if ($todayActs):
+    ?>
+    <div class="card" id="todaySessionCard">
+      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-lg"><?= ico('check', 'size-5') ?></span>
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold leading-tight">Séance du jour</h3>
+            <p class="text-xs text-muted-foreground"><?= count($todayActs) === 1 ? 'Séance réalisée aujourd\'hui' : count($todayActs) . ' séances réalisées aujourd\'hui' ?> · <?= h(date('d/m')) ?></p>
+          </div>
+        </div>
+        <span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">Réalisée</span>
+      </header>
+      <section class="p-4 space-y-3">
+        <?php foreach ($todayActs as $ta):
+            $tdPlan = null;
+            try { $tdPlan = plan_pair_for_activity($ta); } catch (Throwable $e) {}
+            $tdProf = ($tdPlan && !empty($tdPlan['profile'])) ? (json_decode((string)$tdPlan['profile'], true) ?: []) : [];
+        ?>
+        <div class="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="min-w-0">
+            <h4 class="truncate text-sm font-semibold"><?= h(trim((string)($ta['name'] ?? '')) !== '' ? (string)$ta['name'] : 'Séance') ?></h4>
+            <div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <?= sport_badge((string)($ta['sport'] ?? ''), (string)($ta['type'] ?? '')) ?>
+              <?php if (!empty($ta['duration'])): ?><span class="tabular-nums">⏱ <?= fmt_dur((int)$ta['duration']) ?></span><?php endif; ?>
+              <?php if (!empty($ta['distance'])): ?><span class="tabular-nums"><?= ico('ruler') ?> <?= n((float)$ta['distance'] / 1000, 1) ?> km</span><?php endif; ?>
+              <?php if ((float)($ta['tss'] ?? 0) > 0): ?><span class="tabular-nums font-medium text-foreground"><?= ico('bolt') ?> <?= n((float)$ta['tss']) ?> TSS</span><?php endif; ?>
+            </div>
+          </div>
+          <div class="flex items-center gap-3 shrink-0">
+            <?php if ($tdProf): ?><div class="hidden sm:block"><?= workout_mini_svg($tdProf, ($tdPlan['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power', 160, 26) ?></div><?php endif; ?>
+            <a class="btn" data-variant="outline" data-size="sm" href="?p=activity&id=<?= urlencode((string)$ta['id']) ?>">Voir la séance</a>
+          </div>
+        </div>
+        <?php endforeach; ?>
+      </section>
+    </div>
+    <?php endif; ?>
+
+  <!--  <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+      <?php
       stat_card('7 derniers jours', n($w7['t']) . ' TSS', fmt_dur((int)$w7['d']) . ' · ' . n($w7['km'] / 1000) . ' km');
       stat_card('FTP réglé', n($ftp) . ' W', $weight ? n($ftp / $weight, 2) . ' W/kg' : 'Poids non défini');
       if ($todayWell) {
@@ -870,7 +1704,157 @@ if ($p === 'dashboard') {
           stat_card('Wellness', '–', '<button onclick="openWellnessModal()" class="underline text-xs">Enregistrer</button>');
       }
       ?>
+    </div>-->
+
+    <?php $form = form_narrative($sport); if ($form): ?>
+      
+      <section class="accordion">
+  <details >
+    <summary style="padding:10px">
+      
+        <p class="mt-1.5 text-base font-medium leading-snug"> <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"> </span>  <span class="text-xs font-medium text-muted-foreground"  >Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?> </span><br><?= h($form['main']) ?></p>
+      <svg class="lucide lucide-chevron-down" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+    </summary>
+    <section><p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($form['simple']) ?></p>
+        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p></section>
+  </details>
+
+</section>
+    <!--   <div class="card" id="formCard">
+      <section class="p-5">
+        <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"></span>
+          Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?>
+        </div>
+        <p class="mt-1.5 text-base font-medium leading-snug"><?= h($form['main']) ?></p>
+        <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($form['simple']) ?></p>
+        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
+      </section>
+    </div>-->
+    <?php endif; ?>
+
+    <?php /* Mon prochain entraînement (style TrainingPeaks) — une séance déjà réalisée (rattachée à une sortie, lien manuel ou appariement du jour) est sautée */
+    $nextPlan = null;
+    try {
+        $npCands = $pdo->query("SELECT * FROM planned_workouts WHERE completed=0 AND substr(date,1,10) >= date('now','-7 days') ORDER BY substr(date,1,10), id")->fetchAll();
+        if ($npCands) {
+            $npReserved = plan_reserved_ids();
+            $npManual = [];
+            foreach ($pdo->query("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL AND activity_id <> ''")->fetchAll(PDO::FETCH_COLUMN) as $mid) {
+                $ms = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE id=?'); $ms->execute([$mid]); if ($mr = $ms->fetch()) $npManual[$mid] = $mr;
+            }
+            $npToday = date('Y-m-d');
+            $npByDay = [];
+            foreach ($npCands as $npc) $npByDay[substr((string)$npc['date'], 0, 10)][] = $npc;
+            foreach ($npByDay as $nd => $nps) {
+                $ns = $pdo->prepare('SELECT ' . ACT_COLS . ' FROM activities WHERE substr(date,1,10) = ?');
+                $ns->execute([$nd]);
+                $npPairs = plan_pair_day($nps, $ns->fetchAll(), $npManual, $npReserved);
+                foreach ($nps as $npc) {
+                    if (isset($npPairs[$npc['id']])) continue;                      /* déjà réalisée — appariée à une sortie */
+                    if (substr((string)$npc['date'], 0, 10) < $npToday) continue;   /* passée non réalisée — ignorée */
+                    $nextPlan = $npc;
+                    break 2;
+                }
+            }
+        }
+    } catch (Throwable $e) {}
+    if ($nextPlan):
+        $npDay  = substr((string)$nextPlan['date'], 0, 10);
+        $npDays = (int)floor((strtotime($npDay) - strtotime(date('Y-m-d'))) / 86400);
+        $npWhen = $npDays <= 0 ? ucfirst(t('aujourd\'hui')) : ($npDays === 1 ? ucfirst(t('demain')) : sprintf(t('dans %d jours'), $npDays));
+        $npStruct = $nextPlan['structure'] ? (json_decode((string)$nextPlan['structure'], true) ?: []) : [];
+        $npText = '';
+        if ($npStruct) {
+            $npText = trim((string)($nextPlan['icu_text'] ?? ''));
+            if ($npText === '') $npText = coach_plan_text((string)$nextPlan['structure'], ($nextPlan['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power');
+        }
+        /* profil visuel de la séance : aplatissement du JSON structure en segments (réps × steps développés) */
+        $npSegs = [];
+        $npTotal = 0;
+        $npKindLbl = ['warmup' => 'Échauffement', 'work' => 'Effort', 'rest' => 'Récupération', 'cooldown' => 'Retour au calme', 'steady' => 'Palier'];
+        $npUnit = ($nextPlan['tss_type'] ?? '') === 'hrtss' ? '% LTHR' : '% FTP';
+        if ($npStruct) {
+            $npFlat = null;
+            $npFlat = function (array $blocks) use (&$npFlat, &$npSegs, &$npTotal): void {
+                foreach ($blocks as $b) {
+                    $b = (array)$b;
+                    if (isset($b['steps']) && is_array($b['steps'])) {
+                        for ($i = 0; $i < max(1, (int)($b['reps'] ?? 1)); $i++) $npFlat(array_map(fn($s) => (array)$s, $b['steps']));
+                        continue;
+                    }
+                    $dur = max(1, (int)($b['dur'] ?? 60));
+                    $lo = (float)($b['lo'] ?? 100);
+                    $hi = (float)($b['hi'] ?? $lo);
+                    /* rampe : subdivision en tranches interpolées → la pente se voit (escalier fin) */
+                    if (!empty($b['ramp']) && abs($hi - $lo) > 0.5 && $dur >= 8) {
+                        $nSlices = min(14, max(4, (int)round($dur / 30)));
+                        for ($r = 0; $r < $nSlices; $r++) {
+                            $lo2 = $lo + ($hi - $lo) * ($r / $nSlices);
+                            $hi2 = $lo + ($hi - $lo) * (($r + 1) / $nSlices);
+                            $npSegs[] = ['dur' => $dur / $nSlices, 'lo' => $lo2, 'hi' => $hi2, 'kind' => (string)($b['kind'] ?? 'work'), 'ramp' => true];
+                        }
+                        $npTotal += $dur;
+                        continue;
+                    }
+                    $npSegs[] = ['dur' => $dur, 'lo' => min($lo, $hi), 'hi' => max($lo, $hi), 'kind' => (string)($b['kind'] ?? 'work')];
+                    $npTotal += $dur;
+                }
+            };
+            $npFlat($npStruct);
+        }
+        $npCol = fn(float $p): string => $p < 55 ? '#64748b' : ($p < 75 ? '#10b981' : ($p < 90 ? '#0ea5e9' : ($p < 105 ? '#f59e0b' : '#ef4444')));
+    ?>
+    <div class="card" id="nextPlanCard">
+      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-lg">⏭</span>
+          <div class="min-w-0">
+            <h3 class="truncate text-base font-semibold leading-tight"><?= $npStruct ? ico('grid') . ' ' : ico('pen') . ' ' ?><?= h((string)$nextPlan['title']) ?></h3>
+            <p class="text-xs text-muted-foreground">Mon prochain entraînement · <?= $npWhen ?> · <?= h(date('d/m', strtotime($npDay))) ?></p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <?php if ($nextPlan['tss'] !== null && (float)$nextPlan['tss'] > 0): ?><span class="badge"><?= n((float)$nextPlan['tss']) ?> TSS</span><?php endif; ?>
+          <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir au calendrier</a>
+        </div>
+      </header>
+      <section class="p-4 space-y-3">
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+          <?= sport_badge((string)$nextPlan['sport']) ?>
+          <?php if (!empty($nextPlan['duration'])): ?><span class="tabular-nums">⏱ <?= fmt_dur((int)$nextPlan['duration']) ?></span><?php endif; ?>
+          <?php if (!empty($nextPlan['distance'])): ?><span class="tabular-nums"><?= ico('ruler') ?> <?= n((float)$nextPlan['distance'] / 1000) ?> km</span><?php endif; ?>
+          <?php if ($npStruct): ?><span class="text-muted-foreground"><?= ($nextPlan['tss_type'] ?? '') === 'hrtss' ? 'cibles en % LTHR' : 'cibles en % FTP' ?></span><?php endif; ?>
+        </div>
+        <?php if ($npStruct && $npTotal > 0): ?>
+        <div class="space-y-2">
+          <div class="flex items-end gap-[2px] h-28 sm:h-36 w-full rounded-lg border bg-muted/30 p-2">
+            <?php foreach ($npSegs as $s): $npC1 = $npCol($s['lo']); $npC2 = $npCol($s['hi']); ?>
+            <div class="min-w-[3px] rounded-t-[3px]"
+                 style="width:<?= round($s['dur'] / $npTotal * 100, 3) ?>%;height:<?= max(10, min(100, $s['hi'])) ?>%;background:linear-gradient(to top, <?= $npC1 ?>, <?= $npC2 ?>)"
+                 title="<?= h(($npKindLbl[$s['kind']] ?? $s['kind']) . ' — ' . fmt_dur((int)$s['dur']) . ' @ ' . (!empty($s['ramp']) ? round($s['lo']) . '→' . round($s['hi']) : (abs($s['hi'] - $s['lo']) < 0.5 ? round($s['lo']) : round($s['lo']) . '–' . round($s['hi']))) . ' ' . $npUnit) ?>"></div>
+            <?php endforeach; ?>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#64748b"></span>&lt; 55 <?= $npUnit ?> — récup.</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#10b981"></span>55–75 — endurance</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#0ea5e9"></span>75–90 — tempo</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#f59e0b"></span>90–105 — seuil</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-sm" style="background:#ef4444"></span>&gt; 105 — PMA</span>
+          </div>
+        </div>
+        <details class="rounded-lg border p-3">
+          <summary class="cursor-pointer text-sm font-medium"><?= ico('grid') ?> Séance structurée — <?= count($npStruct) ?> bloc(s) · détail des intervalles</summary>
+          <pre class="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"><?= h($npText) ?></pre>
+          <a class="btn mt-3" data-variant="outline" data-size="sm" href="?p=workouts&plan=<?= (int)$nextPlan['id'] ?>">Ouvrir dans le builder</a>
+        </details>
+        <?php endif; ?>
+        <?php if (trim((string)($nextPlan['notes'] ?? '')) !== ''): ?>
+        <p class="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= ico('chat') ?> <?= h((string)$nextPlan['notes']) ?></p>
+        <?php endif; ?>
+      </section>
     </div>
+    <?php endif; ?>
 
     <?php $gs = progress_goal_status(); ?>
     <?php if ($gs['goals_set']): ?>
@@ -888,18 +1872,23 @@ if ($p === 'dashboard') {
     </div>
     <?php endif; ?>
 
+
+    
+
     <!-- PMC Chart -->
     <div class="card" id="pmcCard">
       <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
-          <h3 class="text-base font-semibold">PMC Coggan — TSS</h3>
-          <p class="text-xs text-muted-foreground">Forme (CTL 42 j), fatigue (ATL 7 j), charge quotidienne, et fraîcheur (TSB) par zones de Coggan</p>
+          <h3 class="text-base font-semibold">Évolution de la forme <span class="text-xs font-normal text-muted-foreground">· PMC Coggan</span></h3>
+          <p class="text-xs text-muted-foreground">Forme <span class="text-[#0f3ab2] dark:text-[#6b8cf0] font-medium">CTL</span> (42 j), fatigue <span class="text-rose-600 dark:text-rose-400 font-medium">ATL</span> (7 j), charge quotidienne, et fraîcheur <span class="text-amber-600 dark:text-amber-400 font-medium">TSB</span> par zones de Coggan</p>
         </div>
-        <div class="flex items-center gap-1" id="pmcRange" role="group" aria-label="Période">
+        <div class="flex items-center gap-1 flex-wrap sm:flex-nowrap" id="pmcRange" role="group" aria-label="Période">
           <button type="button" class="btn" data-size="sm" data-variant="outline" data-days="90">3 mois</button>
           <button type="button" class="btn" data-size="sm" data-variant="outline" data-days="180">6 mois</button>
           <button type="button" class="btn" data-size="sm" data-variant="outline" data-days="365">1 an</button>
           <button type="button" class="btn" data-size="sm" data-variant="outline" data-days="0">Tout</button>
+          <button type="button" class="btn" data-size="sm" data-variant="outline" onclick="runSync(4000)" title="<?= h(t('Synchroniser tout l\'historique intervals.icu (long la première fois)')) ?>"><?= h(t('Historique complet')) ?></button>
+          <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Plein écran (tourner le téléphone pour lire)" onclick="trqFsToggle('pmcCard')"><?= ico('expand') ?></button>
         </div>
       </header>
       <section class="p-4">
@@ -913,64 +1902,6 @@ if ($p === 'dashboard') {
       </section>
     </div>
 
-    <?php $dashAlerts = progress_alerts(); if ($dashAlerts): ?>
-    <div class="card" id="alertsCard">
-      <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
-          <h3 class="text-base font-semibold">Alertes &amp; signaux de surmenage</h3>
-          <p class="text-xs text-muted-foreground">Charge, fraîcheur, ressenti et restitution — détails et réglages dans <a class="hover:underline" href="?p=progress">Progression</a></p>
-        </div>
-        <a href="?p=progress" class="btn" data-size="sm" data-variant="outline">Voir ma progression</a>
-      </header>
-      <section class="p-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-        <?php foreach ($dashAlerts as $al): $sev = alert_sev($al['sev']); ?>
-          <div class="rounded-lg border p-3 <?= $sev['box'] ?>">
-            <div class="flex items-center gap-2 text-sm font-medium mb-1"><?= $sev['dot'] ?><?= h($al['title']) ?></div>
-            <p class="text-xs text-muted-foreground"><?= h($al['msg']) ?></p>
-          </div>
-        <?php endforeach; ?>
-      </section>
-    </div>
-    <?php endif; ?>
-
-    <?php $heat = progress_heatmap(); $heatLvl = function (float $tss): string {
-        if ($tss <= 0) return 'bg-muted';
-        if ($tss < 100) return 'bg-emerald-500/25';
-        if ($tss < 200) return 'bg-emerald-500/45';
-        if ($tss < 350) return 'bg-emerald-500/70';
-        return 'bg-emerald-500';
-    }; ?>
-    <div class="card" id="heatCard">
-      <header class="p-4 border-b">
-        <h3 class="text-base font-semibold">Assiduité — 12 derniers mois</h3>
-        <p class="text-xs text-muted-foreground">Une case par jour, intensité selon le TSS (tous sports) · série en cours : <?= (int)$heat['streak'] ?> jour(s) · record : <?= (int)$heat['longest'] ?> jours</p>
-      </header>
-      <section class="p-4 space-y-3">
-        <div class="overflow-x-auto pb-1">
-          <div class="flex gap-[3px] w-max mx-auto sm:mx-0">
-            <?php foreach (array_chunk($heat['cells'], 7, true) as $chunk): ?>
-              <div class="flex flex-col gap-[3px]">
-                <?php foreach ($chunk as $k => $c): ?>
-                  <span class="inline-block h-3 w-3 rounded-[3px] <?= $heatLvl($c['tss']) ?>" title="<?= h(date('d/m', strtotime($k)) . ' — ' . ($c['n'] ? $c['n'] . ' séance(s), ' . round($c['tss']) . ' TSS' : 'repos')) ?>"></span>
-                <?php endforeach; ?>
-              </div>
-            <?php endforeach; ?>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
-          <span><?= n($heat['sessions']) ?> séances</span>
-          <span><?= n($heat['active_days']) ?> jours actifs</span>
-          <span><?= n($heat['tss']) ?> TSS cumulés</span>
-          <span class="inline-flex items-center gap-1.5 ml-auto">Moins
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-muted"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/25"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/45"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/70"></span>
-            <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500"></span>
-          Plus</span>
-        </div>
-      </section>
-    </div>
 
     <div class="grid lg:grid-cols-2 gap-6">
       <div class="card">
@@ -994,8 +1925,8 @@ if ($p === 'dashboard') {
       </div>
     </div>
 
-    <div class="grid lg:grid-cols-3 gap-6">
-      <div class="card lg:col-span-1">
+    <div class="grid gap-6 items-start lg:grid-cols-5">
+      <div class="card min-w-0 lg:col-span-2">
         <header class="p-4 border-b">
           <h3 class="text-base font-semibold">Profil de puissance (90j)</h3>
           <p class="text-xs text-muted-foreground">Records de puissance MMP par durée</p>
@@ -1019,8 +1950,60 @@ if ($p === 'dashboard') {
           </div>
         </section>
       </div>
+      <div class="min-w-0 space-y-6 lg:col-span-3">
+    <?php /* Prochaines courses/objectifs — les 10 à venir, avec compte à rebours J-N sur la prochaine */
+    $races = [];
+    try { $races = $pdo->query("SELECT * FROM races WHERE date >= date('now') ORDER BY date ASC, priority ASC LIMIT 10")->fetchAll(); } catch (Throwable $e) {}
+    if ($races):
+        $rIco = fn($s) => ['ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'), 'triathlon' => ico('tri'), 'other' => ico('bolt')][(string)$s] ?? ico('bolt');
+        $rPrioCls = fn($p) => ['A' => 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
+                               'B' => 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+                               'C' => 'bg-muted text-muted-foreground border-border'][(string)$p] ?? 'bg-muted text-muted-foreground border-border';
+        $rJ = fn(string $d): int => (int)floor((strtotime($d . ' 00:00:00') - strtotime(date('Y-m-d 00:00:00'))) / 86400);
+        $rJLbl = fn(int $j) => $j <= 0 ? 'Aujourd’hui' : ($j === 1 ? 'Demain' : 'J-' . $j);
+        $rJCls = fn(int $j) => $j <= 0 ? 'bg-red-500 text-white' : ($j <= 7 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-muted text-muted-foreground');
+        $rNext = $races[0]; $rNextJ = $rJ($rNext['date']);
+    ?>
 
-      <div class="card lg:col-span-2">
+    <div class="card" id="racesCard">
+      <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-red-500/15 text-lg"><?= ico('flag', 'size-5') ?></span>
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold leading-tight">Prochaines courses</h3>
+            <p class="text-xs text-muted-foreground"><?= count($races) === 1 ? '1 course à venir' : count($races) . ' courses à venir' ?></p>
+          </div>
+        </div>
+        <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar">Voir le calendrier</a>
+      </header>
+      <section class="p-0">
+        <div class="table-container border-0 rounded-none">
+          <table class="table">
+            <thead>
+              <tr>
+                <th></th>
+                <th>Nom</th>
+                <th>Date</th>
+                <th>Objectif</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($races as $ri => $rr): $rj = $rJ($rr['date']); $isNext = $ri === 0; ?>
+              <tr>
+                <td class="font-medium"><?= $rj <= 1 ? ico('flag') : 'J' ?><?= $rj <= 1 ? '' : '-' . $rj ?></td>
+                <td class="font-medium"><?= $rIco($rr['sport']) ?> <?= h((string)$rr['name']) ?></td>
+                <td><?= h(date('d/m/Y', strtotime((string)$rr['date']))) ?><?= $isNext ? ' · ' . h($rJLbl($rj)) : '' ?></td>
+                <td><span class="rounded-full border px-2 py-0.5 text-[11px] font-black <?= $rPrioCls($rr['priority']) ?>" title="<?= $rr['priority'] === 'A' ? 'Objectif principal' : ($rr['priority'] === 'B' ? 'Important' : 'Préparation') ?>"><?= h($rr['priority']) ?></span></td>
+              </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    <?php endif; ?>
+
+      <div class="card">
         <header class="p-4 border-b flex items-center justify-between">
           <div>
             <h3 class="text-base font-semibold">Séances récentes</h3>
@@ -1056,6 +2039,7 @@ if ($p === 'dashboard') {
           </div>
         </section>
       </div>
+      </div>
     </div>
 
     <script>
@@ -1067,10 +2051,27 @@ if ($p === 'dashboard') {
         if (!card) return;
         if (!PM_KEYS.length) { card.querySelector('section').innerHTML = '<p class="py-12 text-center text-sm text-muted-foreground">Pas encore de données de charge.</p>'; return; }
         const dark = document.documentElement.classList.contains('dark');
+        /* Couleurs de la référence : forme (CTL) = bleu de l'app · fatigue (ATL) = rouge rosé · fraîcheur (TSB) = orange */
         const C = dark
-            ? {ctl: '#38bdf8', atl: '#fb7340', bar: 'rgba(56,120,170,.40)', grid: 'rgba(148,163,184,.13)', txt: '#7b8aa0'}
-            : {ctl: '#0284c7', atl: '#ea580c', bar: 'rgba(2,132,199,.25)', grid: 'rgba(100,116,139,.20)', txt: '#64748b'};
+            ? {ctl: '#6b8cf0', atl: '#fb7185', tsb: '#f59e0b', bar: 'rgba(61,98,224,.35)', grid: 'rgba(148,163,184,.13)', txt: '#7b8aa0'}
+            : {ctl: '#0f3ab2', atl: '#e11d48', tsb: '#d97706', bar: 'rgba(15,58,178,.22)', grid: 'rgba(100,116,139,.20)', txt: '#64748b'};
         card.style.setProperty('--pmc-ctl', C.ctl); card.style.setProperty('--pmc-atl', C.atl); card.style.setProperty('--pmc-bar', C.bar);
+        /* Sparklines des 3 cartes métriques (30 derniers jours, couleurs de référence) */
+        if (PM_KEYS.length) {
+            const SPARKS = [
+                ['sparkCtl', 'ctl', C.ctl, dark ? 'rgba(61,98,224,.18)' : 'rgba(15,58,178,.12)'],
+                ['sparkAtl', 'atl', C.atl, dark ? 'rgba(251,113,133,.18)' : 'rgba(225,29,72,.12)'],
+                ['sparkTsb', 'tsb', C.tsb, dark ? 'rgba(245,158,11,.18)' : 'rgba(217,119,6,.12)'],
+            ];
+            for (const [id, key, col, fill] of SPARKS) {
+                const cv = document.getElementById(id); if (!cv) continue;
+                const data = PM_KEYS.slice(-30).map(k => PM_ALL[k][key]);
+                new Chart(cv, {type: 'line', data: {labels: data.map((_, i) => i), datasets: [{data, borderColor: col, backgroundColor: fill, fill: true, borderWidth: 2, pointRadius: 0, tension: 0.35}]},
+                    options: {responsive: true, maintainAspectRatio: false, animation: false,
+                        plugins: {legend: {display: false}, tooltip: {enabled: false}},
+                        scales: {x: {display: false}, y: {display: false}}}});
+            }
+        }
         const ZONES = [   // seuils TSB de Coggan
             {label: 'Transition', from: 25, to: Infinity, color: dark ? '#38bdf8' : '#0284c7'},
             {label: 'Frais', from: 5, to: 25, color: dark ? '#4ade80' : '#16a34a'},
@@ -1149,7 +2150,7 @@ if ($p === 'dashboard') {
                     onHover: (e, els) => syncTo(bot)(e, els),
                     scales: {
                         x: xAxis(true),
-                        y: {min: 0, grid: {color: C.grid}, border: {display: false}, ticks: {color: C.txt, font: {size: 10}, maxTicksLimit: 6}, afterFit: a => { a.width = AXIS_W; }},
+                        y: {min: 0, grid: {display: false}, border: {display: false}, ticks: {color: C.txt, font: {size: 10}, maxTicksLimit: 6}, afterFit: a => { a.width = AXIS_W; }},
                     },
                     plugins: {legend: {display: false}, tooltip: {callbacks: {
                         title: it => fmtDate(keys[it[0].dataIndex]),
@@ -1162,7 +2163,7 @@ if ($p === 'dashboard') {
             bot = new Chart('tsb', {
                 type: 'line',
                 data: {labels: keys, datasets: [{label: 'TSB (fraîcheur)', data: tsb, borderWidth: 2.5, pointRadius: 0, pointHoverRadius: 4, cubicInterpolationMode: 'monotone',
-                    borderColor: C.txt, segment: {borderColor: ctx => zoneOf((ctx.p0.parsed.y + ctx.p1.parsed.y) / 2).color},
+                    borderColor: C.tsb, segment: {borderColor: ctx => zoneOf((ctx.p0.parsed.y + ctx.p1.parsed.y) / 2).color},
                     pointHoverBackgroundColor: ctx => zoneOf(tsb[ctx.dataIndex] ?? 0).color}]},
                 options: {...common,
                     onHover: (e, els) => syncTo(top)(e, els),
@@ -1226,7 +2227,7 @@ if ($p === 'dashboard') {
    ACTIVITÉS (ACTIVITIES LIST)
    ======================================================== */
 if ($p === 'activities') {
-    head('Activités', 'activities');
+    head(t('Activités'), 'activities');
     if (!$count) { empty_state(); foot(); exit; }
 
     $sport = in_array($_GET['sport'] ?? '', ['ride', 'run', 'swim', 'other'], true) ? $_GET['sport'] : null;
@@ -1256,6 +2257,7 @@ if ($p === 'activities') {
         <h1 class="text-2xl font-bold tracking-tight">Activités</h1>
         <p class="text-sm text-muted-foreground">Historique de vos entraînements et métriques clés</p>
       </div>
+      <?php if (isset($_GET['deleted'])): ?><div class="alert"><h3>Séance supprimée.</h3></div><?php endif; ?>
 
       <div class="flex items-center gap-2 flex-wrap">
         <form method="get" class="flex items-center gap-2">
@@ -1341,6 +2343,21 @@ if ($p === 'activities') {
 /* ========================================================
    DÉTAIL ACTIVITÉ & ANALYSE COMPLETE WKO5 / TRAININGPEAKS
    ======================================================== */
+/* ---------- Post : adopter une FTP estimée depuis une séance ---------- */
+if ($p === 'activity' && $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('ftp_adopt', $_POST)) {
+    $v = (int)($_POST['ftp_val'] ?? 0);
+    if ($v >= 50 && $v <= 1000) cfg_set('ftp', (string)$v);
+    header('Location: ?p=activity&id=' . urlencode(trim((string)($_POST['act_id'] ?? ''))) . '&ftpadopt=1');
+    exit;
+}
+
+/* Suppression d'une séance (bouton de la fiche activité — poubelle en haut à droite) */
+if ($p === 'activity' && $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('act_delete', $_POST)) {
+    $pdo->prepare('DELETE FROM activities WHERE id=?')->execute([trim((string)($_POST['act_id'] ?? ''))]);
+    header('Location: ?p=activities&deleted=1');
+    exit;
+}
+
 if ($p === 'activity') {
     $st = $pdo->prepare('SELECT * FROM activities WHERE id=?');
     $st->execute([$_GET['id'] ?? '']);
@@ -1352,7 +2369,7 @@ if ($p === 'activity') {
         foot(); exit;
     }
 
-    $FEEL_LB = ['top' => 'Au top 💪', 'bien' => 'Bien 🙂', 'normal' => 'Normal 😐', 'dur' => 'Dur 😕', 'epuise' => 'Épuisé 🥵'];
+    $FEEL_LB = ['top' => 'Au top', 'bien' => 'Bien', 'normal' => 'Normal', 'dur' => 'Dur', 'epuise' => 'Épuisé'];
     $actRpe = ($a['rpe'] ?? null) !== null && $a['rpe'] !== '' ? (int)$a['rpe'] : null;
     $actFeel = ($a['feel'] ?? null) ?: null;
     $askFeel = $actRpe === null || $actFeel === null;
@@ -1400,7 +2417,47 @@ if ($p === 'activity') {
     $altSeries = !empty($S['altitude']) ? $ds($S['altitude']) : [];
     $gradeSeries = !empty($S['grade']) ? $ds($S['grade']) : [];
     $tempSeries  = !empty($S['temp']) ? $ds($S['temp']) : [];
-    
+
+    /* Vitesses (dérailleurs avant/arrière, depuis le fichier FIT Garmin — events Di2 31/32).
+       Flux en pas-de-vis 1 Hz : 0 = pas encore de capteur ; downsample = dernière valeur du bucket
+       (une moyenne brouillerait les paliers). Prolongé jusqu'à la fin de séance (le pignon reste engagé). */
+    $frontGearAll = !empty($S['front_gear']) ? clean($S['front_gear']) : [];
+    $rearGearAll  = !empty($S['rear_gear']) ? clean($S['rear_gear']) : [];
+    $gearShifts = function (array $x): int {
+        $c = 0; $prev = null;
+        foreach ($x as $v) { if ($v <= 0) continue; if ($prev !== null && $v !== $prev) $c++; $prev = $v; }
+        return $c;
+    };
+    $gearPrep = function (array $x) use ($step, $nStream): array {
+        if (!$x) return [];
+        while (count($x) < $nStream) $x[] = end($x);
+        if ($step === 1) return $x;
+        $o = [];
+        for ($i = 0, $n = count($x); $i < $n; $i += $step) $o[] = $x[min($i + $step - 1, $n - 1)];
+        return $o;
+    };
+    $frontGearSeries = $gearPrep($frontGearAll);
+    $rearGearSeries  = $gearPrep($rearGearAll);
+    $frontGearArr = array_values(array_filter($frontGearAll, fn($v) => $v > 0));
+    $rearGearArr  = array_values(array_filter($rearGearAll, fn($v) => $v > 0));
+
+    /* Couple (N·m) : flux intervals.icu « torque » si disponible, sinon calcul local
+       couple = puissance / (2π × cadence/60) — exact pour un capteur de puissance pédalier */
+    if (!empty($S['torque'])) {
+        $torqueSeries = $ds(clean($S['torque']));
+    } elseif ($rawWatts && !empty($S['cadence'])) {
+        $cadRaw = clean($S['cadence']);
+        $mTq = min(count($rawWatts), count($cadRaw));
+        $tq = [];
+        for ($i = 0; $i < $mTq; $i++) {
+            $rpm = $cadRaw[$i];
+            $tq[] = ($rpm > 0 && $rawWatts[$i] > 0) ? round($rawWatts[$i] * 60 / (2 * M_PI * $rpm), 2) : 0;
+        }
+        $torqueSeries = $tq ? $ds($tq) : [];
+    } else {
+        $torqueSeries = [];
+    }
+
     $wb = null;
     $cpm = null;
     if ($rawWatts) {
@@ -1426,6 +2483,38 @@ if ($p === 'activity') {
         if ($planPair) { $planCmp = pc_compare($planPair, $a, $S, (float)$ftp, (float)cfg('lthr', 0)); plan_cmp_store($planPair, $a, $planCmp); }
         else $planCand = plan_candidates($a);
     } catch (Throwable $e) { error_log('plan_compare: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine()); }
+    /* Plan prévu en overlay des graphiques (gris clair) : séries bas/haut de la séance structurée liée,
+       converties en unités réelles (% FTP pour la puissance, % LTHR pour la FC) et alignées sur le pas des flux */
+    $planPwrLo = []; $planPwrHi = []; $planHrLo = []; $planHrHi = [];
+    try {
+        if ($planPair && !empty($planPair['structure'])) {
+            $pSegs = pc_expand(json_decode((string)$planPair['structure'], true) ?: []);
+            $planSeriesFor = function (int $n, float $thr) use ($pSegs, $step): array {
+                $lo = array_fill(0, $n, null); $hi = array_fill(0, $n, null);
+                if ($thr <= 0 || !$pSegs || $n <= 0 || $step <= 0) return [$lo, $hi];
+                $start = 0.0;
+                foreach ($pSegs as $g) {
+                    $d = (float)($g['dur'] ?? 0); if ($d <= 0) continue;
+                    $gLo = (float)$g['lo']; $gHi = (float)$g['hi']; if ($gLo > $gHi) { $t2 = $gLo; $gLo = $gHi; $gHi = $t2; }
+                    $i0 = max(0, (int)floor($start / $step));
+                    $i1 = min($n - 1, (int)floor(($start + $d) / $step));
+                    for ($i = $i0; $i <= $i1; $i++) {
+                        $f = max(0.0, min(1.0, (($i + 0.5) * $step - $start) / $d));
+                        if (!empty($g['ramp'])) { $lo[$i] = round(($gLo + ($gHi - $gLo) * $f) * $thr / 100, 1); $hi[$i] = $lo[$i]; }
+                        else { $lo[$i] = round($gLo * $thr / 100, 1); $hi[$i] = round($gHi * $thr / 100, 1); }
+                    }
+                    $start += $d;
+                    if ($start / $step > $n) break;
+                }
+                return [$lo, $hi];
+            };
+            if (pc_mode($planPair) === 'hr') {
+                if ($hrSeries && (float)cfg('lthr', 0) > 0) [$planHrLo, $planHrHi] = $planSeriesFor(count($hrSeries), (float)cfg('lthr', 0));
+            } elseif ($powerSeries && (float)$ftp > 0) {
+                [$planPwrLo, $planPwrHi] = $planSeriesFor(count($powerSeries), (float)$ftp);
+            }
+        }
+    } catch (Throwable $e) { $planPwrLo = $planPwrHi = $planHrLo = $planHrHi = []; }
     // Carte : trace déjà stockée, sinon récupération à la volée (une seule fois) via sync.php?action=fetch_gps
     $gpsPayload = !empty($S['latlng']) ? gps_payload($S) : null;
     $showMap = $gpsPayload !== null || (!empty($S) && empty($S['gps_checked']));
@@ -1441,8 +2530,34 @@ if ($p === 'activity') {
         }
     }
     $workoutMmp = $a['mmp'] ? json_decode($a['mmp'], true) : [];
+
+    /* FTP estimée par les meilleurs efforts de la séance : 100 % du meilleur 60 min, sinon 95 % du meilleur 20 min (classique) */
+    $ftpEst = null; $ftpSrc = ''; $best20 = 0.0;
+    if ($a['sport'] === 'ride' && $rawWatts) {
+        $best20 = (float)($workoutMmp[1200] ?? 0);
+        if ($best20 <= 0) $best20 = pr_best_mean($rawWatts, 1200);
+        $best60 = (float)($workoutMmp[3600] ?? 0);
+        if ($best60 <= 0) $best60 = pr_best_mean($rawWatts, 3600);
+        if ($best60 > 0) { $ftpEst = round($best60); $ftpSrc = '60'; }
+        elseif ($best20 > 0) { $ftpEst = round($best20 * 0.95); $ftpSrc = '20'; }
+    }
+    $curFtp = (float)cfg('ftp', 0);
+    /* nouveau record 20 min ? — meilleur 20 min des 90 jours SANS cette séance */
+    $prevBest20 = 0.0;
+    if ($a['sport'] === 'ride' && $best20 > 0) {
+        $qpb = $pdo->prepare("SELECT mmp FROM activities WHERE sport='ride' AND mmp IS NOT NULL AND id <> ? AND date >= date('now','-90 days')");
+        $qpb->execute([$a['id']]);
+        foreach ($qpb as $r) foreach (json_decode($r['mmp'], true) ?: [] as $d => $v) if ((int)$d === 1200) $prevBest20 = max($prevBest20, (float)$v);
+    }
+    $newRec20 = $prevBest20 > 0 && $best20 > $prevBest20 + 0.5;
+    /* carte affichée seulement si l'estimation est crédible (≥ 95 % de la FTP actuelle, ou pas de FTP définie) */
+    $ftpUseful = $ftpEst !== null && ($curFtp <= 0 || $ftpEst >= $curFtp * 0.95);
+    $ftpSuggest = $ftpEst !== null && ($curFtp <= 0 || $ftpEst >= ceil($curFtp * 1.02));
     ?>
     <div class="space-y-6">
+      <?php if (isset($_GET['ftpadopt'])): ?>
+        <div class="alert"><h2><?= t('FTP mise à jour') ?> : <?= n((float)cfg('ftp', 0), 0) ?> W</h2><p class="text-xs text-muted-foreground"><?= t('Tes zones, TSS et diagnostics utilisent désormais cette valeur.') ?></p></div>
+      <?php endif; ?>
       <div class="flex items-center justify-between">
         <a class="text-xs text-muted-foreground hover:underline flex items-center gap-1" href="?p=activities">
           ← Retour aux activités
@@ -1453,6 +2568,8 @@ if ($p === 'activity') {
           </button>
           <?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?>
           <?= sport_badge($a['sport'], $a['type']) ?>
+          <?= activity_source_badge($a) ?>
+          <?php if (($a['source'] ?? '') === 'manual'): ?><span class="badge" data-variant="secondary" title="Séance saisie à la main depuis le calendrier (sans données montre)"><?= ico('pen') ?> <?= t('Saisie manuelle') ?></span><?php endif ?>
         </div>
       </div>
 
@@ -1460,13 +2577,18 @@ if ($p === 'activity') {
         <div>
           <div class="flex items-center gap-1.5">
             <h1 class="text-2xl font-bold tracking-tight" id="actName"><?= h($a['name'] ?: $a['type']) ?></h1>
+            <span id="actRaceBadge" style="display: <?= !empty($a['is_race']) ? 'inline-flex' : 'none' ?>" class="items-center gap-1 rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-xs font-semibold text-red-600 dark:text-red-400"><?= ico('flag') ?> <?= t('Course') ?></span>
             <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="Renommer la séance" title="Renommer la séance" onclick="actEditName()">
               <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg>
             </button>
           </div>
-          <p class="text-xs text-muted-foreground mt-1">
-            <?= h($a['date']) ?> · Analysée le <?= date('Y-m-d') ?>
-          </p>
+          <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span><?= h($a['date']) ?> · Analysée le <?= date('Y-m-d') ?></span>
+            <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium hover:text-foreground" title="Marquer cette séance comme une course (chip rouge + drapeau dans le calendrier)">
+              <input type="checkbox" id="actRaceChk" class="size-3.5 accent-red-500" <?= !empty($a['is_race']) ? 'checked' : '' ?> onchange="toggleActRace(this)">
+              <span class="inline-flex items-center gap-1"><?= ico('flag') ?> <?= t('Course') ?></span>
+            </label>
+          </div>
           <div id="actNameEdit" class="hidden mt-1.5 flex items-center gap-2">
             <input id="actNameInput" class="input h-8 w-64 text-sm" maxlength="120" value="<?= h($a['name']) ?>" placeholder="Nom de la séance"
                    onkeydown="if (event.key === 'Enter') { event.preventDefault(); actSaveName(); } else if (event.key === 'Escape') { actCancelName(); }">
@@ -1474,20 +2596,41 @@ if ($p === 'activity') {
             <button type="button" class="btn" data-variant="outline" data-size="sm" onclick="actCancelName()">Annuler</button>
           </div>
         </div>
-        <div class="flex items-center gap-2">
-          <button type="button" class="btn" data-variant="outline" data-size="sm" aria-label="Exporter une image de partage (tracé, km, temps, TSS, D+)" title="Exporter une image de partage (tracé, km, temps, TSS, D+)" onclick="openShare()">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>
-            Partager
-          </button>
-          <button type="button" id="actResyncBtn" class="btn" data-variant="outline" data-size="sm" aria-label="Resynchroniser cette séance depuis intervals.icu" title="Resynchroniser cette séance depuis intervals.icu (flux, tours, pics)" onclick="actResync(this)">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
-            Resynchroniser
-          </button>
-          <button class="btn" data-variant="outline" data-size="sm" onclick="window.print()">Imprimer rapport</button>
+        <div class="flex items-center gap-2 self-end sm:self-auto">
+          <details class="relative" id="actActionsMenu">
+            <summary class="btn cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden" data-variant="outline" data-size="sm" title="Actions sur la séance" aria-label="Actions sur la séance">
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+              Actions
+            </summary>
+            <div class="absolute right-0 z-20 mt-1 w-48 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
+              <button type="button" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted" onclick="document.getElementById('actActionsMenu').removeAttribute('open'); openShare()">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>
+                Partager
+              </button>
+              <button type="button" id="actResyncBtn" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted" onclick="document.getElementById('actActionsMenu').removeAttribute('open'); actResync(this)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+                Synchroniser
+              </button>
+              <div class="my-1 border-t"></div>
+              <form method="post" action="?p=activity" onsubmit="return confirm('Supprimer définitivement cette séance ? Cette action est irréversible.');">
+                <input type="hidden" name="act_delete" value="1">
+                <input type="hidden" name="act_id" value="<?= h($a['id']) ?>">
+                <button type="submit" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-destructive hover:bg-muted"><?= ico('trash') ?> Supprimer</button>
+              </form>
+            </div>
+          </details>
         </div>
       </div>
 
       <script>
+      async function toggleActRace(chk) {
+        const v = chk.checked ? 1 : 0;
+        try {
+          await call('act_race', {id: <?= json_encode($a['id']) ?>, val: v});
+          const b = document.getElementById('actRaceBadge');
+          if (b) b.style.display = v ? 'inline-flex' : 'none';
+        } catch (e) { chk.checked = !chk.checked; alert(e.message); }
+      }
       async function actResync(btn) {
         if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; }
         try {
@@ -1793,16 +2936,96 @@ if ($p === 'activity') {
       $icoHr = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27"/></svg>';
       $icoEnr = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>';
       ?>
-      <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 md:gap-4">
-        <?php
-        stat_card('Durée', fmt_dur_full((int)$a['duration']), '', '<span class="inline-flex items-center justify-center size-6 rounded-md bg-sky-500/10 text-sky-600 dark:text-sky-400 shrink-0">' . $icoDur . '</span>');
-        stat_card('Distance', n($a['distance'] / 1000, 1) . ' km', $isRun ? pace((float)$a['avg_speed']) . ' /km' : n($a['avg_speed'] * 3.6, 1) . ' km/h', '<span class="inline-flex items-center justify-center size-6 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">' . $icoDist . '</span>');
-        stat_card('Charge & IF', n($a['tss']) . ' TSS', 'IF : ' . n($a['if_'], 2), '<span class="inline-flex items-center justify-center size-6 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0">' . $icoLoad . '</span>');
-        stat_card($isRun ? 'Puissance moy.' : 'Normalized Power', n($a['np'] ?: $a['avg_w']) . ' W', 'Moyenne : ' . n($a['avg_w']) . ' W · VI ' . n($a['vi'], 2), '<span class="inline-flex items-center justify-center size-6 rounded-md bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 shrink-0">' . $icoPwr . '</span>');
-        stat_card('FC Moy. / Max', ($a['avg_hr'] ? round($a['avg_hr']) . ' bpm' : '–'), $a['max_hr'] ? 'Max : ' . round($a['max_hr']) . ' bpm' : '', '<span class="inline-flex items-center justify-center size-6 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 shrink-0">' . $icoHr . '</span>');
-        stat_card('Énergie & D+', n($a['elev']) . ' m D+', n($a['kj']) . ' kJ (' . n($a['kj'] ? $a['kj'] * 1.05 : 0) . ' kcal)', '<span class="inline-flex items-center justify-center size-6 rounded-md bg-orange-500/10 text-orange-600 dark:text-orange-400 shrink-0">' . $icoEnr . '</span>');
-        ?>
+      <?php
+      /* Mesures min/moy/max calculées depuis les flux bruts (affichage épuré type "résumé") */
+      $hrS = clean($S['hr'] ?? []);
+      $pwrS = clean($S['watts'] ?? []);
+      $spdS = clean($S['speed'] ?? []);
+      $cadS = clean($S['cadence'] ?? []);
+      $hrMin = $hrS ? min($hrS) : null;
+      $pwrMax = $pwrS ? max($pwrS) : null;
+      $spdMax = $spdS ? max($spdS) * 3.6 : null;
+      $cadMax = $cadS ? max($cadS) : null;
+      $plannedDur = !empty($planCmp) && (int)$planCmp['dur']['planned'] > 0 ? fmt_dur((int)$planCmp['dur']['planned']) : null;
+      $plannedTss = !empty($planCmp) && (int)$planCmp['tss']['planned'] > 0 ? (string)round($planCmp['tss']['planned']) : null;
+      /* % de réalisation durée/TSS vs plan -> couleur de fond du réalisé (vert = dans la cible, orange = écart modéré, rouge = écart important) */
+      $realCol = function ($real, $plan): ?string {
+        if (!$plan || !is_numeric($real) || (float)$real <= 0) return null;
+        $pct = (float)$real / (float)$plan * 100;
+        if ($pct >= 90 && $pct <= 115) return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+        if ($pct >= 75 && $pct <= 130) return 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+        return 'bg-red-500/15 text-red-700 dark:text-red-300';
+      };
+      $planDurVal = !empty($planCmp) && (int)$planCmp['dur']['planned'] > 0 ? (int)$planCmp['dur']['planned'] : 0;
+      $durPct = $planDurVal > 0 ? (int)round((int)$a['duration'] / $planDurVal * 100) : null;
+      $planTssVal = !empty($planCmp) && (float)$planCmp['tss']['planned'] > 0 ? (float)$planCmp['tss']['planned'] : 0;
+      $tssPct = $planTssVal > 0 && (float)$a['tss'] > 0 ? (int)round((float)$a['tss'] / $planTssVal * 100) : null;
+      $durCol = $durPct !== null ? $realCol($a['duration'], $planDurVal) : null;
+      $tssCol = $tssPct !== null ? $realCol($a['tss'], $planTssVal) : null;
+      /* Lignes "Mesures" : label, min, moy, max (null = caché) */
+      $mesures = [];
+      if ($hrS || $a['avg_hr']) $mesures[] = ['Fréquence cardiaque', $icoHr, $hrMin !== null ? round($hrMin) . ' bpm' : null, $a['avg_hr'] ? round($a['avg_hr']) . ' bpm' : null, $a['max_hr'] ? round($a['max_hr']) . ' bpm' : null];
+      if ($pwrS || $a['avg_w']) $mesures[] = ['Puissance', $icoPwr, null, $a['avg_w'] ? n($a['avg_w']) . ' W' : null, $pwrMax !== null ? n($pwrMax) . ' W' : null];
+      if ($spdS || $a['avg_speed']) $mesures[] = ['Vitesse', $icoDist, null, $a['avg_speed'] ? n($a['avg_speed'] * 3.6, 1) . ' km/h' : null, $spdMax !== null ? n($spdMax, 1) . ' km/h' : null];
+      if ($a['cadence'] || $cadMax) $mesures[] = ['Cadence', $icoEnr, null, $a['cadence'] ? round($a['cadence']) . ' rpm' : null, $cadMax ? round($cadMax) . ' rpm' : null];
+      if ($torqueSeries) {
+          $tqAvg = !empty($wko['avg_torque']) ? n($wko['avg_torque'], 1) . ' N·m' : n(round(array_sum($torqueSeries) / count($torqueSeries), 1), 1) . ' N·m';
+          $mesures[] = ['Couple', $icoPwr, n(min($torqueSeries), 1) . ' N·m', $tqAvg, n(max($torqueSeries), 1) . ' N·m'];
+      }
+      /* Lignes "Détails de la séance" : label -> valeur */
+      $details = [
+        ['Durée', fmt_dur_full((int)$a['duration']), trim(($plannedDur !== null ? 'planifié ' . $plannedDur : '') . ($durPct !== null ? ' · ' . $durPct . ' %' : '')), $durCol],
+        ['Distance', n($a['distance'] / 1000, 2) . ' km', '', null],
+        [$isRun ? 'Allure moyenne' : 'Vitesse moyenne', $isRun ? (pace((float)$a['avg_speed']) . ' /km') : (n($a['avg_speed'] * 3.6, 2) . ' km/h'), '', null],
+        ['Charge (TSS)', n($a['tss']), trim(($plannedTss !== null ? 'planifié ' . $plannedTss : '') . ($tssPct !== null ? ' · ' . $tssPct . ' %' : '')), $tssCol],
+        ['Intensité (IF)', n($a['if_'], 2), ''],
+        [$isRun ? 'Puissance moyenne' : 'Puissance normalisée', n($a['np'] ?: $a['avg_w']) . ' W', 'moyenne ' . n($a['avg_w']) . ' W'],
+        ['Variabilité (VI)', n($a['vi'], 2), ''],
+        ['Efficience (EF)', n($a['ef'], 2), ''],
+        ['Énergie', n($a['kj']) . ' kJ', n($a['kj'] ? $a['kj'] * 1.05 : 0) . ' kcal'],
+        ['Dénivelé +', n($a['elev']) . ' m', ''],
+        ['Cadence moyenne', $a['cadence'] ? round($a['cadence']) . ' rpm' : '–', ''],
+      ];
+      if ($torqueSeries) {
+          $details[] = ['Couple moyen', !empty($wko['avg_torque']) ? n($wko['avg_torque'], 1) . ' N·m' : n(round(array_sum($torqueSeries) / count($torqueSeries), 1), 1) . ' N·m', !empty($wko['max_torque']) ? 'max ' . n($wko['max_torque'], 1) . ' N·m' : ''];
+      }
+      ?>
+      <div class="card" aria-label="Résumé de la séance">
+        <section class="p-4 grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4">
+          <div>
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Durée</p>
+            <p class="mt-0.5 text-lg sm:text-xl font-semibold tabular-nums"><?= fmt_dur_full((int)$a['duration']) ?></p>
+            <p class="text-[11px] text-muted-foreground tabular-nums"><?= $plannedDur !== null ? 'Planifié : ' . h($plannedDur) : '&nbsp;' ?></p>
+          </div>
+          <div class="sm:border-l sm:border-border sm:pl-6">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Distance</p>
+            <p class="mt-0.5 text-lg sm:text-xl font-semibold tabular-nums"><?= n($a['distance'] / 1000, 2) ?> <span class="text-xs font-medium text-muted-foreground">km</span></p>
+            <p class="text-[11px] text-muted-foreground tabular-nums"><?= $isRun ? h(pace((float)$a['avg_speed'])) . ' /km' : n($a['avg_speed'] * 3.6, 1) . ' km/h' ?></p>
+          </div>
+          <div class="sm:border-l sm:border-border sm:pl-6">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Charge</p>
+            <p class="mt-0.5 text-lg sm:text-xl font-semibold tabular-nums"><?= n($a['tss']) ?> <span class="text-xs font-medium text-muted-foreground">TSS</span></p>
+            <p class="text-[11px] text-muted-foreground tabular-nums">IF <?= n($a['if_'], 2) ?><?= $plannedTss !== null ? ' · planifié ' . h($plannedTss) : '' ?></p>
+          </div>
+          <div class="border-t pt-3">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"><span class="inline-block size-3.5 align-[-2px] mr-1 text-rose-500"><?= $icoHr ?></span>FC moyenne</p>
+            <p class="mt-0.5 text-lg sm:text-xl font-semibold tabular-nums"><?= $a['avg_hr'] ? round($a['avg_hr']) : '–' ?> <span class="text-xs font-medium text-muted-foreground">bpm</span></p>
+            <p class="text-[11px] text-muted-foreground tabular-nums"><?= $a['max_hr'] ? 'Max ' . round($a['max_hr']) . ' bpm' : '&nbsp;' ?></p>
+          </div>
+          <div class="border-t pt-3 sm:border-l sm:pl-6">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"><span class="inline-block size-3.5 align-[-2px] mr-1 text-cyan-500"><?= $icoPwr ?></span><?= $isRun ? 'Puissance' : 'Puiss. normalisée' ?></p>
+            <p class="mt-0.5 text-lg sm:text-xl font-semibold tabular-nums"><?= n($a['np'] ?: $a['avg_w']) ?> <span class="text-xs font-medium text-muted-foreground">W</span></p>
+            <p class="text-[11px] text-muted-foreground tabular-nums">Moy <?= n($a['avg_w']) ?> W · VI <?= n($a['vi'], 2) ?></p>
+          </div>
+          <div class="border-t pt-3 sm:border-l sm:pl-6">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"><span class="inline-block size-3.5 align-[-2px] mr-1 text-orange-500"><?= $icoEnr ?></span>Énergie &amp; D+</p>
+            <p class="mt-0.5 text-lg sm:text-xl font-semibold tabular-nums"><?= n($a['kj']) ?> <span class="text-xs font-medium text-muted-foreground">kJ</span></p>
+            <p class="text-[11px] text-muted-foreground tabular-nums"><?= n($a['kj'] ? $a['kj'] * 1.05 : 0) ?> kcal · <?= n($a['elev']) ?> m D+</p>
+          </div>
+        </section>
       </div>
+
+
 
 
 
@@ -1812,15 +3035,74 @@ if ($p === 'activity') {
 
       
       <nav id="actAnchorBar" aria-label="Sommaire de la séance" class="sticky top-14 z-30 flex items-center gap-1 overflow-x-auto rounded-lg border bg-background/95 px-1.5 py-1.5 shadow-xs backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <a href="#sec-synthese" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">📋 Synthèse</a>
-        <a href="#sec-parcours" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">🗺️ Parcours</a>
-        <a href="#sec-telemetrie" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">📈 Télémétrie</a>
-        <?php if (!empty($laps)): ?><a href="#sec-intervalles" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">🔁 Intervalles</a><?php endif; ?>
-        <a href="#sec-analyses" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">🔬 Analyses avancées</a>
-        <a href="#sec-distributions" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">📊 Distributions</a>
+        <a href="#sec-synthese" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"> Synthèse</a>
+        <a href="#sec-parcours" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"> Parcours</a>
+        <a href="#sec-telemetrie" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"> Télémétrie</a>
+        <?php if (!empty($laps)): ?><a href="#sec-intervalles" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"> Intervalles</a><?php endif; ?>
+        <a href="#sec-analyses" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"> Analyses avancées</a>
+        <a href="#sec-distributions" class="act-anchor shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"> Distributions</a>
       </nav>
 
       <div id="sec-synthese" class="space-y-6 scroll-mt-24">
+
+      <div class="card" id="mesuresCard">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Mesures</h3>
+          <p class="text-xs text-muted-foreground">Valeurs extrêmes et moyennes issues des flux de la sortie</p>
+        </header>
+        <section class="divide-y">
+          <?php foreach ($mesures as $m): if ($m[2] === null && $m[3] === null && $m[4] === null) continue; $parts = [];
+              if ($m[2] !== null) $parts[] = 'Min <b class="font-semibold text-foreground">' . h($m[2]) . '</b>';
+              if ($m[3] !== null) $parts[] = 'Moy <b class="font-semibold text-foreground">' . h($m[3]) . '</b>';
+              if ($m[4] !== null) $parts[] = 'Max <b class="font-semibold text-foreground">' . h($m[4]) . '</b>'; ?>
+          <div class="grid gap-1 px-4 py-3 text-sm sm:grid-cols-[1fr_auto] sm:items-center sm:gap-4">
+            <span class="flex items-center gap-2 font-medium"><span class="text-muted-foreground"><?= $m[1] ?></span><?= h($m[0]) ?></span>
+            <span class="tabular-nums text-muted-foreground whitespace-nowrap sm:text-right"><?php
+              echo implode(' <span class="mx-1 text-border">·</span> ', $parts);
+            ?></span>
+          </div>
+          <?php endforeach; ?>
+        </section>
+      </div>
+
+      <div class="card" id="detailsCard">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Détails de la séance</h3>
+          <p class="text-xs text-muted-foreground">Toutes les mesures calculées<?= !empty($planCmp) ? ' · comparaison détaillée avec le plan dans la carte ci-dessous' : '' ?></p>
+        </header>
+        <section class="p-4 grid gap-x-10 sm:grid-cols-2">
+          <?php foreach ($details as $d): ?>
+          <div class="flex items-center justify-between gap-3 border-b py-2 text-sm last:border-0">
+            <span class="text-muted-foreground"><?= h($d[0]) ?></span>
+            <span class="font-semibold tabular-nums"><?= ($d[3] ?? null) !== null ? '<span class="rounded-md px-2 py-0.5 ' . $d[3] . '" title="Pourcentage de réalisation par rapport au plan">' . $d[1] . '</span>' : $d[1] ?><?= $d[2] !== '' ? ' <span class="text-xs font-normal text-muted-foreground">· ' . h($d[2]) . '</span>' : '' ?></span>
+          </div>
+          <?php endforeach; ?>
+        </section>
+      </div>
+
+      <div class="card" id="privateNoteCard">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold"><?= ico('lock') ?> Note privée</h3>
+          <p class="text-xs text-muted-foreground">Visible uniquement par toi — non synchronisée vers intervals.icu, invisible des coaches</p>
+        </header>
+        <section class="p-4 space-y-3">
+          <textarea id="actNote" rows="4" class="input w-full text-sm" placeholder="Ressenti, météo, matériel, sensations…"><?= h((string)($a['notes'] ?? '')) ?></textarea>
+          <div class="flex items-center gap-3">
+            <button type="button" class="btn" data-size="sm" onclick="saveActNote()">Enregistrer la note</button>
+            <span id="actNoteMsg" class="text-xs text-muted-foreground"></span>
+          </div>
+        </section>
+      </div>
+
+      <script>
+      async function saveActNote() {
+        const msg = document.getElementById('actNoteMsg');
+        try {
+          await call('act_note', {id: <?= json_encode((string)$a['id']) ?>, note: document.getElementById('actNote').value});
+          msg.textContent = '\u2713 Enregistr\u00e9e \u00e0 ' + new Date().toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'});
+        } catch (e) { msg.textContent = '\u2717 ' + e.message; }
+      }
+      </script>
 
       <!-- Nutrition (statement UCI 2026) -->
       <?php $nutPlan = nutrition_session_plan($a, nutrition_weight(), (float)$ftp); $nob = $nutPlan['onbike']; $nutPost = $nutPlan['post']; ?>
@@ -1865,6 +3147,12 @@ if ($p === 'activity') {
               <span class="inline-block size-2 rounded-full" style="background:<?= $dgColor ?>"></span> Diagnostic automatique
             </div>
             <p class="mt-1.5 text-base font-medium leading-snug"><?= h($diag['main']['text']) ?></p>
+            <?php if (!empty($diag['narrative'])): ?>
+              <p class="mt-2 border-l-2 pl-3 text-sm leading-relaxed text-muted-foreground" style="border-color:<?= $dgColor ?>"><?= h($diag['narrative']) ?></p>
+            <?php endif; ?>
+            <?php if (!empty($diag['simple'])): ?>
+              <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($diag['simple']) ?></p>
+            <?php endif; ?>
             <?php if (!empty($diag['extra'])): ?>
               <details class="mt-3 group">
                 <summary class="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground"><?= count($diag['extra']) ?> autre<?= count($diag['extra']) > 1 ? 's' : '' ?> observation<?= count($diag['extra']) > 1 ? 's' : '' ?></summary>
@@ -1880,40 +3168,70 @@ if ($p === 'activity') {
         </div>
       <?php endif; ?>
 
-      <!-- Prévu vs réalisé -->
+      <!-- Commentaires de tes coaches -->
+      <?php $myCmts = coach_comments_current((string)$a['id']); ?>
+      <?php if ($myCmts): ?>
+        <div class="card">
+          <section class="p-4 space-y-2">
+            <h3 class="text-sm font-semibold"><?= ico('chat') ?> <?= t('Ton coach') ?></h3>
+            <?php foreach ($myCmts as $mc): ?>
+              <p class="border-l-2 border-primary/40 pl-3 text-sm leading-relaxed"><b><?= h($mc['coach_name']) ?></b> · <span class="text-xs text-muted-foreground"><?= date('d/m/Y H:i', (int)$mc['ts']) ?></span><br><?= h($mc['body']) ?></p>
+            <?php endforeach; ?>
+          </section>
+        </div>
+      <?php endif; ?>
+
+      <!-- Prévu vs réalisé · analyse d'adhérence -->
       <?php $lvCol = ['good' => '#10b981', 'warn' => '#f59e0b', 'bad' => '#ef4444', 'info' => 'var(--primary)']; ?>
       <?php if (!empty($planCmp)): $pc = $planCmp; $pp = $planPair; $lc = $lvCol[$pc['level']] ?? 'var(--primary)';
             $pctOf = fn($v) => $v === null ? '–' : $v . '%'; $barCol = fn($v) => $v === null ? 'var(--muted)' : ($v >= 90 ? '#10b981' : ($v >= 75 ? '#84cc16' : ($v >= 60 ? '#f59e0b' : '#ef4444'))); ?>
         <div class="card" id="planCard">
           <header class="p-4 border-b flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0">
-              <p class="text-xs font-medium text-muted-foreground">Séance planifiée du <?= h(date('d/m/Y', strtotime($pp['date']))) ?></p>
-              <h3 class="truncate text-base font-semibold"><?php if (!empty($pp['structure'])): ?><a class="hover:underline" href="?p=workouts&plan=<?= (int)$pp['id'] ?>" title="Ouvrir dans le builder">🧩 <?= h($pp['title']) ?></a><?php else: ?>📝 <?= h($pp['title']) ?><?php endif; ?></h3>
-              <p class="text-xs text-muted-foreground tabular-nums">Prévu : <?= fmt_dur((int)$pc['dur']['planned']) ?> · <?= round($pc['tss']['planned']) ?> TSS · cibles en <?= $pc['mode'] === 'hr' ? 'fréquence cardiaque' : 'puissance' ?></p>
+              <p class="text-xs font-medium text-muted-foreground">Analyse d’adhérence · séance du <?= h(date('d/m/Y', strtotime($pp['date']))) ?></p>
+              <h3 class="truncate text-base font-semibold"><?php if (!empty($pp['structure'])): ?><a class="hover:underline" href="?p=workouts&plan=<?= (int)$pp['id'] ?>" title="Ouvrir dans le builder"><?= ico('grid') ?> <?= h($pp['title']) ?></a><?php else: ?><?= ico('pen') ?> <?= h($pp['title']) ?><?php endif; ?></h3>
+              <p class="text-xs text-muted-foreground tabular-nums">Prévu <?= fmt_dur((int)$pc['dur']['planned']) ?> · <?= round($pc['tss']['planned']) ?> TSS · cibles en <?= $pc['mode'] === 'hr' ? 'fréquence cardiaque' : 'puissance' ?></p>
             </div>
-            <div class="flex items-center gap-3">
-              <div class="text-right"><p class="text-3xl font-bold leading-none tabular-nums" style="color:<?= $lc ?>"><?= (int)$pc['score'] ?>%</p><p class="mt-1 text-xs text-muted-foreground"><?= h($pc['verdict']) ?></p></div>
-              <?php if (!empty($pp['activity_id'])): ?><button type="button" class="btn" data-variant="ghost" data-size="sm" onclick="planUnlink(<?= (int)$pp['id'] ?>)" title="Dissocier cette sortie de la séance planifiée">Délier</button><?php endif; ?>
-            </div>
+            <?php if (!empty($pp['activity_id'])): ?><button type="button" class="btn" data-variant="ghost" data-size="sm" onclick="planUnlink(<?= (int)$pp['id'] ?>)" title="Dissocier cette sortie de la séance planifiée">Délier</button><?php endif; ?>
           </header>
           <section class="space-y-4 p-4">
-            <?php if ($pc['summary']): ?><p class="text-sm font-medium"><?= h($pc['summary']) ?></p><?php endif; ?>
-            <?php if ($pc['note']): ?><p class="text-xs text-muted-foreground"><?= h($pc['note']) ?></p><?php endif; ?>
+            <?php $qDur = $pc['dur']['planned'] > 0 ? $pc['dur']['actual'] / $pc['dur']['planned'] : null;
+                  $qTss = $pc['tss']['planned'] > 0 ? $pc['tss']['actual'] / $pc['tss']['planned'] : null;
+                  $dSub = function ($q, float $lo, float $hi): string {
+                      if ($q === null || ($q >= $lo && $q <= $hi)) return '';
+                      return ' (' . ($q > 1 ? '+' : '−') . round(abs($q - 1) * 100) . '% ' . t('du plan') . ')';
+                  }; ?>
+            <div class="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+              <div class="relative size-24 shrink-0" role="img" aria-label="Score de respect <?= (int)$pc['score'] ?> %">
+                <svg viewBox="0 0 100 100" class="size-full -rotate-90" aria-hidden="true">
+                  <circle cx="50" cy="50" r="44" fill="none" stroke="var(--muted)" stroke-width="7"/>
+                  <circle cx="50" cy="50" r="44" fill="none" stroke="<?= $lc ?>" stroke-width="7" stroke-linecap="round" stroke-dasharray="<?= round(2 * M_PI * 44, 2) ?>" stroke-dashoffset="<?= round(2 * M_PI * 44 * (1 - max(0, min(100, (int)$pc['score'])) / 100), 2) ?>"/>
+                </svg>
+                <div class="absolute inset-0 grid place-items-center"><span class="text-2xl font-bold tabular-nums" style="color:<?= $lc ?>"><?= (int)$pc['score'] ?>%</span></div>
+              </div>
+              <div class="min-w-0">
+                <p class="text-sm font-semibold" style="color:<?= $lc ?>"><?= h($pc['verdict']) ?></p>
+                <?php if ($pc['summary']): ?><p class="text-sm text-muted-foreground"><?= h($pc['summary']) ?></p><?php endif; ?>
+                <?php if ($pc['note']): ?><p class="text-xs text-muted-foreground"><?= h($pc['note']) ?></p><?php endif; ?>
+              </div>
+            </div>
             <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <?php foreach ([['Respect des cibles', $pc['parts']['structure'], $pc['parts']['structure'] === null ? 'non évalué' : 'étape par étape'],
-                              ['Durée', $pc['parts']['duration'], fmt_dur((int)$pc['dur']['planned']) . ' → ' . fmt_dur((int)$pc['dur']['actual'])],
-                              ['Charge (TSS)', $pc['parts']['load'], round($pc['tss']['planned']) . ' → ' . round($pc['tss']['actual'])]] as [$lbl, $val, $sub]): ?>
+              <?php foreach ([['Respect cibles', $pc['parts']['structure'], $pc['parts']['structure'] === null ? 'non évalué' : 'étape par étape'],
+                              ['Durée', $pc['parts']['duration'], fmt_dur((int)$pc['dur']['planned']) . ' → ' . fmt_dur((int)$pc['dur']['actual']) . $dSub($qDur, 0.95, 1.10)],
+                              ['Charge TSS', $pc['parts']['load'], round($pc['tss']['planned']) . ' → ' . round($pc['tss']['actual']) . $dSub($qTss, 0.9, 1.1)]] as [$lbl, $val, $sub]): ?>
                 <div class="rounded-lg border p-3">
                   <p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= $lbl ?></p>
-                  <p class="text-xl font-semibold tabular-nums"><?= $pctOf($val) ?></p>
+                  <p class="text-xl font-semibold tabular-nums" style="color:<?= $barCol($val) ?>"><?= $pctOf($val) ?></p>
                   <div class="my-1 h-1.5 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full" style="width:<?= (int)($val ?? 0) ?>%;background:<?= $barCol($val) ?>"></div></div>
                   <p class="text-[11px] text-muted-foreground tabular-nums"><?= h($sub) ?></p>
                 </div>
               <?php endforeach; ?>
               <div class="rounded-lg border p-3">
                 <p class="text-[10px] uppercase tracking-wide text-muted-foreground">Départ</p>
-                <p class="text-xl font-semibold tabular-nums"><?= $pc['chart'] ? ($pc['offset'] >= 0 ? '+' : '−') . fmt_dur(abs((int)$pc['offset'])) : '–' ?></p>
-                <p class="mt-1 text-[11px] text-muted-foreground"><?= $pc['mode'] === 'hr' ? 'décalage détecté (latence FC incluse)' : 'décalage détecté avec le plan' ?></p>
+                <p class="text-xl font-semibold tabular-nums" style="color:<?= $pc['chart'] ? (abs((int)$pc['offset']) <= 60 ? '#10b981' : '#f59e0b') : 'var(--muted)' ?>"><?= $pc['chart'] ? ($pc['offset'] >= 0 ? '+' : '−') . fmt_dur(abs((int)$pc['offset'])) : '–' ?></p>
+                <p class="mt-1 text-[11px] text-muted-foreground"><?= $pc['offset'] === 0
+                  ? ($pc['mode'] === 'hr' ? 'départ aligné (latence FC incluse)' : 'départ aligné sur le plan')
+                  : ($pc['mode'] === 'hr' ? 'décalage détecté (latence FC incluse)' : 'décalage détecté avec le plan') ?></p>
               </div>
             </div>
             <?php if ($pc['chart']): ?>
@@ -1935,15 +3253,15 @@ if ($p === 'activity') {
             <?php endif; ?>
             <?php if ($pc['steps']): ?>
               <details>
-                <summary class="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">Détail par étape (<?= count($pc['steps']) ?>)</summary>
-                <div class="mt-2 overflow-x-auto"><table class="table text-xs"><thead><tr><th>Étape</th><th>Début</th><th>Durée</th><th>Cible</th><th>Réalisé</th><th>Écart</th><th class="w-32">Respect</th></tr></thead><tbody>
+                <summary class="cursor-pointer select-none text-sm font-semibold hover:text-foreground">Détail par étape (<?= count($pc['steps']) ?>)</summary>
+                <div class="mt-2 overflow-x-auto"><table class="table text-xs"><thead><tr><th>Étape</th><th>Début</th><th>Durée</th><th>Cible</th><th>Réalisé</th><th>Écart</th><th class="text-right">Respect</th></tr></thead><tbody>
                   <?php foreach ($pc['steps'] as $stp): $sp = (int)round($stp['score'] * 100); ?>
                     <tr><td class="whitespace-nowrap font-medium"><?= h($stp['label']) ?><?= $stp['rep'] ? ' <span class="text-muted-foreground">(' . h($stp['rep']) . ')</span>' : '' ?></td>
                       <td class="tabular-nums"><?= fmt_dur((int)$stp['start']) ?></td><td class="tabular-nums"><?= fmt_dur((int)$stp['dur']) ?></td>
                       <td class="whitespace-nowrap tabular-nums"><?= h($stp['target']) ?></td>
                       <td class="tabular-nums"><?= $stp['actual'] === null ? '–' : (int)$stp['actual'] . ' ' . h($pc['unit']) ?></td>
                       <td class="tabular-nums <?= abs($stp['dev_pct']) >= 5 ? ($stp['dev_pct'] < 0 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400') : 'text-muted-foreground' ?>"><?= $stp['dev_pct'] == 0 ? 'dans la cible' : ($stp['dev_pct'] > 0 ? '+' : '−') . abs($stp['dev_pct']) . '%' ?></td>
-                      <td><div class="flex items-center gap-2"><div class="h-1.5 w-20 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full" style="width:<?= $sp ?>%;background:<?= $barCol($sp) ?>"></div></div><span class="w-8 tabular-nums"><?= $sp ?>%</span></div></td></tr>
+                      <td class="text-right font-semibold tabular-nums" style="color:<?= $barCol($sp) ?>"><?= $sp ?>%</td></tr>
                   <?php endforeach; ?></tbody></table></div>
               </details>
             <?php endif; ?>
@@ -1963,7 +3281,7 @@ if ($p === 'activity') {
             <p class="text-sm font-medium">Une séance planifiée correspond-elle à cette sortie ?</p>
             <?php foreach ($planCand as $c2): ?>
               <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2 text-sm">
-                <span class="min-w-0 truncate"><?= !empty($c2['structure']) ? '🧩' : '📝' ?> <b><?= h($c2['title']) ?></b> <span class="text-xs text-muted-foreground tabular-nums">· <?= h(date('d/m', strtotime($c2['date']))) ?> · <?= fmt_dur((int)$c2['duration']) ?> · <?= round($c2['tss']) ?> TSS</span></span>
+                <span class="min-w-0 truncate"><?= !empty($c2['structure']) ? ico('grid') : ico('pen') ?> <b><?= h($c2['title']) ?></b> <span class="text-xs text-muted-foreground tabular-nums">· <?= h(date('d/m', strtotime($c2['date']))) ?> · <?= fmt_dur((int)$c2['duration']) ?> · <?= round($c2['tss']) ?> TSS</span></span>
                 <button type="button" class="btn" data-size="sm" data-variant="outline" onclick='planLink(<?= (int)$c2['id'] ?>, <?= json_encode((string)$a['id']) ?>)'>Associer à cette sortie</button>
               </div>
             <?php endforeach; ?>
@@ -2011,25 +3329,43 @@ if ($p === 'activity') {
       <div id="sec-telemetrie" class="space-y-6 scroll-mt-24">
 
       <!-- Graphique Multi-Flux Télémétrique Moderne avec sélecteur de flux & Switcher Empilé / Unique -->
-      <div class="card">
+      <div class="card" id="telemetryCard">
         <header class="p-4 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 class="text-base font-semibold">Télémétrie 1 Hz & Profil de l'effort</h3>
-            <p class="text-xs text-muted-foreground">Graphique unique ou empilé · glissez sur un graphique pour sélectionner une portion et créer un tour</p>
+            <p class="text-xs text-muted-foreground">Glissez sur un graphe pour lire les valeurs · molette / pincer pour zoomer · réglages dans Réglages</p>
           </div>
 
           <div class="flex items-center gap-3 flex-wrap">
+            <!-- Réglages des graphiques : menu dépliable -->
+            <details class="group">
+              <summary class="inline-flex cursor-pointer select-none list-none items-center gap-1.5 rounded-lg bg-muted px-2.5 py-1.5 text-xs font-medium hover:bg-muted/70 [&::-webkit-details-marker]:hidden">
+                Réglages <span class="group-open:hidden">▸</span><span class="hidden group-open:inline">▾</span>
+              </summary>
+              <div class="mt-2 w-72 max-w-[85vw] space-y-3 rounded-lg border bg-background p-3 text-xs shadow-md">
+                <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Affichage</p>
             <!-- Sélecteur de mode d'affichage -->
             <div class="inline-flex items-center p-0.5 rounded-lg bg-muted text-xs">
               <button type="button" id="btn-layout-overlay" class="px-2.5 py-1 rounded-md font-semibold bg-background shadow-xs transition" onclick="switchTelemetryLayout('overlay')">
-                📊 Graphique unique
+                Graphique unique
               </button>
               <button type="button" id="btn-layout-stacked" class="px-2.5 py-1 rounded-md font-medium text-muted-foreground hover:text-foreground transition" onclick="switchTelemetryLayout('stacked')">
-                📑 Empilé par métrique
+                Empilé par métrique
               </button>
             </div>
-
-            <!-- Filtres pour mode superposé -->
+                <div class="py-1 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span>Lissage des courbes</span>
+                    <span id="smoothVal" class="tabular-nums text-muted-foreground">58 %</span>
+                  </div>
+                  <input type="range" id="rngSmooth" min="0" max="100" step="5" value="58" class="w-full accent-[#0f3ab2]" oninput="setSmoothingLvl(this.value)" aria-label="Niveau de lissage des courbes">
+                  <p class="text-[10px] text-muted-foreground">0 % = données brutes · au-delà : moyenne glissante croissante (jusqu'à ~90 s à 100 %)</p>
+                </div>
+                <label class="flex items-center justify-between gap-2 py-1">
+                  <span>Mode « tour » <span class="text-muted-foreground">(glisser pour sélectionner une portion)</span></span>
+                  <input type="checkbox" id="chkTour" class="accent-[#0f3ab2]" onchange="setTourMode(this.checked)">
+                </label>
+                <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Graphes affichés</p>
             <div class="flex items-center gap-1.5 flex-wrap text-xs" id="streamFilters">
               <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/60 cursor-pointer text-cyan-600 dark:text-cyan-400 font-semibold border border-cyan-500/20 text-[11px]">
                 <input type="checkbox" id="chk-power" checked onchange="toggleDataset(0, this.checked)"> Watts
@@ -2064,14 +3400,26 @@ if ($p === 'activity') {
                   <input type="checkbox" id="chk-wb" checked onchange="toggleDataset(6, this.checked)"> W'bal
                 </label>
               <?php endif; ?>
+              <?php if (!empty($torqueSeries)): ?>
+                <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/60 cursor-pointer text-fuchsia-600 dark:text-fuchsia-400 font-semibold border border-fuchsia-500/20 text-[11px]">
+                  <input type="checkbox" id="chk-torque" checked onchange="toggleDataset(<?= 6 + ($wb ? 1 : 0) + (!empty($gradeSeries) ? 1 : 0) + (!empty($tempSeries) ? 1 : 0) ?>, this.checked)"> Couple
+                </label>
+              <?php endif; ?>
             </div>
+              </div>
+            </details>
           </div>
         </header>
 
         <section class="p-4">
           <div class="flex items-center justify-between gap-2 mb-2 text-[11px] text-muted-foreground">
-            <span>Molette : zoom · Double-clic : dézoomer · Glisser : sélection d'un tour</span>
-            <button type="button" id="zoomReset" class="hidden shrink-0 px-2 py-0.5 rounded-md border hover:bg-muted" onclick="zoomReset()">Réinitialiser le zoom</button>
+            <span>Molette / pincer : zoom · Double-clic : dézoomer · Glisser : lire les valeurs (mode « tour » dans Réglages)</span>
+            <span class="flex items-center gap-1 shrink-0">
+              <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Zoom arrière (voir plus large)" onclick="zoomStep(1.4)">−</button>
+              <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Zoom avant" onclick="zoomStep(1 / 1.4)">+</button>
+              <button type="button" class="px-2 py-0.5 rounded-md border hover:bg-muted font-semibold" title="Plein écran (tourner le téléphone pour lire)" onclick="trqFsToggle('telemetryCard')"><?= ico('expand') ?></button>
+              <button type="button" id="zoomReset" class="hidden shrink-0 px-2 py-0.5 rounded-md border hover:bg-muted" onclick="zoomReset()">Réinitialiser le zoom</button>
+            </span>
           </div>
 
           <!-- 1. Conteneur Graphique Unique (Superposé) -->
@@ -2082,10 +3430,10 @@ if ($p === 'activity') {
           <!-- 2. Conteneur Graphiques Empilés par Type de Donnée (Panels Synchronisés WKO5) -->
           <div id="container-stacked" class="space-y-4 hidden w-full">
             <?php if (!empty($powerSeries)): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="power">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-cyan-600 dark:text-cyan-400 flex items-center gap-1.5">
-                    ⚡ Puissance instantanée & 30s lissée (Watts)
+                    <?= ico('bolt') ?> Puissance instantanée & 30s lissée (Watts)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= n($a['avg_w']) ?> W</strong> · NP: <strong><?= n($a['np']) ?> W</strong> · Pmax: <strong><?= $wval('pmax_1s', 'W') ?></strong> · Seuil FTP: <strong><?= n($ftp) ?> W</strong>
@@ -2096,10 +3444,10 @@ if ($p === 'activity') {
             <?php endif; ?>
 
             <?php if (!empty($hrSeries)): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="hr">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-rose-500 flex items-center gap-1.5">
-                    💓 Fréquence Cardiaque (bpm)
+                    <?= ico('heart') ?> Fréquence Cardiaque (bpm)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= round($a['avg_hr']) ?> bpm</strong> · Max: <strong><?= round($a['max_hr']) ?> bpm</strong> · LTHR: <strong><?= n(cfg('lthr', 172)) ?> bpm</strong>
@@ -2110,10 +3458,10 @@ if ($p === 'activity') {
             <?php endif; ?>
 
             <?php if (!empty($spdSeries)): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="spd">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-emerald-500 flex items-center gap-1.5">
-                    🚀 Vitesse (km/h)
+                    <?= ico('gauge') ?> Vitesse (km/h)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= $wval('avg_speed') ?> km/h</strong> · Max: <strong><?= $wval('max_speed', 'km/h') ?></strong>
@@ -2124,10 +3472,10 @@ if ($p === 'activity') {
             <?php endif; ?>
 
             <?php if (!empty($cadSeries)): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="cad">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-amber-500 flex items-center gap-1.5">
-                    🔄 Cadence de pédalage (rpm)
+                    <?= ico('refresh') ?> Cadence de pédalage (rpm)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= round($a['cadence'] ?? 0) ?> rpm</strong> · Max: <strong><?= $wval('cad_max', 'rpm') ?></strong> · Couple: <strong><?= $wval('avg_torque', 'N.m') ?></strong>
@@ -2137,11 +3485,25 @@ if ($p === 'activity') {
               </div>
             <?php endif; ?>
 
+            <?php if (!empty($torqueSeries)): ?>
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="torque">
+                <div class="flex items-center justify-between mb-1.5 text-xs">
+                  <span class="font-bold text-fuchsia-600 dark:text-fuchsia-400 flex items-center gap-1.5">
+                    <?= ico('disc') ?> Couple de pédalage (N·m)
+                  </span>
+                  <span class="tabular-nums text-muted-foreground text-[11px]">
+                    Moy: <strong><?= !empty($wko['avg_torque']) ? n($wko['avg_torque'], 1) . ' N·m' : n(round(array_sum($torqueSeries) / max(1, count($torqueSeries)), 1), 1) . ' N·m' ?></strong> · Max: <strong><?= !empty($wko['max_torque']) ? n($wko['max_torque'], 1) . ' N·m' : n(round(max($torqueSeries), 1), 1) . ' N·m' ?></strong>
+                  </span>
+                </div>
+                <div class="h-32 w-full"><canvas id="stkTorque"></canvas></div>
+              </div>
+            <?php endif; ?>
+
             <?php if (!empty($altSeries)): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="alt">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-slate-400 flex items-center gap-1.5">
-                    ⛰️ Altitude & Profil de dénivelé (m)
+                    <?= ico('mountain') ?> Altitude & Profil de dénivelé (m)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     D+ total: <strong><?= n($a['elev']) ?> m</strong>
@@ -2151,10 +3513,10 @@ if ($p === 'activity') {
               </div>
             <?php endif; ?>
             <?php if (!empty($gradeSeries)): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="grade">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-teal-500 flex items-center gap-1.5">
-                    📐 Pente instantanée (%)
+                    <?= ico('trending-up') ?> Pente instantanée (%)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Max: <strong><?= number_format(max($gradeSeries), 1, ',', ' ') ?> %</strong> · Min: <strong><?= number_format(min($gradeSeries), 1, ',', ' ') ?> %</strong>
@@ -2165,10 +3527,10 @@ if ($p === 'activity') {
             <?php endif; ?>
 
             <?php if (!empty($tempSeries)): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="temp">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-orange-500 flex items-center gap-1.5">
-                    🌡️ Température extérieure (°C)
+                    <?= ico('thermometer') ?> Température extérieure (°C)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     Moy: <strong><?= number_format(array_sum($tempSeries) / count($tempSeries), 1, ',', ' ') ?> °C</strong> · Min/Max: <strong><?= min($tempSeries) ?> / <?= max($tempSeries) ?> °C</strong>
@@ -2178,11 +3540,27 @@ if ($p === 'activity') {
               </div>
             <?php endif; ?>
 
+            <?php if (!empty($frontGearSeries) || !empty($rearGearSeries)): ?>
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="gear">
+                <div class="flex items-center justify-between mb-1.5 text-xs">
+                  <span class="font-bold text-lime-600 dark:text-lime-400 flex items-center gap-1.5">
+                    <?= ico('gear') ?> Vitesses (dérailleurs — fichier FIT)
+                  </span>
+                  <span class="tabular-nums text-muted-foreground text-[11px]">
+                    <?php if (!empty($frontGearArr)): ?>Avant: <strong><?= (int)min($frontGearArr) ?>–<?= (int)max($frontGearArr) ?> dents</strong> · <?php endif ?>
+                    <?php if (!empty($rearGearArr)): ?>Arrière: <strong><?= (int)min($rearGearArr) ?>–<?= (int)max($rearGearArr) ?> dents</strong> · <?php endif ?>
+                    Changements: <strong><?= ($gearShifts)($frontGearAll) + ($gearShifts)($rearGearAll) ?></strong>
+                  </span>
+                </div>
+                <div class="h-32 w-full"><canvas id="stkGear"></canvas></div>
+              </div>
+            <?php endif; ?>
+
             <?php if ($wb): ?>
-              <div class="border rounded-lg p-3 bg-muted/10">
+              <div class="border rounded-lg p-3 bg-muted/10" data-metric="wb">
                 <div class="flex items-center justify-between mb-1.5 text-xs">
                   <span class="font-bold text-purple-500 flex items-center gap-1.5">
-                    🔋 Batterie anaérobie W'bal (kJ)
+                    <?= ico('battery') ?> Batterie anaérobie W'bal (kJ)
                   </span>
                   <span class="tabular-nums text-muted-foreground text-[11px]">
                     W'bal min: <strong><?= $wval('min_wbal', 'kJ') ?> (<?= $wval('min_wbal_pct', '%') ?>)</strong> · W' initial: <strong><?= $cpm ? round($cpm['wp']/1000, 1) . ' kJ' : '20.0 kJ' ?></strong>
@@ -2294,7 +3672,7 @@ if ($p === 'activity') {
                       <td class="tabular-nums text-xs"><?= !empty($iv['ef']) ? n($iv['ef'], 2) : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['vi']) ? n($iv['vi'], 2) : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= n($iv['kj'] ?? 0) ?></td>
-                      <?php if ($lapSource === 'manual'): ?><td><button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="deleteLap(<?= (int)$iv['id'] ?>)">🗑</button></td><?php endif; ?>
+                      <?php if ($lapSource === 'manual'): ?><td><button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="deleteLap(<?= (int)$iv['id'] ?>)"><?= ico('trash') ?></button></td><?php endif; ?>
                     </tr>
                   <?php endforeach; ?>
                 </tbody>
@@ -2314,7 +3692,7 @@ if ($p === 'activity') {
         <!-- Bloc Puissance WKO5 -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 flex items-center justify-between">
-            <span>⚡ Puissance & Anaérobie</span>
+            <span><?= ico('bolt') ?> Puissance & Anaérobie</span>
             <span>1 Hz</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -2344,7 +3722,7 @@ if ($p === 'activity') {
         <!-- Bloc W'bal Batterie -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-purple-500 flex items-center justify-between">
-            <span>🔋 Réserve W'bal</span>
+            <span><?= ico('battery') ?> Réserve W'bal</span>
             <span>Skiba</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -2374,7 +3752,7 @@ if ($p === 'activity') {
         <!-- Bloc Pédalage & Vitesse -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-emerald-500 flex items-center justify-between">
-            <span>🚀 Vitesse & Pédalage</span>
+            <span><?= ico('gauge') ?> Vitesse & Pédalage</span>
             <span>Télémétrie</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -2400,7 +3778,7 @@ if ($p === 'activity') {
         <!-- Bloc Cardio & Découplage -->
         <div class="card p-4 space-y-3">
           <div class="text-xs font-bold uppercase tracking-wider text-rose-500 flex items-center justify-between">
-            <span>💓 Cardio & Efficacité</span>
+            <span><?= ico('heart') ?> Cardio & Efficacité</span>
             <span>Physiologie</span>
           </div>
           <div class="space-y-2 text-xs">
@@ -2435,7 +3813,7 @@ if ($p === 'activity') {
       ?>
       <div class="grid lg:grid-cols-2 gap-6" id="pfcAnalyticsSection">
         <!-- 1. Puissance / FC dans le temps -->
-        <div class="card">
+        <div class="card" id="pfcCard">
           <header class="p-4 border-b">
             <h3 class="text-base font-semibold">Puissance/FC</h3>
             <div class="mt-1.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -2456,12 +3834,13 @@ if ($p === 'activity') {
             <?php endif; ?>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('pfcCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="chartPowerHrTime"></canvas></div>
           </section>
         </div>
 
         <!-- 2. Dérive puissance-FC (Premier vs Deuxième Moitié) -->
-        <div class="card">
+        <div class="card" id="driftCard">
           <header class="p-4 border-b text-center">
             <h3 class="text-base font-semibold text-left">Dérive puissance-FC</h3>
             <p class="mt-1 text-xs font-semibold">
@@ -2471,6 +3850,7 @@ if ($p === 'activity') {
             </p>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('driftCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="chartPowerHrDrift"></canvas></div>
           </section>
         </div>
@@ -2642,20 +4022,50 @@ if ($p === 'activity') {
 
       <div id="sec-distributions" class="space-y-6 scroll-mt-24">
 
+      <!-- FTP estimée par la séance -->
+      <?php if ($ftpUseful): ?>
+      <div class="card">
+        <section class="p-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold"><?= ico('target') ?> <?= t('FTP estimée') ?> : <span class="text-primary"><?= n($ftpEst) ?> W</span>
+              <?php if ($newRec20): ?><span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ml-1"><?= t('Nouveau record 20 min') ?></span><?php endif; ?>
+            </h3>
+            <p class="text-xs text-muted-foreground">
+              <?= $ftpSrc === '60' ? t('meilleure puissance 60 min') . ' : ' . n(round((float)($workoutMmp[3600] ?? pr_best_mean($rawWatts, 3600)))) . ' W' : t('meilleure puissance 20 min') . ' : ' . n(round((float)($workoutMmp[1200] ?? $best20))) . ' W × 95 %' ?>
+              · <?= t('FTP actuelle') ?> : <?= $curFtp > 0 ? n($curFtp, 0) . ' W' : t('non configurée') ?>
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <?php if ($ftpSuggest): ?>
+              <form method="post" action="?p=activity">
+                <input type="hidden" name="ftp_adopt" value="1">
+                <input type="hidden" name="ftp_val" value="<?= $ftpEst ?>">
+                <input type="hidden" name="act_id" value="<?= h((string)$a['id']) ?>">
+                <button class="btn" data-size="sm" type="submit"><?= t('Adopter cette FTP') ?></button>
+              </form>
+            <?php elseif ($curFtp > 0): ?>
+              <span class="badge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">✓ <?= t('cohérente avec ta FTP actuelle') ?></span>
+            <?php endif; ?>
+          </div>
+        </section>
+      </div>
+      <?php endif; ?>
+
       <!-- Graphique PDC de la séance vs Meilleure PDC 90j de la saison -->
       <div class="grid lg:grid-cols-2 gap-6">
-        <div class="card">
+        <div class="card" id="mmpCard">
           <header class="p-4 border-b">
             <h3 class="text-base font-semibold">MMP de la séance vs Record 90 jours</h3>
             <p class="text-xs text-muted-foreground">Comparaison de vos meilleurs efforts de la séance face à votre enveloppe de saison</p>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('mmpCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="mmpCompare"></canvas></div>
           </section>
         </div>
 
         <!-- Zones de puissance & Polarisation -->
-        <div class="card">
+        <div class="card" id="zonesCard">
           <header class="p-4 border-b flex items-center justify-between">
             <div>
               <h3 class="text-base font-semibold">Distribution temporelle des zones (Coggan)</h3>
@@ -2668,6 +4078,7 @@ if ($p === 'activity') {
             <?php endif; ?>
           </header>
           <section class="p-4">
+            <div class="flex justify-end"><button type="button" class="px-2 py-0.5 mb-1 rounded-md border text-[11px] hover:bg-muted" onclick="trqFsToggle('zonesCard')" title="Graphique en pleine page"><?= ico('expand') ?> Plein écran</button></div>
             <div class="h-64"><canvas id="zonesChart"></canvas></div>
           </section>
         </div>
@@ -2767,7 +4178,7 @@ if ($p === 'activity') {
                 },
                 y: {
                   beginAtZero: true,
-                  grid: { color: gridCol },
+                  grid: { display: false },
                   ticks: {
                     color: txtCol,
                     font: { size: 10 },
@@ -2796,22 +4207,86 @@ if ($p === 'activity') {
     const wbData = <?= json_encode($wb ?: []) ?>;
     const gradeData = <?= json_encode($gradeSeries ?? []) ?>;
     const tempData = <?= json_encode($tempSeries ?? []) ?>;
+    const torqueData = <?= json_encode($torqueSeries ?? []) ?>;
+    const gearFrontData = <?= json_encode($frontGearSeries ?? []) ?>;
+    const gearRearData = <?= json_encode($rearGearSeries ?? []) ?>;
     const step = <?= $step ?>;
     const ftpValue = <?= (float)$ftp ?>;
+
+    /* ---------- Plan prévu (séance structurée liée) : bande grise très légère derrière la courbe ----------
+       Deux séries (borne basse / borne haute) remplies entre elles ; les rampes donnent une seule ligne. */
+    const planPwrLo = <?= json_encode($planPwrLo) ?>;
+    const planPwrHi = <?= json_encode($planPwrHi) ?>;
+    const planHrLo = <?= json_encode($planHrLo) ?>;
+    const planHrHi = <?= json_encode($planHrHi) ?>;
+    const planBand = (lo, hi, yId) => {
+        if (!lo.length || !hi.length) return [];
+        const base = { pointRadius: 0, borderWidth: 1, borderDash: [6, 4], tension: 0, spanGaps: true, plan: true };
+        const ax = yId ? { yAxisID: yId } : {};
+        return [
+            { ...base, ...ax, label: 'Plan prévu (min)', data: lo, borderColor: 'rgba(148, 163, 184, 0.45)', fill: false },
+            { ...base, ...ax, label: 'Plan prévu (max)', data: hi, borderColor: 'rgba(148, 163, 184, 0.55)', backgroundColor: 'rgba(148, 163, 184, 0.13)', fill: '-1' },
+        ];
+    };
 
     const baseSeries = [powerData, hrData, spdData, altData, cadData].find(s => s.length) || [];
     const labels = baseSeries.map((_, i) => (i * step / 60).toFixed(0) + ' min');
 
+    /* ---------- Bandes de zone (traits colorés sous les courbes) ----------
+       Affichées uniquement si les seuils existent dans Paramètres :
+       Puissance -> 7 zones Coggan en % de FTP (même couleur que zoneColor),
+       FC -> 5 zones en % de LTHR (0.81 / 0.89 / 0.93 / 0.99 — identique à hr_zones()). */
+    const ZCOLS = ['#94a3b8', '#0ea5e9', '#10b981', '#f59e0b', '#f97316', '#f43f5e', '#a855f7'];
+    const ZHRCOLS = ['#94a3b8', '#0ea5e9', '#10b981', '#f59e0b', '#f43f5e'];
+    const lthrValue = <?= (float)cfg('lthr', 172) ?>;
+    const zoneOfW = w => { if (!(w > 0) || !(ftpValue > 0)) return 0; const r = w / ftpValue; return r > 1.5 ? 7 : r > 1.2 ? 6 : r > 1.05 ? 5 : r > 0.9 ? 4 : r > 0.75 ? 3 : r > 0.55 ? 2 : 1; };
+    const zoneOfHr = h => { if (!(h > 0) || !(lthrValue > 0)) return 0; const r = h / lthrValue; return r > 0.99 ? 5 : r > 0.93 ? 4 : r > 0.89 ? 3 : r > 0.81 ? 2 : 1; };
+    const zoneBandPlugin = {
+        id: 'zoneBands',
+        afterDatasetsDraw(chart) {
+            const zc = chart.options.plugins && chart.options.plugins.zoneBands;
+            if (!zc || !zc.bands || !zc.bands.length) return;
+            const {ctx, chartArea, scales} = chart;
+            if (!chartArea || !scales || !scales.x) return;
+            const xs = scales.x, px = v => xs.getPixelForValue(v);
+            const bH = 5, gap = 2, bands = zc.bands;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(chartArea.left - 1, chartArea.top - 1, chartArea.width + 2, chartArea.height + 2);
+            ctx.clip();
+            bands.forEach((b, bi) => {
+                const n = b.vals.length; if (!n) return;
+                const ty = chartArea.bottom - (bands.length - bi) * (bH + gap);
+                for (let i = 0; i < n; i++) {
+                    const z = b.vals[i]; if (!z) continue;
+                    const xc = px(i);
+                    let w = 4;
+                    if (n > 1) w = Math.abs((i + 1 < n ? px(i + 1) : xc - (xc - px(i - 1))) - xc);
+                    if (!w) continue;
+                    ctx.fillStyle = b.cols[z - 1];
+                    ctx.fillRect(xc - w / 2, ty, w, bH);
+                }
+            });
+            ctx.restore();
+        }
+    };
+    const zoneBandsPower = (powerData.length && ftpValue > 0) ? [{cols: ZCOLS, vals: powerData.map(zoneOfW)}] : [];
+    const zoneBandsHr = (hrData.length && lthrValue > 0) ? [{cols: ZHRCOLS, vals: hrData.map(zoneOfHr)}] : [];
+    const zoneBandsTelemetry = [...zoneBandsPower, ...zoneBandsHr];
+
     const datasets = [
-        { label: 'Puissance (W)', data: powerData, borderColor: '#06b6d4', borderWidth: 1.2, pointRadius: 0, yAxisID: 'y' },
-        { label: 'Puissance 30s', data: power30Data, borderColor: '#6366f1', borderWidth: 2, pointRadius: 0, yAxisID: 'y' },
-        { label: 'FC (bpm)', data: hrData, borderColor: '#f43f5e', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y1' },
-        { label: 'Vitesse (km/h)', data: spdData, borderColor: '#10b981', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y2' },
-        { label: 'Cadence (rpm)', data: cadData, borderColor: '#f59e0b', borderWidth: 1.2, pointRadius: 0, yAxisID: 'y3' },
-        { label: 'Altitude (m)', data: altData, borderColor: '#64748b', borderWidth: 1, fill: true, backgroundColor: 'rgba(100, 116, 139, 0.15)', pointRadius: 0, yAxisID: 'y4' },
-        ...(wbData.length ? [{ label: "W'bal (kJ)", data: wbData, borderColor: '#a855f7', borderWidth: 2, pointRadius: 0, yAxisID: 'y5' }] : []),
-        ...(gradeData.length ? [{ label: 'Pente (%)', data: gradeData, borderColor: '#14b8a6', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y6' }] : []),
-        ...(tempData.length ? [{ label: 'Température (°C)', data: tempData, borderColor: '#f97316', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y7' }] : []),
+        { label: 'Puissance (W)', data: powerData, borderColor: '#06b6d4', borderWidth: 1.2, pointRadius: 0, yAxisID: 'y', metric: 'power' },
+        { label: 'Puissance 30s', data: power30Data, borderColor: '#6366f1', borderWidth: 2, pointRadius: 0, yAxisID: 'y', metric: 'p30' },
+        { label: 'FC (bpm)', data: hrData, borderColor: '#f43f5e', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y1', metric: 'hr' },
+        { label: 'Vitesse (km/h)', data: spdData, borderColor: '#10b981', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y2', metric: 'spd' },
+        { label: 'Cadence (rpm)', data: cadData, borderColor: '#f59e0b', borderWidth: 1.2, pointRadius: 0, yAxisID: 'y3', metric: 'cad' },
+        { label: 'Altitude (m)', data: altData, borderColor: '#64748b', borderWidth: 1, fill: true, backgroundColor: 'rgba(100, 116, 139, 0.15)', pointRadius: 0, yAxisID: 'y4', metric: 'alt' },
+        ...(wbData.length ? [{ label: "W'bal (kJ)", data: wbData, borderColor: '#a855f7', borderWidth: 2, pointRadius: 0, yAxisID: 'y5', metric: 'wb' }] : []),
+        ...(gradeData.length ? [{ label: 'Pente (%)', data: gradeData, borderColor: '#14b8a6', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y6', metric: 'grade' }] : []),
+        ...(tempData.length ? [{ label: 'Température (°C)', data: tempData, borderColor: '#f97316', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y7', metric: 'temp' }] : []),
+        ...(torqueData.length ? [{ label: 'Couple (N·m)', data: torqueData, borderColor: '#d946ef', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y8', metric: 'torque' }] : []),
+        ...planBand(planPwrLo, planPwrHi, 'y'),
+        ...planBand(planHrLo, planHrHi, 'y1'),
     ];
 
     // =============================================================
@@ -2821,6 +4296,18 @@ if ($p === 'activity') {
     const SEL_IS_RUN = <?= $isRun ? 'true' : 'false' ?>;
     let SEL = null;                       // {a, b} en secondes (flux 1 Hz)
     const selCharts = [];
+    let stackedCharts = [];               // panneaux empilés (déclaré tôt : utilisé par applySmoothing)
+    let stackedInitialized = false;
+    /* Mode « tour » : glisser sélectionne une portion et crée un tour.
+       Désactivé par défaut sur écran tactile : glisser lit alors simplement les valeurs (tooltip). */
+    let tourMode = (() => { try { const sv = localStorage.getItem('trq_tour_mode'); if (sv !== null) return sv === '1'; } catch (e) {} return !(window.matchMedia && matchMedia('(pointer: coarse)').matches); })();
+    function setTourMode(on) {
+        tourMode = !!on;
+        try { localStorage.setItem('trq_tour_mode', tourMode ? '1' : '0'); } catch (e) {}
+        const cb = document.getElementById('chkTour'); if (cb) cb.checked = tourMode;
+        selCharts.forEach(c => { c.canvas.style.cursor = tourMode ? 'crosshair' : 'default'; });
+        if (!tourMode && SEL) selClear();
+    }
     const selHms = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
     const selPace = kmh => { if (!(kmh > 0)) return '–'; const s = Math.round(3600 / kmh); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + '/km'; };
 
@@ -2906,6 +4393,13 @@ if ($p === 'activity') {
         if (zoomState.a == null) return;
         zoomState.a = zoomState.b = null; applyZoom();
     }
+    function zoomStep(factor) {                       // boutons + / − : zoom centré sur le graphe visible
+        const c = chartInstance && chartInstance.canvas.offsetParent !== null ? chartInstance
+                 : (linkedCharts.find(x => x.canvas.offsetParent !== null) || chartInstance);
+        if (!c) return;
+        const r = c.canvas.getBoundingClientRect();
+        zoomAt(c, {clientX: r.left + r.width / 2, clientY: 0}, factor);
+    }
     function attachZoom(chart) {
         chart.canvas.addEventListener('wheel', ev => {
             if (ev.deltaY > 0 && zoomState.a == null) return;      // déjà dézoomé à fond : laisser défiler la page
@@ -2942,16 +4436,105 @@ if ($p === 'activity') {
             stats.innerHTML = out.join('');
         } catch (e) { stats.innerHTML = ''; msg.textContent = e.message; }
     }
+    /* ---------- Tactile : affichage continu de l'info sous le doigt ---------- */
+    function showTip(chart, ev) {
+        try {
+            const els = chart.getElementsAtEventForMode(ev, 'index', { intersect: false }, false);
+            if (!els.length) return;
+            chart.tooltip.setActiveElements(els.map(e => ({datasetIndex: e.datasetIndex, index: e.index})), {x: ev.clientX, y: ev.clientY});
+            chart.draw();
+        } catch (e) {}
+    }
+    let SEL_TOUCH = false;
+    function toggleSelMode() {
+        SEL_TOUCH = !SEL_TOUCH;
+        const b = document.getElementById('selModeBtn');
+        if (b) { b.classList.toggle('bg-primary/15', SEL_TOUCH); b.classList.toggle('font-semibold', SEL_TOUCH); }
+    }
+    if (window.matchMedia && matchMedia('(pointer:coarse)').matches) {
+        const sb = document.getElementById('selModeBtn'); if (sb) sb.classList.remove('hidden');
+    }
+
+    /* ---------- Plein écran des graphes : overlay fixe (PC = plein écran natif) ; sur téléphone en portrait, l'overlay pivote (lecture en horizontal) ---------- */
+    let trqFsState = null;
+    function trqFsFit() {
+        if (!trqFsState) return;
+        const {card, rot} = trqFsState;
+        const hh = rot.clientHeight || window.innerHeight;
+        const cvs = Array.from(card.querySelectorAll('canvas')).filter(cv => cv.offsetParent !== null);
+        if (!cvs.length) return;
+        const per = cvs.length > 1 ? Math.max(150, Math.round((hh - 140) / cvs.length)) : Math.max(200, Math.round(hh - 150));
+        cvs.forEach(cv => { const p = cv.parentElement; if (!p) return; if (p.dataset.prevH === undefined) p.dataset.prevH = p.style.height || ''; p.style.height = per + 'px'; });
+        window.dispatchEvent(new Event('resize'));
+    }
+    function trqFsToggle(cardId) {
+        const card = document.getElementById(cardId);
+        if (!card) return;
+        if (trqFsState) { trqFsExit(); return; }
+        const parent = card.parentElement, next = card.nextSibling;
+        const rot = document.createElement('div');
+        rot.className = 'trq-fs-rot';
+        parent.insertBefore(rot, card);
+        rot.appendChild(card);
+        document.body.appendChild(rot);
+        document.body.classList.add('trq-no-scroll');
+        trqFsState = {card, parent, next, rot};
+        trqFsFit();
+        try { if (card.requestFullscreen) card.requestFullscreen().catch(() => {}); } catch (e) {}
+        try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {}); } catch (e) {}
+        trqFsState.on = () => trqFsFit();
+        window.addEventListener('resize', trqFsState.on);
+        window.addEventListener('orientationchange', trqFsState.on);
+    }
+    function trqFsExit() {
+        if (!trqFsState) return;
+        const {card, parent, next, rot} = trqFsState;
+        window.removeEventListener('resize', trqFsState.on);
+        window.removeEventListener('orientationchange', trqFsState.on);
+        card.querySelectorAll('canvas').forEach(cv => { const p = cv.parentElement; if (p && p.dataset.prevH !== undefined) { p.style.height = p.dataset.prevH; delete p.dataset.prevH; } });
+        parent.insertBefore(card, next);
+        rot.remove();
+        document.body.classList.remove('trq-no-scroll');
+        try { if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {}); } catch (e) {}
+        try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) {}
+        window.dispatchEvent(new Event('resize'));
+        trqFsState = null;
+    }
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && trqFsState) trqFsExit(); });
+
     function attachSelection(chart) {
         chart.$sel = true; selCharts.push(chart);
         chart.$link = true; linkedCharts.push(chart);
         attachZoom(chart);
-        const cv = chart.canvas; cv.style.touchAction = 'pan-y'; cv.style.cursor = 'crosshair';
+        const cv = chart.canvas; cv.style.touchAction = 'pan-y'; cv.style.cursor = tourMode ? 'crosshair' : 'default';
         let drag = null;
+        const pinchPts = new Map(); let pinchDist = 0;                    // pincement à 2 doigts = zoom horizontal
         const idx = ev => { const r = cv.getBoundingClientRect(); const v = chart.scales.x.getValueForPixel(ev.clientX - r.left); return Math.max(0, Math.min(labels.length - 1, Math.round(v))); };
-        cv.addEventListener('pointerdown', ev => { if (ev.button !== 0) return; drag = idx(ev); SEL = {a: drag * step, b: drag * step}; cv.setPointerCapture(ev.pointerId); });
-        cv.addEventListener('pointermove', ev => { if (drag === null) return; const b = idx(ev); SEL = {a: Math.min(drag, b) * step, b: Math.max(drag, b) * step}; selRedraw(); });
-        const end = () => {
+        cv.addEventListener('pointerdown', ev => {
+            if (ev.button !== 0) return;
+            pinchPts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
+            if (pinchPts.size === 2) {                                    // début de pincement : on annule la sélection
+                const [p1, p2] = [...pinchPts.values()];
+                pinchDist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+                drag = null; SEL = null; selRedraw();
+                return;
+            }
+            if (!tourMode) return;                                        // mobile : glisser = lire les valeurs
+            drag = idx(ev); SEL = {a: drag * step, b: drag * step}; cv.setPointerCapture(ev.pointerId);
+        });
+        cv.addEventListener('pointermove', ev => {
+            if (pinchPts.has(ev.pointerId)) pinchPts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
+            if (pinchPts.size === 2) {
+                const [p1, p2] = [...pinchPts.values()];
+                const d = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+                if (d > 0 && pinchDist > 0) zoomAt(chart, {clientX: (p1.x + p2.x) / 2, clientY: (p1.y + p2.y) / 2}, Math.min(1.5, Math.max(0.6, pinchDist / d)));
+                pinchDist = d;
+                return;
+            }
+            if (drag === null) return; const b = idx(ev); SEL = {a: Math.min(drag, b) * step, b: Math.max(drag, b) * step}; selRedraw();
+        });
+        const end = ev => {
+            pinchPts.delete(ev && ev.pointerId); if (pinchPts.size < 2) pinchDist = 0;
             if (drag === null) return; drag = null;
             if (!SEL || SEL.b - SEL.a < 5) { selClear(); return; }       // simple clic = désélection
             if (window.mapHighlightLap) window.mapHighlightLap(SEL.a, SEL.b);
@@ -2978,11 +4561,13 @@ if ($p === 'activity') {
 
     const chartInstance = new Chart('fullTelemetry', {
         type: 'line',
+        plugins: [zoneBandPlugin],
         data: { labels: labels, datasets: datasets },
         options: {
             maintainAspectRatio: false,
             animation: false,
             interaction: { mode: 'index', intersect: false },
+            plugins: { zoneBands: { bands: zoneBandsTelemetry } },
             scales: {
                 x: { ticks: { maxTicksLimit: 12 } },
                 y: { title: { display: true, text: 'Watts' }, position: 'left' },
@@ -2993,25 +4578,78 @@ if ($p === 'activity') {
                 y5: { display: false },
                 y6: { display: false },
                 y7: { display: false },
+                y8: { display: false },
                 
             }
         }
     });
 
+    /* Lissage des courbes : mémorisé, appliqué au graphe unique et aux panneaux empilés
+       (déclaré AVANT le premier appel applySmoothing() ci-dessous — let = pas de hoisting) */
+    let smoothLvl = (() => {
+        try {
+            const sv = localStorage.getItem('trq_smooth_lvl');
+            if (sv !== null) return Math.max(0, Math.min(100, parseInt(sv, 10) || 0));
+            if (localStorage.getItem('trq_smooth') === '0') return 0;   /* ancien réglage binaire (case décochée) */
+        } catch (e) {}
+        return 58;
+    })();
+    const RAW_DATA = new WeakMap();                    /* dataset -> données brutes (avant lissage) */
+    function movAvg(a, w) {                            /* moyenne glissante centrée, O(n) par sommes préfixées */
+        const n = a.length; if (n < 3 || w < 3) return a;
+        const h = w >> 1, pre = new Float64Array(n + 1);
+        for (let i = 0; i < n; i++) { const v = a[i]; pre[i + 1] = pre[i] + (typeof v === 'number' && isFinite(v) ? v : 0); }
+        const out = new Array(n);
+        for (let i = 0; i < n; i++) {
+            const lo = Math.max(0, i - h), hi = Math.min(n - 1, i + h);
+            out[i] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1);
+        }
+        return out;
+    }
+    function applySmoothing() {
+        const w = Math.round((smoothLvl / 100) * 90);  /* fenêtre en points (flux ~1 Hz) : 0 = brut, 100 % = ±45 s */
+        [chartInstance, ...stackedCharts].forEach(c => {
+            if (!c || !c.data) return;
+            c.data.datasets.forEach(ds => {
+                if (ds.plan) { ds.tension = 0; return; }              // le plan prévu reste une marche nette, jamais lissée
+                ds.tension = smoothLvl > 0 ? 0.35 : 0;
+                if (!ds.data || !ds.data.length) return;
+                if (typeof ds.data.find(v => v !== null && v !== undefined) !== 'number') return;   /* ne touche pas aux séries {x,y} */
+                if (!RAW_DATA.has(ds)) RAW_DATA.set(ds, ds.data);
+                const raw = RAW_DATA.get(ds);
+                ds.data = w >= 3 ? movAvg(raw, w) : raw;
+            });
+            c.update('none');
+        });
+    }
+    function setSmoothingLvl(v) {
+        smoothLvl = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
+        try { localStorage.setItem('trq_smooth_lvl', String(smoothLvl)); } catch (e) {}
+        const lb = document.getElementById('smoothVal'); if (lb) lb.textContent = smoothLvl + ' %';
+        applySmoothing();
+    }
+
     attachSelection(chartInstance);
+    setTourMode(tourMode);
+    applySmoothing();
+    const _rngS = document.getElementById('rngSmooth');
+    if (_rngS) { _rngS.value = smoothLvl; const _lbS = document.getElementById('smoothVal'); if (_lbS) _lbS.textContent = smoothLvl + ' %'; }
 
     function toggleDataset(index, visible) {
         if (chartInstance && chartInstance.data.datasets[index]) {
-            chartInstance.data.datasets[index].hidden = !visible;
+            const ds = chartInstance.data.datasets[index];
+            ds.hidden = !visible;
             chartInstance.update();
+            if (ds.metric) {                                  // masque aussi le panneau empilé correspondant
+                const pan = document.querySelector('[data-metric="' + ds.metric + '"]');
+                if (pan) pan.classList.toggle('hidden', !visible);
+            }
         }
     }
 
     // -------------------------------------------------------------
     // Gestion du Switcher Layout : Graphique Unique vs Empilé
     // -------------------------------------------------------------
-    let stackedCharts = [];
-    let stackedInitialized = false;
 
     function initStackedCharts() {
         if (stackedInitialized) return;
@@ -3063,11 +4701,14 @@ if ($p === 'activity') {
                     fill: false
                 });
             }
+            pwrDatasets.push(...planBand(planPwrLo, planPwrHi, null));
             stackedCharts.push(new Chart(elPwr, {
                 type: 'line',
+                plugins: [zoneBandPlugin],
                 data: { labels: labels, datasets: pwrDatasets },
                 options: {
                     ...commonOptions,
+                    plugins: { ...(commonOptions.plugins || {}), zoneBands: { bands: zoneBandsPower } },
                     scales: {
                         x: { display: false },
                         y: { title: { display: true, text: 'Watts' }, min: 0 }
@@ -3102,11 +4743,14 @@ if ($p === 'activity') {
                     fill: false
                 });
             }
+            hrDatasets.push(...planBand(planHrLo, planHrHi, null));
             stackedCharts.push(new Chart(elHr, {
                 type: 'line',
+                plugins: [zoneBandPlugin],
                 data: { labels: labels, datasets: hrDatasets },
                 options: {
                     ...commonOptions,
+                    plugins: { ...(commonOptions.plugins || {}), zoneBands: { bands: zoneBandsHr } },
                     scales: {
                         x: { display: false },
                         y: { title: { display: true, text: 'bpm' }, min: 60 }
@@ -3285,21 +4929,64 @@ if ($p === 'activity') {
                 }
             }));
         }
+        // 9. Stacked Couple (N·m)
+        const elTq = document.getElementById('stkTorque');
+        if (elTq && torqueData.length) {
+            stackedCharts.push(new Chart(elTq, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Couple (N·m)',
+                        data: torqueData,
+                        borderColor: '#d946ef',
+                        backgroundColor: 'rgba(217, 70, 239, 0.08)',
+                        fill: true,
+                        borderWidth: 1.4,
+                        pointRadius: 0
+                    }]
+                },
+                options: {
+                    ...commonOptions,
+                    scales: {
+                        x: { display: false },
+                        y: { title: { display: true, text: 'N·m' }, min: 0 }
+                    }
+                }
+            }));
+        }
+        // 10. Stacked Gears (dérailleurs Di2, fichier FIT)
+        const elGear = document.getElementById('stkGear');
+        if (elGear && (gearFrontData.length || gearRearData.length)) {
+            const gearSets = [];
+            if (gearFrontData.length) gearSets.push({ label: 'Avant (dents)', data: gearFrontData, borderColor: '#84cc16', stepped: true, borderWidth: 1.4, pointRadius: 0 });
+            if (gearRearData.length) gearSets.push({ label: 'Arrière (dents)', data: gearRearData, borderColor: '#94a3b8', stepped: true, borderWidth: 1.2, pointRadius: 0 });
+            stackedCharts.push(new Chart(elGear, {
+                type: 'line',
+                data: { labels: labels, datasets: gearSets },
+                options: {
+                    ...commonOptions,
+                    scales: {
+                        x: { display: false },
+                        y: { title: { display: true, text: 'dents' }, beginAtZero: false }
+                    }
+                }
+            }));
+        }
         stackedCharts.forEach(attachSelection);
         applyZoom();
+        applySmoothing();
     }
 
     function switchTelemetryLayout(mode) {
         const overlay = document.getElementById('container-overlay');
         const stacked = document.getElementById('container-stacked');
-        const filters = document.getElementById('streamFilters');
         const btnOverlay = document.getElementById('btn-layout-overlay');
         const btnStacked = document.getElementById('btn-layout-stacked');
 
         if (mode === 'stacked') {
             overlay.classList.add('hidden');
             stacked.classList.remove('hidden');
-            if (filters) filters.classList.add('hidden');
 
             btnOverlay.className = 'px-2.5 py-1 rounded-md font-medium text-muted-foreground hover:text-foreground transition';
             btnStacked.className = 'px-2.5 py-1 rounded-md font-semibold bg-background shadow-xs text-foreground transition';
@@ -3316,7 +5003,6 @@ if ($p === 'activity') {
         } else {
             stacked.classList.add('hidden');
             overlay.classList.remove('hidden');
-            if (filters) filters.classList.remove('hidden');
 
             btnOverlay.className = 'px-2.5 py-1 rounded-md font-semibold bg-background shadow-xs text-foreground transition';
             btnStacked.className = 'px-2.5 py-1 rounded-md font-medium text-muted-foreground hover:text-foreground transition';
@@ -3355,7 +5041,7 @@ if ($p === 'activity') {
                 maintainAspectRatio: false, animation: false, layout: {padding: {right: 6}}, interaction: {mode: 'index', intersect: false}, spanGaps: false,
                 scales: {
                     x: {grid: {display: false}, border: {display: false}, ticks: {color: col.txt, maxTicksLimit: 10, maxRotation: 0, font: {size: 10}}},
-                    y: {min: UNIT === 'bpm' ? Math.max(0, Math.floor(low * 0.85 / 10) * 10) : 0, suggestedMax: top * 1.08, grid: {color: col.grid}, border: {display: false}, ticks: {color: col.txt, font: {size: 10}, maxTicksLimit: 6}, afterFit: a => { a.width = 44; }},
+                    y: {min: UNIT === 'bpm' ? Math.max(0, Math.floor(low * 0.85 / 10) * 10) : 0, suggestedMax: top * 1.08, grid: {display: false}, border: {display: false}, ticks: {color: col.txt, font: {size: 10}, maxTicksLimit: 6}, afterFit: a => { a.width = 44; }},
                 },
                 plugins: {legend: {display: false}, tooltip: {filter: i => i.datasetIndex >= 2, callbacks: {label: c => ` ${c.dataset.label} : ${c.parsed.y} ${UNIT}`}}},
             },
@@ -3645,8 +5331,302 @@ const IS_RUN_PAGE = <?= $isRun ? 'true' : 'false' ?>;
 /* ========================================================
    COURBES DE PUISSANCE WKO5 MULTI-SAISONS (PDC)
    ======================================================== */
+/* ========================================================
+   RECORDS & PERFORMANCES (records détectés + FTP détectée)
+   ======================================================== */
+/* Post : adopter la FTP détectée comme FTP de référence */
+if ($p === 'records' && $_SERVER['REQUEST_METHOD'] === 'POST' && array_key_exists('ftp_adopt', $_POST)) {
+    $v = (int)($_POST['ftp_val'] ?? 0);
+    if ($v >= 50 && $v <= 1000) cfg_set('ftp', (string)$v);
+    header('Location: ?p=records&ftpadopt=1');
+    exit;
+}
+
+if ($p === 'records') {
+    head(t('Records'), 'records');
+    $curFtp = (float)cfg('ftp', 250);
+    $durLbl = [5 => '5 s', 15 => '15 s', 30 => '30 s', 60 => '1 min', 120 => '2 min', 180 => '3 min', 300 => '5 min', 600 => '10 min', 1200 => '20 min', 1800 => '30 min', 3600 => '60 min'];
+    $runDurs = [60, 300, 600, 1200, 1800, 3600];
+    $rideBest = []; $runBest = []; $rideCurve = [];
+    $rec = ['dist' => null, 'elev' => null, 'dur' => null, 'hr' => null, 'tss' => null, 'np' => null];
+    $recLbl = ['dist' => 'Plus longue sortie', 'elev' => 'Plus gros D+', 'dur' => 'Sortie la plus longue', 'hr' => 'FC max observée', 'tss' => 'Plus grosse charge (TSS)', 'np' => 'Meilleure NP (vélo)'];
+    $recUnit = ['dist' => 'km', 'elev' => 'm', 'dur' => '', 'hr' => 'bpm', 'tss' => '', 'np' => ' W'];
+    foreach ($pdo->query('SELECT id,date,name,sport,duration,distance,elev,max_hr,avg_w,np,tss,mmp FROM activities ORDER BY date DESC') as $r) {
+        $m = $r['mmp'] ? (json_decode($r['mmp'], true) ?: []) : [];
+        foreach ($m as $d => $v) {
+            $d = (int)$d; $v = (float)$v;
+            if ($v <= 0) continue;
+            if ($r['sport'] === 'ride') {
+                $rideCurve[$d] = max($rideCurve[$d] ?? 0, $v);
+                if (isset($durLbl[$d]) && $v > ($rideBest[$d]['v'] ?? 0)) $rideBest[$d] = ['v' => $v, 'id' => $r['id'], 'date' => $r['date'], 'name' => $r['name']];
+            } elseif ($r['sport'] === 'run' && in_array($d, $runDurs, true)) {
+                /* Garder-fou : un flux vitesse en m/min (footpod déréglé) donne des valeurs ×60
+                   impossibles en course (> 54 km/h) — on ramène en m/s pour l'affichage. */
+                if ($v > 15) $v /= 60;
+                if ($v > ($runBest[$d]['v'] ?? 0)) $runBest[$d] = ['v' => $v, 'id' => $r['id'], 'date' => $r['date'], 'name' => $r['name']];
+            }
+        }
+        $cand = [
+            'dist' => [(float)$r['distance'], $r], 'elev' => [(float)$r['elev'], $r], 'dur' => [(int)$r['duration'], $r],
+            'hr' => [(int)$r['max_hr'], $r], 'tss' => [(float)$r['tss'], $r], 'np' => ($r['sport'] === 'ride' ? [(float)$r['np'], $r] : [0, $r]),
+        ];
+        foreach ($cand as $k => [$v, $r2]) if ($v > 0 && $v > ($rec[$k]['v'] ?? 0)) $rec[$k] = ['v' => $v, 'id' => $r2['id'], 'date' => $r2['date'], 'name' => $r2['name']];
+    }
+    ksort($rideCurve);
+    $cp = cp_model($rideCurve);
+    $best20 = $rideBest[1200] ?? null;
+    $ftpDet = $cp['eftp'] ?? ($best20 ? round($best20['v'] * 0.95) : null);
+    $fmtPace = function ($vMs): string {
+        if ($vMs <= 0) return '–';
+        $t = (int)round(1000 / $vMs);
+        return floor($t / 60) . ':' . str_pad((string)($t % 60), 2, '0', STR_PAD_LEFT);
+    };
+    $recVal = function (string $k) use ($rec, $fmtPace): string {
+        if (!isset($rec[$k])) return '–';
+        return match ($k) {
+            'dist' => round($rec[$k]['v'] / 1000, 1),   // distance stockée en mètres → affichage km
+            'dur' => fmt_dur((int)$rec[$k]['v']),
+            'hr' => (string)(int)$rec[$k]['v'],
+            'np' => (string)round($rec[$k]['v']),
+            default => (string)round($rec[$k]['v']),
+        };
+    };
+    $recent = fn(?string $d): bool => $d !== null && strtotime((string)$d) >= strtotime('-30 days');
+    ?>
+    <div class="space-y-6">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight">Records & Performances</h1>
+        <p class="text-sm text-muted-foreground">Records détectés automatiquement dans tes sorties · FTP détectée depuis ta meilleure puissance 20 min</p>
+      </div>
+      <?php if (isset($_GET['ftpadopt'])): ?><div class="alert"><h3>FTP mise à jour</h3><p class="text-xs text-muted-foreground">La nouvelle FTP est appliquée aux prochains calculs (TSS, zones, IF). Clique sur « Recalculer l’historique » dans les Paramètres pour mettre à jour les séances passées.</p></div><?php endif; ?>
+
+      <div class="grid gap-4 sm:grid-cols-3">
+        <div class="card p-5">
+          <p class="text-xs font-medium text-muted-foreground">FTP détectée</p>
+          <?php if ($ftpDet): ?>
+          <p class="mt-1 text-3xl font-bold tabular-nums"><?= (int)round($ftpDet) ?> <span class="text-sm font-medium text-muted-foreground">W</span></p>
+          <p class="mt-1 text-xs text-muted-foreground tabular-nums"><?= $best20 ? '95 % du meilleur 20 min (' . round($best20['v']) . ' W, le ' . date('d/m/Y', strtotime((string)$best20['date'])) . ')' : 'modèle CP/W’' ?></p>
+          <p class="mt-1 text-xs tabular-nums <?= abs($ftpDet - $curFtp) < 2 ? 'text-muted-foreground' : ($ftpDet > $curFtp ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400') ?>">FTP actuelle : <?= (int)$curFtp ?> W<?= abs($ftpDet - $curFtp) >= 2 ? ' · écart ' . ($ftpDet > $curFtp ? '+' : '−') . abs((int)round($ftpDet - $curFtp)) . ' W' : ' (à jour)' ?></p>
+          <?php if (abs($ftpDet - $curFtp) >= 2): ?>
+          <form method="post" class="mt-2"><input type="hidden" name="ftp_adopt" value="1"><input type="hidden" name="ftp_val" value="<?= (int)round($ftpDet) ?>"><button type="submit" class="btn" data-size="sm">Adopter comme FTP</button></form>
+          <?php endif; ?>
+          <?php else: ?><p class="mt-1 text-3xl font-bold">–</p><p class="mt-1 text-xs text-muted-foreground">Aucune donnée de puissance détectée pour l’instant (séances avec capteur de puissance requises).</p><?php endif; ?>
+        </div>
+        <div class="card p-5">
+          <p class="text-xs font-medium text-muted-foreground">Modèle CP / W’</p>
+          <?php if ($cp): ?>
+          <p class="mt-1 text-3xl font-bold tabular-nums"><?= (int)$cp['cp'] ?> <span class="text-sm font-medium text-muted-foreground">W</span></p>
+          <p class="mt-1 text-xs text-muted-foreground tabular-nums">W’ = <?= (int)$cp['wp'] ?> J · Pmax ≈ <?= (int)$cp['pmax'] ?> W</p>
+          <p class="mt-1 text-xs text-muted-foreground">Régression linéaire sur les meilleurs 3–20 min de l’historique</p>
+          <?php else: ?><p class="mt-1 text-3xl font-bold">–</p><p class="mt-1 text-xs text-muted-foreground">Il faut au moins 3 durées clés (3, 5, 10, 20 min) dans l’historique.</p><?php endif; ?>
+        </div>
+        <div class="card p-5">
+          <p class="text-xs font-medium text-muted-foreground">Puissance max (5 s)</p>
+          <?php if (!empty($rideBest[5])): ?>
+          <p class="mt-1 text-3xl font-bold tabular-nums"><?= round($rideBest[5]['v']) ?> <span class="text-sm font-medium text-muted-foreground">W</span></p>
+          <p class="mt-1 text-xs text-muted-foreground">le <?= date('d/m/Y', strtotime((string)$rideBest[5]['date'])) ?> · <a class="underline decoration-dotted hover:text-foreground" href="?p=activity&id=<?= urlencode((string)$rideBest[5]['id']) ?>"><?= h(mb_strimwidth((string)$rideBest[5]['name'], 0, 28, '…')) ?></a></p>
+          <?php else: ?><p class="mt-1 text-3xl font-bold">–</p><p class="mt-1 text-xs text-muted-foreground">Aucun sprint détecté pour l’instant.</p><?php endif; ?>
+        </div>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="card p-5">
+          <header class="mb-2 flex items-center justify-between gap-3">
+            <h2 class="text-base font-semibold">Records de puissance · vélo</h2>
+            <span class="text-xs text-muted-foreground">moyenne max (MMP) · tout l’historique</span>
+          </header>
+          <div class="overflow-x-auto"><table class="table text-sm">
+            <thead><tr><th>Durée</th><th>Puissance</th><th>W/kg</th><th>Date</th><th>Séance</th></tr></thead><tbody>
+            <?php $anyRide = false; foreach ($durLbl as $d => $lbl): if (empty($rideBest[$d])) continue; $anyRide = true; $b = $rideBest[$d]; $wkg = $curFtp > 0 ? $b['v'] / $curFtp : null; ?>
+              <tr>
+                <td class="font-medium"><?= $lbl ?></td>
+                <td class="font-semibold tabular-nums"><?= round($b['v']) ?> W</td>
+                <td class="tabular-nums text-muted-foreground"><?= $wkg ? number_format($wkg, 2, ',', ' ') : '–' ?></td>
+                <td class="tabular-nums"><?= date('d/m/Y', strtotime((string)$b['date'])) ?><?= $recent((string)$b['date']) ? ' <span class="badge" data-variant="default">nouveau</span>' : '' ?></td>
+                <td class="min-w-0 max-w-52 truncate"><a class="hover:underline" href="?p=activity&id=<?= urlencode((string)$b['id']) ?>" title="<?= h((string)$b['name']) ?>"><?= h((string)$b['name']) ?></a></td>
+              </tr>
+            <?php endforeach; ?>
+            <?php if (!$anyRide): ?><tr><td colspan="5" class="text-muted-foreground">Aucune séance avec capteur de puissance pour l’instant.</td></tr><?php endif; ?>
+            </tbody></table></div>
+        </div>
+        <div class="card p-5">
+          <header class="mb-2 flex items-center justify-between gap-3">
+            <h2 class="text-base font-semibold">Records d’allure · course</h2>
+            <span class="text-xs text-muted-foreground">vitesse moyenne max · tout l’historique</span>
+          </header>
+          <div class="overflow-x-auto"><table class="table text-sm">
+            <thead><tr><th>Durée</th><th>Allure</th><th>Vitesse</th><th>Date</th><th>Séance</th></tr></thead><tbody>
+            <?php $anyRun = false; foreach ($runDurs as $d): if (empty($runBest[$d])) continue; $anyRun = true; $b = $runBest[$d]; ?>
+              <tr>
+                <td class="font-medium"><?= $durLbl[$d] ?></td>
+                <td class="font-semibold tabular-nums"><?= $fmtPace($b['v']) ?> /km</td>
+                <td class="tabular-nums text-muted-foreground"><?= round($b['v'] * 3.6, 1) ?> km/h</td>
+                <td class="tabular-nums"><?= date('d/m/Y', strtotime((string)$b['date'])) ?><?= $recent((string)$b['date']) ? ' <span class="badge" data-variant="default">nouveau</span>' : '' ?></td>
+                <td class="min-w-0 max-w-52 truncate"><a class="hover:underline" href="?p=activity&id=<?= urlencode((string)$b['id']) ?>" title="<?= h((string)$b['name']) ?>"><?= h((string)$b['name']) ?></a></td>
+              </tr>
+            <?php endforeach; ?>
+            <?php if (!$anyRun): ?><tr><td colspan="5" class="text-muted-foreground">Aucune course avec GPS pour l’instant.</td></tr><?php endif; ?>
+            </tbody></table></div>
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <header class="mb-3 flex items-center justify-between gap-3">
+          <h2 class="text-base font-semibold">Autres records</h2>
+          <span class="text-xs text-muted-foreground">toutes disciplines</span>
+        </header>
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <?php foreach (['dist', 'elev', 'dur', 'hr', 'tss', 'np'] as $k): ?>
+          <div class="rounded-lg border p-3">
+            <p class="text-xs text-muted-foreground"><?= $recLbl[$k] ?></p>
+            <p class="mt-0.5 text-xl font-semibold tabular-nums"><?= $recVal($k) ?><?= $rec[$k] ? ' <span class="text-xs font-normal text-muted-foreground">' . $recUnit[$k] . '</span>' : '' ?></p>
+            <?php if ($rec[$k]): ?>
+            <p class="mt-0.5 text-xs text-muted-foreground">le <?= date('d/m/Y', strtotime((string)$rec[$k]['date'])) ?><?= $recent((string)$rec[$k]['date']) ? ' · <span class="badge" data-variant="default">nouveau</span>' : '' ?><br><a class="hover:underline" href="?p=activity&id=<?= urlencode((string)$rec[$k]['id']) ?>"><?= h(mb_strimwidth((string)$rec[$k]['name'], 0, 32, '…')) ?></a></p>
+            <?php endif; ?>
+          </div>
+          <?php endforeach; ?>
+        </div>
+      </div>
+    </div>
+    <?php foot(); exit;
+}
+
+/* ========================================================
+   DIAGNOSTIC (état du déploiement + logs serveur — admin)
+   ======================================================== */
+if ($p === 'diag') {
+    head(t('Diagnostic'), 'diag');
+    if (auth_enabled() && !is_admin()) {
+        echo '<div class="max-w-3xl mx-auto px-4 py-8"><div class="card p-5 text-sm">Accès réservé aux administrateurs.</div></div>';
+        foot(); exit;
+    }
+    /* Testeur FIT : un vrai .FIT/.TCX/.GPX (export « fichier original » de Garmin Connect) est passé
+       dans le MÊME parser que le webhook (fit_lib.php) — le résultat affiché est exactement ce
+       qu'importera un push Garmin, sans attendre la prochaine sortie. */
+    $fitTest = null;
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_FILES['fitfile']) && is_array($_FILES['fitfile'])) {
+        $ff = $_FILES['fitfile'];
+        if (($ff['error'] ?? 1) !== UPLOAD_ERR_OK || $ff['size'] <= 0 || $ff['size'] > 30 * 1024 * 1024) {
+            $fitTest = ['error' => 'Fichier invalide, vide ou > 30 Mo.'];
+        } else {
+            $bin = (string)file_get_contents($ff['tmp_name']);
+            $head = substr($bin, 0, 300);
+            $ftype = (strlen($bin) > 14 && substr($bin, 8, 4) === '.FIT') ? 'FIT'
+                   : (str_contains($head, '<gpx') ? 'GPX'
+                   : (str_contains($head, 'TrainingCenterDatabase') ? 'TCX' : ''));
+            if ($ftype === '') {
+                $fitTest = ['error' => 'Format non reconnu — il faut le fichier original Garmin (.FIT), un .GPX ou un .TCX.'];
+            } else {
+                try {
+                    [$S, $lapDefs, $evSeen] = match ($ftype) {
+                        'TCX' => tcx_parse_streams($bin),
+                        'GPX' => gpx_parse_streams($bin),
+                        default => fit_parse_streams($bin),
+                    };
+                    $n = stream_length($S);
+                    $spd = array_values(array_filter($S['velocity_smooth'] ?? [], fn($x) => $x > 0));
+                    $fg = array_values(array_filter($S['front_gear'] ?? [], fn($x) => $x > 0));
+                    $rg = array_values(array_filter($S['rear_gear'] ?? [], fn($x) => $x > 0));
+                    $shifts = function (array $x): int { $c = 0; $prev = null; foreach ($x as $v) { if ($v <= 0) continue; if ($prev !== null && $v !== $prev) $c++; $prev = $v; } return $c; };
+                    $fitTest = [
+                        'type'    => $ftype,
+                        'size'    => strlen($bin),
+                        'points'  => $n,
+                        'dur'     => $n,
+                        'dist'    => !empty($S['distance']) ? (float)end($S['distance']) : 0,
+                        'elev'    => !empty($S['altitude']) ? garmin_elev_gain($S['altitude']) : 0,
+                        'spd_avg' => $spd ? round(array_sum($spd) / count($spd) * 3.6, 1) : 0,
+                        'spd_max' => $spd ? round(max($spd) * 3.6, 1) : 0,
+                        'streams' => array_map('count', $S),
+                        'laps'    => count($lapDefs),
+                        'front'   => $fg ? [min($fg), max($fg), $shifts($S['front_gear'])] : null,
+                        'rear'    => $rg ? [min($rg), max($rg), $shifts($S['rear_gear'])] : null,
+                        'events'  => $evSeen ?? [],
+                        'verdict' => $n >= 5,
+                    ];
+                } catch (Throwable $e) {
+                    $fitTest = ['error' => $e->getMessage(), 'type' => $ftype, 'size' => strlen($bin)];
+                }
+            }
+        }
+    }
+    $diagFiles = ['index.php', 'lib.php', 'auth_lib.php', 'garmin_webhook.php', 'garmin_lib.php', 'sync.php', 'oauth_garmin.php'];
+    $diagTail = function (string $f, int $n = 60): string {
+        if (!is_file($f)) return '(fichier absent — rien enregistré)';
+        $lines = @file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+        if (!$lines) return '(vide)';
+        return implode("\n", array_slice($lines, -$n));
+    };
+    $diagWh = ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '') . rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/\\') . '/garmin_webhook.php';
+    $diagLast = json_decode((string)gcfg('garmin_webhook_last', ''), true);
+?>
+      <div class="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h1 class="text-2xl font-bold tracking-tight">Diagnostic</h1>
+          <p class="text-sm text-muted-foreground">État du déploiement + logs serveur (php-error.log, fatals webhook) — tout ce qui est normalement caché dans data/</p>
+        </div>
+        <a class="btn" data-variant="outline" data-size="sm" href="?p=diag">Rafraîchir</a>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="card p-5">
+          <h2 class="text-base font-semibold">Déploiement</h2>
+          <p class="mt-1 text-xs text-muted-foreground">PHP <?= h(PHP_VERSION) ?> · <?= h(PHP_OS) ?> · date serveur <?= date('d/m H:i') ?></p>
+          <table class="mt-3 w-full text-xs">
+            <tbody>
+            <?php foreach ($diagFiles as $df): $mt = @filemtime(__DIR__ . '/' . $df); ?>
+              <tr class="border-t"><td class="py-1 pr-2 font-mono"><?= h($df) ?></td><td class="py-1 text-right tabular-nums <?= $mt && (time() - $mt) < 86400 ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-muted-foreground' ?>"><?= $mt ? date('d/m H:i', $mt) : 'absent' ?></td></tr>
+            <?php endforeach; ?>
+            </tbody>
+          </table>
+          <p class="mt-2 text-xs text-muted-foreground">Vert = modifié il y a moins de 24 h. Si un fichier vient d'être poussé mais reste ancien ici, le déploiement n'est pas passé.</p>
+        </div>
+        <div class="card p-5">
+          <h2 class="text-base font-semibold">Webhook Garmin</h2>
+          <p class="mt-2 text-xs break-all font-mono bg-muted rounded p-2"><?= h($diagWh) ?></p>
+          <p class="mt-2 text-xs text-muted-foreground">URL à enregistrer dans le portail (le ?token= est retiré par le portail — les push sans token sont acceptés). Ouvre-la dans un navigateur : elle doit répondre un JSON avec <code>version</code>, <code>php</code> et <code>build</code>.</p>
+          <p class="mt-3 text-xs font-medium">Dernière réception (global) :</p>
+          <pre class="mt-1 text-xs whitespace-pre-wrap bg-muted rounded p-2 max-h-40 overflow-auto"><?= h($diagLast ? json_encode($diagLast, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) : '(aucune)') ?></pre>
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <h2 class="text-base font-semibold">Testeur de fichier FIT</h2>
+        <p class="mt-1 text-xs text-muted-foreground">Dépose un <strong>fichier original</strong> exporté de Garmin Connect (séance → roue dentée → « Exporter au format original » → .FIT) : il passe dans le même parser que le webhook (fit_lib.php). Si les flux s'affichent ici, le push Garmin importera exactement pareil.</p>
+        <form method="post" enctype="multipart/form-data" class="mt-3 flex flex-col sm:flex-row items-start sm:items-center gap-2">
+          <input type="file" name="fitfile" accept=".fit,.tcx,.gpx" class="input h-9 text-sm" required>
+          <button class="btn" data-size="sm" type="submit">Tester la lecture</button>
+        </form>
+        <?php if ($fitTest !== null): ?>
+          <?php if (!empty($fitTest['error'])): ?>
+            <p class="mt-3 text-sm text-red-600 dark:text-red-400">✗ Erreur : <?= h($fitTest['error']) ?><?= isset($fitTest['type']) ? ' (format ' . h($fitTest['type']) . ', ' . (int)($fitTest['size'] / 1024) . ' Ko)' : '' ?></p>
+          <?php else: ?>
+            <div class="mt-3 space-y-2">
+              <p class="text-sm font-medium <?= $fitTest['verdict'] ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400' ?>">
+                <?= $fitTest['verdict'] ? '✓ Fichier lisible — le webhook l\'importera avec ces données :' : '✗ Aucune donnée exploitable — copie ce résultat pour le diagnostic' ?>
+                (<?= h($fitTest['type']) ?> · <?= (int)($fitTest['size'] / 1024) ?> Ko · <?= (int)$fitTest['points'] ?> points · <?= h(fmt_dur((int)$fitTest['dur'])) ?><?= $fitTest['dist'] > 0 ? ' · ' . n($fitTest['dist'] / 1000, 2) . ' km' : '' ?><?= $fitTest['elev'] > 0 ? ' · D+ ' . n($fitTest['elev'], 0) . ' m' : '' ?><?= $fitTest['spd_max'] > 0 ? ' · vitesse moy/max ' . n($fitTest['spd_avg'], 1) . '/' . n($fitTest['spd_max'], 1) . ' km/h' : '' ?>)
+              </p>
+              <p class="text-xs text-muted-foreground">Flux extraits : <?= h(implode(', ', array_map(fn($k, $c) => $k . ' (' . $c . ')', array_keys($fitTest['streams']), $fitTest['streams']))) ?></p>
+              <p class="text-xs text-muted-foreground">Tours appareil : <?= (int)$fitTest['laps'] ?><?= $fitTest['front'] ? ' · Dérailleur avant : ' . (int)$fitTest['front'][0] . '–' . (int)$fitTest['front'][1] . ' dents (' . (int)$fitTest['front'][2] . ' changements)' : '' ?><?= $fitTest['rear'] ? ' · Dérailleur arrière : ' . (int)$fitTest['rear'][0] . '–' . (int)$fitTest['rear'][1] . ' dents (' . (int)$fitTest['rear'][2] . ' changements)' : '' ?></p>
+                        <?php $evNAMES = [0 => 'timer', 3 => 'workout', 5 => 'power_down', 6 => 'power_up', 8 => 'session', 9 => 'lap', 11 => 'battery', 26 => 'activity', 28 => 'length', 32 => 'user_marker', 36 => 'calibration', 42 => 'front_gear', 43 => 'rear_gear', 44 => 'rider_position']; $evL = []; foreach (($fitTest['events'] ?? []) as $evT => $evC) { $evL[] = ($evNAMES[$evT] ?? 'type ' . $evT) . ' × ' . $evC; } if ($evL) : ?><p class="text-xs text-muted-foreground">Événements FIT vus : <?= htmlspecialchars(implode(' · ', $evL)) ?></p><?php endif ?>
+            </div>
+          <?php endif; ?>
+        <?php endif; ?>
+      </div>
+
+      <div class="card p-5">
+        <h2 class="text-base font-semibold">data/php-error.log <span class="text-xs font-normal text-muted-foreground">(60 dernières lignes)</span></h2>
+        <pre class="mt-2 text-xs whitespace-pre-wrap bg-muted rounded p-3 max-h-96 overflow-auto"><?= h($diagTail(__DIR__ . '/data/php-error.log')) ?></pre>
+      </div>
+      <div class="card p-5">
+        <h2 class="text-base font-semibold">data/garmin_webhook_fatal.log <span class="text-xs font-normal text-muted-foreground">(crashs au chargement du webhook)</span></h2>
+        <pre class="mt-2 text-xs whitespace-pre-wrap bg-muted rounded p-3 max-h-96 overflow-auto"><?= h($diagTail(__DIR__ . '/data/garmin_webhook_fatal.log')) ?></pre>
+      </div>
+    <?php foot(); exit;
+}
+
 if ($p === 'power') {
-    head('Courbes de puissance', 'power');
+    head(t('Courbes de puissance'), 'power');
     $sport = ($_GET['sport'] ?? 'ride') === 'run' ? 'run' : 'ride';
     $isRun = $sport === 'run';
 
@@ -3855,7 +5835,7 @@ if ($p === 'power') {
    WELLNESS & SANTÉ (HRV, FC REPOS, SOMMEIL)
    ======================================================== */
 if ($p === 'wellness') {
-    head('Wellness & Récupération', 'wellness');
+    head(t('Wellness & Récupération'), 'wellness');
     $summary = get_wellness_summary(60);
     $history = $summary['history'] ?? [];
     $todayRow = end($history) ?: null;
@@ -4083,7 +6063,7 @@ if ($p === 'wellness') {
    CALENDRIER D'ENTRAÎNEMENT STYLE TRAININGPEAKS
    ======================================================== */
 if ($p === 'calendar') {
-    head('Calendrier d’entraînement', 'calendar');
+    head(t('Calendrier d’entraînement'), 'calendar');
 
     $today = date('Y-m-d');
     $mParam = $_GET['m'] ?? date('Y-m');
@@ -4097,13 +6077,16 @@ if ($p === 'calendar') {
     $monthEnd = (clone $firstDayOfMonth)->modify('last day of this month');
     if ((int)$monthEnd->format('N') < 7) $monthEnd->modify('+' . (7 - (int)$monthEnd->format('N')) . ' days');
 
-    $weekStart = (new DateTime('today'))->modify('monday this week');
+    /* vue semaine (mobile) : le paramètre ?d= des boutons ←/→ est désormais lu (avant : toujours la semaine d'aujourd'hui) */
+    $dParam = (string)($_GET['d'] ?? '');
+    $weekBase = preg_match('/^\d{4}-\d{2}-\d{2}$/', $dParam) ? new DateTime($dParam) : new DateTime('today');
+    $weekStart = (clone $weekBase)->modify('monday this week');
     $weekEnd = (clone $weekStart)->modify('+6 days');
     $prevW = (clone $weekStart)->modify('-7 days')->format('Y-m-d');
     $nextW = (clone $weekStart)->modify('+7 days')->format('Y-m-d');
 
-    $calMoisFr = [1 => 'janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
-    $calJoursFr = [1 => 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+    $calMoisFr = [1 => t('janvier'), t('février'), t('mars'), t('avril'), t('mai'), t('juin'), t('juillet'), t('août'), t('septembre'), t('octobre'), t('novembre'), t('décembre')];
+    $calJoursFr = [1 => t('Lundi'), t('Mardi'), t('Mercredi'), t('Jeudi'), t('Vendredi'), t('Samedi'), t('Dimanche')];
 
     $loadRange = function (string $from, string $to) use ($pdo): array {
         $byDay = [];
@@ -4120,6 +6103,49 @@ if ($p === 'calendar') {
     };
     $byDayM = $loadRange($monthStart->format('Y-m-d'), $monthEnd->format('Y-m-d'));
     $byDayW = $loadRange($weekStart->format('Y-m-d'), $weekEnd->format('Y-m-d'));
+
+    /* PMC (CTL/ATL/TSB par jour, jusqu'à aujourd'hui) pour le rail résumé semaine */
+    $pmAll = pmc(null);
+    /* Banque de séances structurées (workouts) pour le drag & drop vers les jours */
+    $calLib = [];
+    $calCats = [];
+    try {
+        $calLib = $pdo->query('SELECT id, name, sport, mode, profile, duration, tss, category FROM workouts ORDER BY updated_at DESC LIMIT 300')->fetchAll();
+        $calCats = wo_cat_list();
+    } catch (Throwable $e) { $calLib = []; }
+
+    /* Notes du calendrier : on charge tout ce qui chevauche min/max (mois, semaine) puis on expande jour par jour */
+    $noteByDay = [];
+    try {
+        $nLo = min($weekStart->format('Y-m-d'), $monthStart->format('Y-m-d'));
+        $nHi = max($weekEnd->format('Y-m-d'), $monthEnd->format('Y-m-d'));
+        $st = $pdo->prepare('SELECT * FROM calendar_notes WHERE end_date >= ? AND start_date <= ? ORDER BY created_at ASC LIMIT 200');
+        $st->execute([$nLo, $nHi]);
+        $nGuard = 0;
+        foreach ($st->fetchAll() as $nr) {
+            $nr['sm'] = substr((string)$nr['start_date'], 0, 7);
+            $nS = max((string)$nr['start_date'], $nLo);
+            $nE = min((string)$nr['end_date'], $nHi);
+            for ($nd = $nS; $nd <= $nE; $nd = date('Y-m-d', strtotime($nd . ' +1 day'))) {
+                if ($nGuard++ > 400) break 2;
+                $noteByDay[$nd][] = $nr;
+            }
+        }
+    } catch (Throwable $e) {
+        $noteByDay = [];
+    }
+
+    /* Courses / objectifs : chargées sur la plage mois + semaine, expandues jour par jour */
+    $raceByDay = [];
+    try {
+        $rLo = min($weekStart->format('Y-m-d'), $monthStart->format('Y-m-d'));
+        $rHi = max($weekEnd->format('Y-m-d'), $monthEnd->format('Y-m-d'));
+        $st = $pdo->prepare('SELECT * FROM races WHERE date >= ? AND date <= ? ORDER BY date ASC');
+        $st->execute([$rLo, $rHi]);
+        foreach ($st->fetchAll() as $rr) $raceByDay[(string)$rr['date']][] = $rr;
+    } catch (Throwable $e) {
+        $raceByDay = [];
+    }
 
     $cmpByPlan = []; $cmpByAct = []; $manualRows = []; $reserved = plan_reserved_ids();
     foreach ($pdo->query("SELECT activity_id FROM planned_workouts WHERE activity_id IS NOT NULL AND activity_id <> ''")->fetchAll(PDO::FETCH_COLUMN) as $mid) {
@@ -4143,23 +6169,29 @@ if ($p === 'calendar') {
     $lvlChip = fn(?array $sm) => $sm ? ['good' => 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300', 'warn' => 'bg-amber-500/15 text-amber-700 dark:text-amber-300', 'bad' => 'bg-red-500/15 text-red-700 dark:text-red-300', 'info' => 'bg-muted text-muted-foreground'][$sm['level']] ?? 'bg-muted text-muted-foreground' : 'bg-muted text-muted-foreground';
 
     $renderChip = function (array $a, bool $big) use ($cmpByAct, $lvlChip): string {
-        $color = match ($a['sport']) {
-            'ride' => 'border-l-sky-500 bg-sky-500/10 hover:bg-sky-500/15 dark:text-sky-100 text-sky-950',
-            'run' => 'border-l-emerald-500 bg-emerald-500/10 hover:bg-emerald-500/15 dark:text-emerald-100 text-emerald-950',
-            'swim' => 'border-l-cyan-500 bg-cyan-500/10 hover:bg-cyan-500/15 dark:text-cyan-100 text-cyan-950',
-            default => 'border-l-purple-500 bg-purple-500/10 hover:bg-purple-500/15 dark:text-purple-100 text-purple-950',
-        };
-        $ico = match ($a['sport']) {
-            'ride' => '🚴', 'run' => '🏃', 'swim' => '🏊',
-            default => '⚡',
-        };
+        /* Séance marquée « course » (page d'analyse) : même langage visuel rouge + drapeau que les courses planifiées */
+        $isRace = !empty($a['is_race']);
+        $color = $isRace
+            ? 'border-l-red-500 bg-red-500/10 hover:bg-red-500/15 dark:text-red-100 text-red-950'
+            : match ($a['sport']) {
+                'ride' => 'border-l-sky-500 bg-sky-500/10 hover:bg-sky-500/15 dark:text-sky-100 text-sky-950',
+                'run' => 'border-l-emerald-500 bg-emerald-500/10 hover:bg-emerald-500/15 dark:text-emerald-100 text-emerald-950',
+                'swim' => 'border-l-cyan-500 bg-cyan-500/10 hover:bg-cyan-500/15 dark:text-cyan-100 text-cyan-950',
+                default => 'border-l-purple-500 bg-purple-500/10 hover:bg-purple-500/15 dark:text-purple-100 text-purple-950',
+            };
+        $ico = $isRace
+            ? ico('flag')
+            : match ($a['sport']) {
+                'ride' => ico('bike'), 'run' => ico('run'), 'swim' => ico('swim'),
+                default => ico('bolt'),
+            };
         $titleSize = $big ? 'text-sm' : 'text-xs';
         $out = '<a href="?p=activity&id=' . h($a['id']) . '" class="block p-2 rounded-lg border-l-[3px] ' . $color . ' transition shadow-2xs">';
         $out .= '<div class="flex items-center justify-between font-semibold leading-snug ' . $titleSize . '"><span class="truncate">' . $ico . ' ' . h($a['name'] ?: $a['type']) . '</span>'
               . '<span class="shrink-0 rounded-full bg-background/70 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">' . round((float)($a['tss'] ?? 0)) . '</span></div>';
         $met = '<span>⏱ ' . fmt_dur((int)$a['duration']) . '</span>';
-        if (!empty($a['distance'])) $met .= '<span>📏 ' . round((float)$a['distance'] / 1000, 1) . ' km</span>';
-        if (!empty($a['elev'])) $met .= '<span>⛰ ' . round((float)$a['elev']) . ' m</span>';
+        if (!empty($a['distance'])) $met .= '<span>' . ico('ruler') . ' ' . round((float)$a['distance'] / 1000, 1) . ' km</span>';
+        if (!empty($a['elev'])) $met .= '<span>' . ico('mountain') . ' ' . round((float)$a['elev']) . ' m</span>';
         $out .= '<div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 opacity-90 tabular-nums ' . ($big ? 'text-sm' : 'text-[12px]') . '">' . $met . '</div>';
         $extra = $a['sport'] === 'run'
             ? 'allure ' . pace($a['avg_speed'] ? (float)$a['avg_speed'] : null) . '/km'
@@ -4168,24 +6200,44 @@ if ($p === 'calendar') {
         if ($extra !== '') $out .= '<div class="text-[11px] opacity-75 tabular-nums mt-0.5">' . h($extra) . '</div>';
         if (isset($cmpByAct[$a['id']])):
             $ca = $cmpByAct[$a['id']];
-            $out .= '<div class="mt-1 inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ' . $lvlChip(['level' => $ca['level']]) . '">🎯 ' . (int)$ca['score'] . ' % du plan</div>';
+            $out .= '<div class="mt-1 inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ' . $lvlChip(['level' => $ca['level']]) . '">' . ico('target') . ' ' . (int)$ca['score'] . ' % du plan</div>';
         endif;
         return $out . '</a>';
     };
 
-    $renderPlan = function (array $pl, bool $big) use ($cmpByPlan, $lvlChip): string {
+    /* Séances déjà envoyées vers Garmin Connect (badge ◉ bleu) */
+    $gmPushed = [];
+    try { $gmPushed = json_decode((string)cfg('garmin_pushed', '{}'), true) ?: []; } catch (Throwable $e) {}
+    $renderPlan = function (array $pl, bool $big) use ($cmpByPlan, $lvlChip, $gmPushed): string {
         $hasStruct = !empty($pl['profile']);
-        $out = '<div class="group/pl relative p-2 rounded-lg border border-dashed border-muted-foreground/40 bg-muted/20 ' . ($big ? 'text-sm' : 'text-xs') . ' leading-tight">';
+        $canDrag = empty($pl['activity_id'] ?? null) && !isset($cmpByPlan[$pl['id']]);   // déjà réalisée = non déplaçable
+        $isRace = !empty($pl['is_race']);
+        $out = '<div class="group/pl relative p-2 rounded-lg border ' . ($isRace ? 'border-red-500/50 bg-red-500/10' : 'border-dashed border-muted-foreground/40 bg-muted/20') . ' ' . ($big ? 'text-sm' : 'text-xs') . ' leading-tight' . ($canDrag ? ' draggable-plan cursor-grab active:cursor-grabbing' : '') . '"'
+             . ($canDrag ? ' data-plan-id="' . (int)$pl['id'] . '" title="Glisser vers un autre jour pour déplacer la séance"' : '') . '>';
         if (!empty($pl['icu_text']) && cfg('api_key')) {
             $sent = !empty($pl['icu_event_id']);
             $out .= '<button type="button" class="absolute right-6 top-1 flex size-5 items-center justify-center rounded text-xs hover:bg-muted ' . ($sent ? 'text-emerald-600' : 'hidden text-muted-foreground group-hover/pl:flex') . '" onclick="pushPlanned(' . (int)$pl['id'] . ')" title="' . ($sent ? 'Envoyée à intervals.icu (cliquer pour mettre à jour)' : 'Envoyer à intervals.icu') . '" aria-label="Envoyer à intervals.icu">' . ($sent ? '✓' : '↗') . '</button>';
         }
         $out .= '<button type="button" class="absolute right-1 top-1 hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted group-hover/pl:flex" onclick="deletePlanned(' . (int)$pl['id'] . ')" title="Supprimer la séance planifiée" aria-label="Supprimer">✕</button>';
+        if ($canDrag) {
+            $mtTitle = h(json_encode((string)$pl['title'], JSON_UNESCAPED_UNICODE));
+            $out .= '<button type="button" class="absolute bottom-1 right-1 flex size-6 items-center justify-center rounded text-xs text-muted-foreground transition hover:bg-muted" onclick="calStartMove(\'plan\', ' . (int)$pl['id'] . ', ' . $mtTitle . ')" title="Déplacer vers un autre jour (touche le jour de destination ensuite)" aria-label="Déplacer">' . ico('plus') . '</button>';
+        }
+        if (isset($gmPushed[(int)$pl['id']])) {
+            $out .= '<span class="absolute left-1 top-1 flex size-5 items-center justify-center rounded font-bold text-[11px] group-hover/pl:hidden" style="color:#007cc3" title="Planifiée sur Garmin Connect (calendrier → montre à la synchro)">◉</span>';
+        }
+        /* Coche « course » : drapeau rouge affiché si cochée (masqué au survol), bouton de bascule au survol à la même place */
+        $raceLeft = isset($gmPushed[(int)$pl['id']]) ? 'left-7' : 'left-1';
+        $raceTip = $isRace ? t('Séance course — cliquer pour retirer') : t('Marquer comme course');
+        if ($isRace) {
+            $out .= '<span class="absolute ' . $raceLeft . ' top-1 flex size-5 items-center justify-center rounded text-xs text-red-500 group-hover/pl:hidden" title="' . h($raceTip) . '">' . ico('flag') . '</span>';
+        }
+        $out .= '<button type="button" class="absolute ' . $raceLeft . ' top-1 hidden size-5 items-center justify-center rounded text-xs hover:bg-muted ' . ($isRace ? 'text-red-500' : 'text-muted-foreground') . ' group-hover/pl:flex" onclick="togglePlanRace(' . (int)$pl['id'] . ', ' . ($isRace ? 0 : 1) . ')" title="' . h($raceTip) . '" aria-label="' . h(t('Course')) . '">' . ico('flag') . '</button>';
         if ($hasStruct) {
-            $out .= '<a href="?p=workouts&plan=' . (int)$pl['id'] . '" class="block truncate pr-8 font-semibold hover:underline" title="Ouvrir dans le builder">🧩 ' . h($pl['title']) . '</a>'
+            $out .= '<a href="?p=workouts&plan=' . (int)$pl['id'] . '" class="block truncate pr-8 font-semibold hover:underline" title="Ouvrir dans le builder">' . ico('grid') . ' ' . h($pl['title']) . '</a>'
                   . '<div class="mt-1">' . workout_mini_svg(json_decode($pl['profile'], true) ?: [], ($pl['tss_type'] ?? '') === 'hrtss' ? 'hr' : 'power', 160, 26) . '</div>';
         } else {
-            $out .= '<div class="truncate pr-8 font-semibold text-muted-foreground">📝 ' . h($pl['title']) . '</div>';
+            $out .= '<div class="truncate pr-8 font-semibold text-muted-foreground">' . ico('pen') . ' ' . h($pl['title']) . '</div>';
         }
         $out .= '<div class="mt-1 flex items-center justify-between text-muted-foreground tabular-nums ' . ($big ? 'text-sm' : 'text-xs') . '"><span>⏱ ' . fmt_dur((int)$pl['duration']) . '</span><span class="font-bold">' . round((float)$pl['tss']) . ' TSS</span></div>';
         $cp = $cmpByPlan[$pl['id']] ?? null;
@@ -4195,19 +6247,41 @@ if ($p === 'calendar') {
         } elseif ($pl['date'] < date('Y-m-d')) {
             $out .= '<div class="mt-1.5 rounded bg-red-500/10 px-1.5 py-1 font-medium text-red-600 dark:text-red-400">✗ Non réalisée</div>';
         }
+        /* « Fait sans montre » : saisie manuelle (durée/TSS/notes) pour une séance du jour ou passée non réalisée */
+        if (!$cp && empty($pl['activity_id']) && $pl['date'] <= date('Y-m-d')) {
+            $out .= '<button type="button" class="mt-1 flex w-full items-center justify-center gap-1 rounded border border-dashed border-muted-foreground/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition hover:border-emerald-500/50 hover:text-emerald-600" onclick="planDoneOpen(' . (int)$pl['id'] . ', ' . (int)round(((int)$pl['duration']) / 60) . ', ' . round((float)$pl['tss']) . ', ' . h(json_encode((string)$pl['title'], JSON_UNESCAPED_UNICODE)) . ')" title="Marquer comme faite (saisie manuelle — sans données montre)">' . ico('check', 'inline-block size-3 shrink-0 align-[-1px]') . ' ' . t('Fait sans montre') . '</button>';
+        }
         return $out . '</div>';
     };
 
+    /* Données de santé du jour : note cliquable (sommeil, FC repos, HRV…) qui ouvre une popup de détail au lieu d'afficher les chiffres en vrac dans la case */
+    $healthByDay = [];
+    foreach ([$byDayM, $byDayW] as $hRange) {
+        foreach ($hRange as $hDate => $hData) {
+            if (!empty($hData['well'])) $healthByDay[(string)$hDate] = $hData['well'];
+        }
+    }
     $renderWell = function (array $w): string {
-        $cell = function (string $ico, $v, string $unit = '') {
-            return '<span class="inline-flex items-center gap-1 rounded-md bg-muted/60 border border-border/60 px-1.5 py-0.5 tabular-nums text-[11px]"><span aria-hidden="true">' . $ico . '</span>' . ($v !== null && $v !== '' ? $v . $unit : '–') . '</span>';
-        };
-        return '<div class="mb-2 flex flex-wrap items-center gap-1">'
-            . $cell('💤', !empty($w['sleep_sec']) ? round((float)$w['sleep_sec'] / 3600, 1) : null, 'h')
-            . $cell('❤️', !empty($w['hrv']) ? round((float)$w['hrv']) : null, ' ms')
-            . $cell('🫀', !empty($w['resting_hr']) ? round((float)$w['resting_hr']) : null, ' bpm')
-            . $cell('⚖️', !empty($w['weight']) ? round((float)$w['weight'], 1) : null, ' kg')
-            . '</div>';
+        $d = h(substr((string)($w['date'] ?? ''), 0, 10));
+        return '<button type="button" class="mb-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium transition hover:opacity-80" onclick="openHealthModal(\'' . $d . '\')" title="' . h(t('Voir les données de santé du jour')) . '">'
+            . ico('heart') . ' <span class="truncate">' . t('Donnée de santé') . '</span></button>';
+    };
+
+    $renderNote = function (array $nr) use ($NOTE_TYPES): string {
+        $nt = $NOTE_TYPES[$nr['type']] ?? $NOTE_TYPES['custom'];
+        $isCustom = $nr['type'] === 'custom' && $nr['label'] !== '' && $nr['label'] !== null;
+        $lbl = $isCustom ? $nr['label'] : t($nt[1]);
+        $notes = trim((string)($nr['notes'] ?? ''));
+        $title = htmlspecialchars($isCustom ? $nr['label'] : $nt[1], ENT_QUOTES | ENT_HTML5);
+        if ($notes !== '') $title .= ' — ' . htmlspecialchars($notes, ENT_QUOTES | ENT_HTML5);
+        $confirm = addslashes(t('Supprimer cette note ?'));
+        return '<form method="post" action="?p=calendar" class="inline-flex">'
+            . '<input type="hidden" name="note_del" value="1">'
+            . '<input type="hidden" name="note_id" value="' . (int)$nr['id'] . '">'
+            . '<input type="hidden" name="note_m" value="' . htmlspecialchars((string)$nr['sm'], ENT_QUOTES | ENT_HTML5) . '">'
+            . '<button type="submit" class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium max-w-full overflow-hidden text-ellipsis whitespace-nowrap ' . $nt[2] . ' transition hover:opacity-80" title="' . $title . '" onclick="return confirm(\'' . $confirm . '\')">'
+            . '<span aria-hidden="true">' . $nt[0] . '</span><span class="truncate">' . htmlspecialchars((string)$lbl, ENT_QUOTES | ENT_HTML5) . '</span>'
+            . '</button></form>';
     };
 
     $dayTssOf = function (array $dayData): float {
@@ -4216,8 +6290,111 @@ if ($p === 'calendar') {
         foreach ($dayData['planned'] ?? [] as $pl) if (empty($dayData['acts'])) $t += (float)($pl['tss'] ?? 0);
         return $t;
     };
+
+    /* Puce course / objectif dans les cases du calendrier (couleur selon priorité A/B/C) */
+    $renderRace = function (array $rr) use ($RACE_SPORTS, $RACE_PRIOS): string {
+        $prio = isset($RACE_PRIOS[$rr['priority']]) ? $rr['priority'] : 'B';
+        $col = $prio === 'A'
+            ? 'border-l-red-500 bg-red-500/10 text-red-950 dark:text-red-100'
+            : ($prio === 'B' ? 'border-l-amber-500 bg-amber-500/10 text-amber-950 dark:text-amber-100' : 'border-l-slate-400 bg-muted/40');
+        $ico = $RACE_SPORTS[(string)$rr['sport']] ?? $RACE_SPORTS['other'];
+        $notes = trim((string)($rr['notes'] ?? ''));
+        $title = h((string)$rr['name']) . ' · ' . h($prio) . ($notes !== '' ? ' — ' . h($notes) : '');
+        $confirm = addslashes(t('Supprimer cette course ?'));
+        return '<div class="group/race relative flex items-center gap-1.5 rounded-lg border-l-[3px] border border-border/60 px-2 py-1 ' . $col . '" title="' . $title . '">'
+            . '<span aria-hidden="true" class="shrink-0 text-sm">' . ico('flag') . '</span>'
+            . '<span class="min-w-0 flex-1 truncate text-xs font-bold">' . $ico . ' ' . h((string)$rr['name']) . '</span>'
+            . (!empty($rr['distance']) ? '<span class="shrink-0 text-[11px] tabular-nums opacity-80">' . n((float)$rr['distance'], 1) . ' km</span>' : '')
+            . '<span class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-black">' . h($prio) . '</span>'
+            . '<form method="post" action="?p=calendar" class="shrink-0">'
+            . '<input type="hidden" name="race_del" value="1">'
+            . '<input type="hidden" name="race_id" value="' . (int)$rr['id'] . '">'
+            . '<input type="hidden" name="race_m" value="' . h(substr((string)$rr['date'], 0, 7)) . '">'
+            . '<button type="submit" class="hidden size-5 items-center justify-center rounded text-xs text-muted-foreground hover:bg-background/70 group-hover/race:flex" onclick="return confirm(\'' . $confirm . '\')" title="' . h(t('Supprimer la course')) . '" aria-label="Supprimer">✕</button>'
+            . '</form>'
+            . '</div>';
+    };
+
+    /* Phases d'entraînement par semaine (style Coros) : lues pour le mois affiché, clés = lundis */
+    $calPhaseList = ['' => t('Phase…')] + array_map(fn($l) => t($l), week_phase_list());
+    $calPhaseDot = ['' => 'bg-muted-foreground/30', 'prep' => 'bg-sky-500', 'base' => 'bg-blue-600', 'build' => 'bg-amber-500', 'peak' => 'bg-purple-500', 'race' => 'bg-red-500', 'recover' => 'bg-emerald-500'];
+    /* Plage globale du graphique de charge (~6 mois) : alignée sur les lundis pour que chaque bande de fond couvre une semaine entière */
+    $gLo = min(date('Y-m-d', strtotime($monthEnd->format('Y-m-d') . ' -179 days')), $weekStart->format('Y-m-d'));
+    if ((int)(new DateTime($gLo))->format('N') > 1) $gLo = date('Y-m-d', strtotime($gLo . ' previous monday'));
+    $gHi = max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d'));
+    $calPhases = [];
+    try {
+        $stPh = $pdo->prepare('SELECT week_start, phase FROM calendar_weeks WHERE week_start >= ? AND week_start <= ?');
+        $stPh->execute([$gLo, $gHi]);
+        foreach ($stPh->fetchAll() as $pr) $calPhases[(string)$pr['week_start']] = (string)$pr['phase'];
+    } catch (Throwable $e) { $calPhases = []; }
+
+    /* Données du graphique de charge : TSS réalisé/prévu par jour sur ~6 mois (agrégé en SQL),
+       puis découpé en 3 plages (semaine affichée / mois affiché / 6 mois) que le JS bascule sans reload.
+       Barres = TSS du jour (réalisé plein / prévu translucide, jamais les deux : le plan compte seulement les jours sans séance réalisée), ligne = CTL (null sur le futur). */
+    $yReal = []; $yPlan = [];
+    try {
+        $stY = $pdo->prepare('SELECT substr(date,1,10) d, SUM(tss) s FROM activities WHERE date >= ? AND date <= ? GROUP BY d');
+        $stY->execute([$gLo . 'T00:00:00', $gHi . 'T23:59:59']);
+        foreach ($stY->fetchAll() as $yr) $yReal[(string)$yr['d']] = (float)$yr['s'];
+        $stY = $pdo->prepare('SELECT date d, SUM(tss) s FROM planned_workouts WHERE date >= ? AND date <= ? GROUP BY d');
+        $stY->execute([$gLo, $gHi]);
+        foreach ($stY->fetchAll() as $yr) $yPlan[(string)$yr['d']] = (float)$yr['s'];
+    } catch (Throwable $e) { $yReal = []; $yPlan = []; }
+    $loadSlice = function (string $from, string $to) use ($yReal, $yPlan, $pmAll, $today): array {
+        $out = ['labels' => [], 'real' => [], 'plan' => [], 'ctl' => []];
+        $guard = 0;
+        for ($d = $from; $d <= $to; $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
+            if (++$guard > 800) break;
+            $hasActs = array_key_exists($d, $yReal);
+            $out['labels'][] = date('j/n', strtotime($d));
+            $out['real'][] = round($hasActs ? (float)$yReal[$d] : 0);
+            $out['plan'][] = round($hasActs ? 0 : (float)($yPlan[$d] ?? 0));
+            $out['ctl'][] = ($d <= $today && isset($pmAll[$d])) ? round((float)$pmAll[$d]['ctl'], 1) : null;
+        }
+        return $out;
+    };
+    $loadWeek = $loadSlice($weekStart->format('Y-m-d'), $weekEnd->format('Y-m-d'));
+    $loadMonth = $loadSlice(min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d')), max($monthEnd->format('Y-m-d'), $weekEnd->format('Y-m-d')));
+    $loadHalf = $loadSlice($gLo, $gHi);
+
+    /* Couleur de fond des semaines dans le graphique : teinte très légère de la phase choisie (null = pas de phase).
+       Toutes les plages commencent un lundi et finissent un dimanche : une bande = 7 index. */
+    $calPhaseBg = ['' => null, 'prep' => 'rgba(14, 165, 233, 0.08)', 'base' => 'rgba(37, 99, 235, 0.08)', 'build' => 'rgba(245, 158, 11, 0.10)', 'peak' => 'rgba(168, 85, 247, 0.09)', 'race' => 'rgba(239, 68, 68, 0.09)', 'recover' => 'rgba(16, 185, 129, 0.09)'];
+    $phaseBandsFor = function (string $from, int $n) use ($calPhases, $calPhaseBg): array {
+        $out = []; $ws = $from;
+        for ($k = 0; $k * 7 < $n; $k++) {
+            $ph = $calPhases[$ws] ?? '';
+            $out[] = $calPhaseBg[$ph] ?? null;
+            $ws = date('Y-m-d', strtotime($ws . ' +7 days'));
+        }
+        return $out;
+    };
+    $loadWeek['bands'] = $phaseBandsFor($weekStart->format('Y-m-d'), count($loadWeek['labels']));
+    $loadMonth['bands'] = $phaseBandsFor(min($monthStart->format('Y-m-d'), $weekStart->format('Y-m-d')), count($loadMonth['labels']));
+    $loadHalf['bands'] = $phaseBandsFor($gLo, count($loadHalf['labels']));
     ?>
     <div class="space-y-4">
+      <!-- Graphique de charge (style Coros) : barres TSS jour + courbe CTL sur la période affichée -->
+      <div class="card p-4">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="flex items-center gap-1.5 text-sm font-bold"><?= ico('trending-up') ?> <?= t('Charge d’entraînement') ?></h3>
+          <div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+            <div class="flex items-center gap-3 text-[11px] text-muted-foreground">
+              <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500"></span> <?= t('TSS réalisé') ?></span>
+              <span class="inline-flex items-center gap-1"><span class="size-2.5 rounded-sm bg-sky-500/25 border border-sky-500/40"></span> <?= t('TSS prévu') ?></span>
+              <span class="inline-flex items-center gap-1"><span class="h-0.5 w-4 rounded bg-purple-500"></span> CTL</span>
+            </div>
+            <div id="calLoadRange" class="flex items-center gap-1" role="group" aria-label="<?= h(t('Période du graphique')) ?>">
+              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="week"><?= t('Semaine') ?></button>
+              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="month"><?= t('Mois') ?></button>
+              <button type="button" class="btn" data-size="sm" data-variant="outline" data-range="half">6 mois</button>
+            </div>
+          </div>
+        </div>
+        <div class="h-44 md:h-56"><canvas id="calLoad"></canvas></div>
+      </div>
+
       <!-- Barre de navigation : Mois (desktop) / Semaine (mobile), commutée par le responsive -->
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-muted/30 p-3 rounded-xl border">
         <div class="max-md:contents">
@@ -4235,8 +6412,150 @@ if ($p === 'calendar') {
             <span class="text-xs font-semibold text-muted-foreground">· sem. <?= h($weekStart->format('W')) ?></span>
           </div>
         </div>
-        <button class="btn" data-size="sm" onclick="openWorkoutModal()">＋ Planifier</button>
+        <div class="flex items-center gap-2">
+          <?php if ($calLib || $calCats): ?>
+          <button class="btn" data-variant="outline" data-size="sm" onclick="calOpenBank()" title="<?= h(t('Ouvrir la banque de séances')) ?>"><?= ico('layers') ?> <span class="hidden sm:inline"><?= t('Banque') ?></span></button>
+          <?php endif; ?>
+          <button class="btn" data-size="sm" onclick="openRaceModal()"><?= ico('flag') ?> <?= t('Course') ?></button>
+          <button class="btn" data-size="sm" onclick="openNoteModal()"><?= ico('pen') ?> <?= t('Note') ?></button>
+          <button class="btn" data-size="sm" onclick="openWorkoutModal()">＋ <?= t('Planifier') ?></button>
+        </div>
       </div>
+
+      <?php if (isset($_GET['note'])): ?>
+        <?php if ($_GET['note'] === '1'): ?>
+          <div class="alert"><h3><?= t('Note ajoutée au calendrier.') ?></h3></div>
+        <?php else: ?>
+          <div class="alert" data-variant="destructive"><h3><?= t('La note n’a pas pu être enregistrée.') ?></h3><p class="text-xs text-muted-foreground"><?= t('Un type personnalisé doit avoir un libellé.') ?></p></div>
+        <?php endif; ?>
+      <?php endif; ?>
+
+      <?php
+      /* ===================== BANQUE DE SÉANCES (dropdown + arborescence repliable + recherche) ===================== */
+      $calGroups = [];
+      foreach ($calLib as $cw) {
+          $g = trim((string)($cw['category'] ?? ''));
+          $calGroups[$g][] = $cw;
+      }
+      foreach ($calCats as $cc) if (!isset($calGroups[(string)$cc['name']])) $calGroups[(string)$cc['name']] = [];   // rubriques vides visibles aussi
+      uksort($calGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   // « sans rubrique » en dernier
+      ?>
+      <?php if ($calLib || $calCats): ?>
+      <!-- Banque de séances en drawer latéral droit (fermé par défaut, ouvert via le bouton Banque de la barre de nav) -->
+      <div id="bankBackdrop" class="fixed inset-0 z-40 hidden bg-black/50" onclick="calCloseBank()" aria-hidden="true"></div>
+      <aside id="bankDrawer" class="fixed inset-y-0 right-0 z-50 flex w-full max-w-sm translate-x-full flex-col border-l bg-background shadow-2xl transition-transform duration-200" role="dialog" aria-modal="true" aria-label="<?= h(t('Banque de séances')) ?>">
+        <header class="flex items-center justify-between border-b px-4 py-3">
+          <h3 class="flex items-center gap-1.5 text-sm font-bold uppercase tracking-wider text-muted-foreground"><?= ico('layers') ?> <?= t('Banque de séances') ?> <span class="text-primary"><?= count($calLib) ?></span></h3>
+          <button type="button" class="btn" data-variant="ghost" data-size="sm" onclick="calCloseBank()" aria-label="<?= h(t('Fermer')) ?>">✕</button>
+        </header>
+        <div class="flex-1 space-y-2 overflow-y-auto px-4 py-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="search" id="bankSearch" class="input h-8 min-w-44 flex-1 text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="bankNewCat" title="<?= h(t('Créer une nouvelle rubrique')) ?>">＋ <?= t('Rubrique') ?></button>
+          </div>
+          <div id="bankTree" class="space-y-1.5">
+          <?php if (!$calGroups): ?><p class="py-3 text-center text-sm text-muted-foreground"><?= t('Aucune séance enregistrée pour l’instant.') ?></p><?php endif; ?>
+          <?php foreach ($calGroups as $gName => $items): $isNone = $gName === ''; ?>
+            <details class="bank-folder group rounded-lg border bg-background" data-cat="<?= h($gName) ?>" open>
+              <summary class="cursor-pointer select-none list-none px-2.5 py-1.5 text-sm font-medium flex items-center gap-2 [&::-webkit-details-marker]:hidden">
+                <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
+                <span class="min-w-0 truncate"><?= $isNone ? ico('folder') : ico('folder-open') ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
+                <span class="bank-count text-xs text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
+                <span class="flex-1"></span>
+                <?php if (!$isNone): ?>
+                <button type="button" class="bank-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>"><?= ico('pen') ?></button>
+                <button type="button" class="bank-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>"><?= ico('trash') ?></button>
+                <?php endif; ?>
+              </summary>
+              <div class="flex flex-wrap gap-2 px-2.5 pb-2.5">
+                <?php foreach ($items as $cw): $cwProfile = json_decode((string)$cw['profile'], true) ?: []; ?>
+                <div class="draggable-wo max-w-56 cursor-grab rounded-lg border bg-background p-2 text-xs shadow-2xs transition hover:border-foreground/30" data-wo-id="<?= (int)$cw['id'] ?>"
+                     data-search="<?= h(mb_strtolower((string)$cw['name'])) ?> <?= h(mb_strtolower($gName)) ?>"
+                     onclick="if (!window.__calJustDragged) location.href='?p=workouts&id=<?= (int)$cw['id'] ?>'"
+                     title="<?= h(t('Cliquer : ouvrir dans le builder · Glisser : planifier sur un jour')) ?>">
+                  <div class="flex items-start gap-1">
+                    <div class="min-w-0 flex-1 truncate font-semibold"><?= ico('grid') ?> <?= h((string)$cw['name']) ?></div>
+                    <details class="wo-move relative shrink-0" data-movemenu>
+                      <summary class="cursor-pointer select-none list-none rounded px-1 leading-4 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>" onclick="event.stopPropagation()"><?= ico('folder-open') ?></summary>
+                      <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md" onclick="event.stopPropagation()">
+                        <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
+                        <?php foreach ($calGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
+                        <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="bankMove(<?= (int)$cw['id'] ?>, this)"><?= $mName === '' ? ico('folder') . ' ' . t('Sans rubrique') : ico('folder-open') . ' ' . h($mName) ?></button>
+                        <?php endforeach; ?>
+                        <button type="button" class="block w-full rounded px-2 py-1 text-left text-xs font-medium text-primary hover:bg-muted" data-cat="__new__" onclick="bankMove(<?= (int)$cw['id'] ?>, this)">＋ <?= t('Nouvelle rubrique…') ?></button>
+                      </div>
+                    </details>
+                  </div>
+                  <?php if ($cwProfile): ?><div class="mt-1"><?= workout_mini_svg($cwProfile, ($cw['mode'] ?? '') === 'hr' ? 'hr' : 'power', 110, 20) ?></div><?php endif; ?>
+                  <div class="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                    <span>⏱ <?= fmt_dur((int)$cw['duration']) ?></span><span class="font-bold text-foreground"><?= n((float)$cw['tss']) ?> TSS</span>
+                  </div>
+                  <button type="button" class="mt-1.5 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] hover:bg-muted" onclick="event.stopPropagation(); calStartMove('wo', <?= (int)$cw['id'] ?>, <?= h(json_encode((string)$cw['name'], JSON_UNESCAPED_UNICODE)) ?>)">><?= ico('calendar') ?> <?= t('Planifier un jour') ?></button>
+                </div>
+                <?php endforeach; ?>
+              </div>
+            </details>
+          <?php endforeach; ?>
+          <p id="bankEmpty" class="hidden py-3 text-center text-sm text-muted-foreground"><?= t('Aucune séance ne correspond.') ?></p>
+          </div>
+        </div>
+        <footer class="border-t px-4 py-2 text-[11px] text-muted-foreground"><?= t('Glisse une séance sur un jour du calendrier pour la planifier.') ?></footer>
+      </aside>
+      <?php endif; ?>
+
+      <!-- Popup détail des données de santé d'un jour (ouverte par les notes "Donnée de santé" des cases) -->
+      <dialog class="dialog" id="modal-health"
+              onpointerdown="this.dataset.backdropPress = event.target === this"
+              onclick="if (event.target === this && this.dataset.backdropPress === 'true') this.close()">
+        <div class="w-full sm:max-w-sm">
+          <header class="mb-4 flex items-center justify-between border-b pb-3">
+            <div>
+              <h3 class="text-base font-semibold"><?= t('Donnée de santé') ?></h3>
+              <p class="text-xs text-muted-foreground" id="healthDate"></p>
+            </div>
+            <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
+          </header>
+          <section id="healthBody" class="grid grid-cols-2 gap-2"></section>
+        </div>
+      </dialog>
+
+      <dialog class="dialog" id="modal-plandone"
+              onpointerdown="this.dataset.backdropPress = event.target === this"
+              onclick="if (event.target === this && this.dataset.backdropPress === 'true') this.close()">
+        <div class="w-full sm:max-w-sm">
+          <header class="mb-4 flex items-center justify-between border-b pb-3">
+            <div>
+              <h3 class="text-base font-semibold"><?= t('Séance faite sans montre') ?></h3>
+              <p class="text-xs text-muted-foreground" id="pdTitle"></p>
+            </div>
+            <button type="button" class="btn" data-variant="ghost" data-size="icon" onclick="this.closest('dialog').close()">✕</button>
+          </header>
+          <section>
+            <form id="pdForm" class="space-y-3">
+              <input type="hidden" id="pdPlanId">
+              <div class="grid grid-cols-2 gap-3">
+                <div class="field">
+                  <label class="text-xs font-medium"><?= t('Durée (min)') ?></label>
+                  <input class="input text-sm" type="number" id="pdDuration" min="1" max="600" required>
+                </div>
+                <div class="field">
+                  <label class="text-xs font-medium"><?= t('Charge (TSS)') ?></label>
+                  <input class="input text-sm" type="number" id="pdTss" min="0" max="400" step="1">
+                </div>
+              </div>
+              <div class="field">
+                <label class="text-xs font-medium"><?= t('Ressenti / notes (facultatif)') ?></label>
+                <textarea class="textarea text-sm" id="pdNotes" rows="2" maxlength="500" placeholder="<?= h(t('Ex : gainage + gainage, dur mais ok…')) ?>"></textarea>
+              </div>
+              <p class="text-xs text-muted-foreground"><?= t('Ces valeurs alimentent ta charge d\'entraînement et le comparatif prévu vs réalisé.') ?></p>
+              <footer class="flex items-center justify-end gap-2 pt-2 border-t">
+                <button class="btn" data-variant="outline" type="button" onclick="this.closest('dialog').close()"><?= t('Annuler') ?></button>
+                <button class="btn" type="submit" id="pdSubmit"><?= t('Marquer comme faite') ?></button>
+              </footer>
+            </form>
+          </section>
+        </div>
+      </dialog>
 
       <?php /* ===================== VUE SEMAINE (mobile) ===================== */ ?>
       <div class="md:hidden space-y-3">
@@ -4260,8 +6579,10 @@ if ($p === 'calendar') {
                 <button type="button" onclick="openWorkoutModal('<?= $cDate ?>')" class="btn" data-variant="ghost" data-size="sm" aria-label="Ajouter une séance le <?= $cDate ?>" title="Ajouter une séance">＋</button>
               </div>
             </header>
-            <section class="p-3 space-y-2">
+            <section class="p-3 space-y-2 cal-drop" data-date="<?= $cDate ?>">
               <?php if (!empty($dayData['well'])) echo $renderWell($dayData['well']); ?>
+              <?php foreach ($raceByDay[$cDate] ?? [] as $rr) echo $renderRace($rr); ?>
+              <?php foreach ($noteByDay[$cDate] ?? [] as $nt) echo $renderNote($nt); ?>
               <?php if (empty($dayData['acts']) && empty($dayData['planned'])): ?>
                 <p class="py-3 text-center text-sm text-muted-foreground">Aucune séance</p>
               <?php endif; ?>
@@ -4276,6 +6597,13 @@ if ($p === 'calendar') {
             <span class="text-xs font-bold uppercase tracking-wider text-muted-foreground">Semaine <?= h($weekStart->format('W')) ?></span>
             <span class="text-xl font-black text-primary tabular-nums"><?= round(array_sum(array_map($dayTssOf, $byDayW))) ?> TSS</span>
           </div>
+          <?php $mWsKey = $weekStart->format('Y-m-d'); $mCurPhase = $calPhases[$mWsKey] ?? ''; ?>
+          <div class="mb-3 flex items-center gap-1.5">
+            <span class="cal-phase-dot size-2 shrink-0 rounded-full <?= $calPhaseDot[$mCurPhase] ?? 'bg-muted-foreground/30' ?>" data-week="<?= $mWsKey ?>"></span>
+            <select class="cal-phase-sel w-full min-w-0 rounded-md border bg-background px-1.5 py-1 text-xs font-semibold text-foreground" data-week="<?= $mWsKey ?>" onchange="calSetPhase(this)" title="<?= h(t('Phase d’entraînement de la semaine')) ?>">
+              <?php foreach ($calPhaseList as $pk => $pl): ?><option value="<?= h($pk) ?>" <?= $pk === $mCurPhase ? 'selected' : '' ?>><?= h($pl) ?></option><?php endforeach; ?>
+            </select>
+          </div>
           <?php
           $wt = ['dur' => 0, 'ride' => 0.0, 'rideT' => 0, 'run' => 0.0, 'runT' => 0, 'swim' => 0.0];
           foreach ($byDayW as $dd) foreach ($dd['acts'] ?? [] as $ac) {
@@ -4285,11 +6613,21 @@ if ($p === 'calendar') {
               elseif ($ac['sport'] === 'swim') $wt['swim'] += (float)($ac['distance'] ?? 0);
           }
           ?>
+          <?php
+          $pmWEnd = $weekEnd->format('Y-m-d') > $today ? $today : $weekEnd->format('Y-m-d');
+          $pmWRow = $pmAll[$pmWEnd] ?? null;
+          $wTssPlan = 0.0;
+          foreach ($byDayW as $dd) foreach ($dd['planned'] ?? [] as $pl) $wTssPlan += (float)($pl['tss'] ?? 0);
+          ?>
           <div class="grid grid-cols-2 gap-3 text-sm">
             <div><p class="text-xs text-muted-foreground">Volume total</p><p class="font-bold tabular-nums"><?= fmt_dur($wt['dur']) ?></p></div>
-            <?php if ($wt['ride'] > 0): ?><div class="text-sky-600 dark:text-sky-400"><p class="text-xs opacity-80">🚴 Vélo</p><p class="font-semibold tabular-nums"><?= round($wt['ride'] / 1000, 1) ?> km (<?= fmt_dur($wt['rideT']) ?>)</p></div><?php endif; ?>
-            <?php if ($wt['run'] > 0): ?><div class="text-emerald-600 dark:text-emerald-400"><p class="text-xs opacity-80">🏃 Course</p><p class="font-semibold tabular-nums"><?= round($wt['run'] / 1000, 1) ?> km (<?= fmt_dur($wt['runT']) ?>)</p></div><?php endif; ?>
-            <?php if ($wt['swim'] > 0): ?><div class="text-cyan-600 dark:text-cyan-400"><p class="text-xs opacity-80">🏊 Natation</p><p class="font-semibold tabular-nums"><?= round($wt['swim']) ?> m</p></div><?php endif; ?>
+            <?php if ($pmWRow): ?>
+            <div><p class="text-xs text-muted-foreground">Forme / Fraîcheur (PMC)</p><p class="font-bold tabular-nums"><?= n($pmWRow['ctl'], 1) ?> · <?= sprintf('%+.0f', $pmWRow['tsb']) ?></p></div>
+            <?php endif; ?>
+            <?php if ($wTssPlan > 0): ?><div><p class="text-xs text-muted-foreground">Charge planifiée</p><p class="font-semibold text-sky-600 dark:text-sky-400 tabular-nums"><?= round($wTssPlan) ?> TSS</p></div><?php endif; ?>
+            <?php if ($wt['ride'] > 0): ?><div class="text-sky-600 dark:text-sky-400"><p class="text-xs opacity-80"><?= ico('bike') ?> Vélo</p><p class="font-semibold tabular-nums"><?= round($wt['ride'] / 1000, 1) ?> km (<?= fmt_dur($wt['rideT']) ?>)</p></div><?php endif; ?>
+            <?php if ($wt['run'] > 0): ?><div class="text-emerald-600 dark:text-emerald-400"><p class="text-xs opacity-80"><?= ico('run') ?> Course</p><p class="font-semibold tabular-nums"><?= round($wt['run'] / 1000, 1) ?> km (<?= fmt_dur($wt['runT']) ?>)</p></div><?php endif; ?>
+            <?php if ($wt['swim'] > 0): ?><div class="text-cyan-600 dark:text-cyan-400"><p class="text-xs opacity-80"><?= ico('swim') ?> Natation</p><p class="font-semibold tabular-nums"><?= round($wt['swim']) ?> m</p></div><?php endif; ?>
           </div>
         </div>
       </div>
@@ -4318,12 +6656,17 @@ if ($p === 'calendar') {
                   elseif ($ac['sport'] === 'swim') $weekDistSwim += (float)($ac['distance'] ?? 0);
               }
               $weekNum = $wActs[0]['date'] ? date('W', strtotime($wActs[0]['date'])) : '';
+              /* rail résumé : charge planifiée + PMC en fin de semaine (aujourd'hui si semaine en cours) */
+              $weekTssPlan = 0.0;
+              foreach ($wActs as $wd) foreach ($wd['data']['planned'] ?? [] as $pl) $weekTssPlan += (float)($pl['tss'] ?? 0);
+              $pmEndDay = $wActs[6]['date'] > $today ? $today : $wActs[6]['date'];
+              $pmRow = $pmAll[$pmEndDay] ?? null;
           ?>
           <div class="grid grid-cols-8 divide-x divide-border border-b last:border-b-0">
             <?php foreach ($wActs as $wd):
                 $dayData = $wd['data'];
             ?>
-              <div class="p-2.5 flex flex-col justify-between min-h-[180px] <?= $wd['is_today'] ? 'bg-primary/5 ring-1 ring-primary/60 ring-inset' : ($wd['in_month'] ? 'hover:bg-muted/15' : 'bg-muted/20 opacity-50') ?> transition relative group">
+              <div class="p-2.5 flex flex-col justify-between min-h-[180px] <?= $wd['is_today'] ? 'bg-primary/5 ring-1 ring-primary/60 ring-inset' : ($wd['in_month'] ? 'hover:bg-muted/15' : 'bg-muted/20 opacity-50') ?> transition relative group cal-drop" data-date="<?= $wd['date'] ?>">
                 <div class="flex items-center justify-between mb-2">
                   <span class="<?= $wd['is_today'] ? 'grid place-items-center size-7 rounded-full bg-primary text-primary-foreground' : '' ?> text-sm font-bold tabular-nums"><?= $wd['day_num'] ?></span>
                   <div class="flex items-center gap-1.5">
@@ -4335,6 +6678,8 @@ if ($p === 'calendar') {
                 <?php if (!empty($dayData['well'])) echo $renderWell($dayData['well']); ?>
 
                 <div class="flex-1 space-y-2 overflow-y-auto max-h-[320px]">
+                  <?php foreach ($raceByDay[$wd['date']] ?? [] as $rr) echo $renderRace($rr); ?>
+                  <?php foreach ($noteByDay[$wd['date']] ?? [] as $nt) echo $renderNote($nt); ?>
                   <?php foreach ($dayData['planned'] ?? [] as $pl) echo $renderPlan($pl, false); ?>
                   <?php foreach ($dayData['acts'] ?? [] as $ac) echo $renderChip($ac, false); ?>
                 </div>
@@ -4347,12 +6692,27 @@ if ($p === 'calendar') {
                   <span class="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Sem. <?= $weekNum ?></span>
                   <span class="text-base font-black text-primary tabular-nums"><?= round($weekTss) ?></span>
                 </div>
+                <?php $wsKey = $wActs[0]['date']; $curPhase = $calPhases[$wsKey] ?? ''; ?>
+                <div class="mb-2 flex items-center gap-1.5">
+                  <span class="cal-phase-dot size-2 shrink-0 rounded-full <?= $calPhaseDot[$curPhase] ?? 'bg-muted-foreground/30' ?>" data-week="<?= $wsKey ?>"></span>
+                  <select class="cal-phase-sel w-full min-w-0 rounded-md border bg-background px-1 py-0.5 text-[11px] font-semibold text-foreground" data-week="<?= $wsKey ?>" onchange="calSetPhase(this)" title="<?= h(t('Phase d’entraînement de la semaine')) ?>">
+                    <?php foreach ($calPhaseList as $pk => $pl): ?><option value="<?= h($pk) ?>" <?= $pk === $curPhase ? 'selected' : '' ?>><?= h($pl) ?></option><?php endforeach; ?>
+                  </select>
+                </div>
                 <div class="space-y-2 text-xs">
                   <div class="flex items-center justify-between gap-1"><span class="text-muted-foreground">Volume</span><span class="font-bold tabular-nums"><?= fmt_dur($weekDuration) ?></span></div>
-                  <?php if ($weekDistRide > 0): ?><div class="flex items-center justify-between gap-1 text-sky-600 dark:text-sky-400"><span>🚴</span><span class="font-semibold tabular-nums"><?= round($weekDistRide / 1000, 1) ?> km</span></div><?php endif; ?>
-                  <?php if ($weekDistRun > 0): ?><div class="flex items-center justify-between gap-1 text-emerald-600 dark:text-emerald-400"><span>🏃</span><span class="font-semibold tabular-nums"><?= round($weekDistRun / 1000, 1) ?> km</span></div><?php endif; ?>
-                  <?php if ($weekDistSwim > 0): ?><div class="flex items-center justify-between gap-1 text-cyan-600 dark:text-cyan-400"><span>🏊</span><span class="font-semibold tabular-nums"><?= round($weekDistSwim) ?> m</span></div><?php endif; ?>
+                  <?php if ($weekTssPlan > 0): ?><div class="flex items-center justify-between gap-1"><span class="text-muted-foreground">Prévu</span><span class="font-semibold text-sky-600 dark:text-sky-400 tabular-nums"><?= round($weekTssPlan) ?> TSS</span></div><?php endif; ?>
+                  <?php if ($weekDistRide > 0): ?><div class="flex items-center justify-between gap-1 text-sky-600 dark:text-sky-400"><span><?= ico('bike') ?></span><span class="font-semibold tabular-nums"><?= round($weekDistRide / 1000, 1) ?> km</span></div><?php endif; ?>
+                  <?php if ($weekDistRun > 0): ?><div class="flex items-center justify-between gap-1 text-emerald-600 dark:text-emerald-400"><span><?= ico('run') ?></span><span class="font-semibold tabular-nums"><?= round($weekDistRun / 1000, 1) ?> km</span></div><?php endif; ?>
+                  <?php if ($weekDistSwim > 0): ?><div class="flex items-center justify-between gap-1 text-cyan-600 dark:text-cyan-400"><span><?= ico('swim') ?></span><span class="font-semibold tabular-nums"><?= round($weekDistSwim) ?> m</span></div><?php endif; ?>
                 </div>
+                <?php if ($pmRow): ?>
+                <div class="mt-2 grid grid-cols-3 gap-1 border-t border-border/60 pt-2 text-center">
+                  <div><p class="text-[10px] text-muted-foreground">Forme</p><p class="font-bold tabular-nums"><?= n($pmRow['ctl'], 1) ?></p></div>
+                  <div><p class="text-[10px] text-muted-foreground">Fatigue</p><p class="font-bold tabular-nums"><?= n($pmRow['atl'], 1) ?></p></div>
+                  <div><p class="text-[10px] text-muted-foreground">Fraîcheur</p><p class="font-bold tabular-nums <?= $pmRow['tsb'] > 5 ? 'text-emerald-600 dark:text-emerald-400' : ($pmRow['tsb'] < -30 ? 'text-red-600 dark:text-red-400' : '') ?>"><?= sprintf('%+.0f', $pmRow['tsb']) ?></p></div>
+                </div>
+                <?php endif; ?>
               </div>
               <div class="mt-3 pt-2.5 border-t border-border/60">
                 <div class="text-[11px] text-muted-foreground flex justify-between"><span>Charge</span><span class="font-medium"><?= $weekTss > 400 ? 'Élevée' : ($weekTss > 250 ? 'Modérée' : 'Récup') ?></span></div>
@@ -4364,6 +6724,394 @@ if ($p === 'calendar') {
         </div>
       </div>
     </div>
+
+    <?php /* ===================== Drag & drop (souris + tactile) ===================== */ ?>
+    <style>
+      .cal-drop-active { outline: 2px dashed var(--primary); outline-offset: -3px; }
+      .cal-cat-active { outline: 2px dashed var(--primary); outline-offset: -3px; background: color-mix(in srgb, var(--primary) 8%, transparent); }
+      .cal-move-target { outline: 2px dashed var(--primary); outline-offset: -3px; cursor: pointer; }
+      .draggable-plan, .draggable-wo { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+      #calDnDGhost { position: fixed; z-index: 9999; pointer-events: none; opacity: .92; transform: rotate(2deg); box-shadow: 0 12px 30px rgba(0,0,0,.28); }
+      #calMoveBar { animation: calMoveIn .15s ease-out; }
+      @keyframes calMoveIn { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+    </style>
+    <script>
+    (() => {
+      const st = { el: null, type: '', id: 0, ghost: null, active: false, sx: 0, sy: 0, timer: null, touch: false, over: null, overFolder: null, moved: false };
+      const drops = () => document.querySelectorAll('.cal-drop');
+      async function send(action, params) {
+        const r = await fetch('sync.php', { method: 'POST', body: new URLSearchParams({ action, ...params }) });
+        let j = null; try { j = await r.json(); } catch (e) {}
+        if (!r.ok || !j || !j.ok) { alert('Déplacement impossible : ' + ((j && j.error) || ('HTTP ' + r.status))); return false; }
+        if (j.push && j.push.length) {                       /* envoi auto intervals.icu / Garmin */
+          const ok = j.push.filter(x => x.ok).map(x => '✓ ' + x.target);
+          const ko = j.push.filter(x => !x.ok).map(x => '✗ ' + x.target + ' : ' + (x.error || '?'));
+          try { NOTIF_NS.toast({ level: ko.length ? 'warn' : 'good', title: 'Séance planifiée', body: ok.concat(ko).join(' · ') }); } catch (e) {}
+        }
+        location.reload(); return true;
+      }
+      function begin(x, y) {
+        if (st.active || !st.el) return;
+        st.active = true; window.__calJustDragged = true;
+        const r = st.el.getBoundingClientRect();
+        const g = st.el.cloneNode(true);
+        g.id = 'calDnDGhost';
+        g.style.cssText += ';width:' + Math.max(90, Math.min(r.width, 240)) + 'px;top:' + (y - 18) + 'px;left:' + (x - 90) + 'px';
+        document.body.appendChild(g);
+        st.ghost = g;
+        st.el.style.opacity = '.35';
+        drops().forEach(c => { if (!c.contains(st.el)) c.classList.add('cal-drop-active'); });
+        /* dossiers de rubriques de la banque : cibles si on glisse une séance de la bibliothèque */
+        if (st.type === 'wo') {
+          document.querySelectorAll('.bank-folder').forEach(f => { if (!f.contains(st.el)) f.classList.add('cal-cat-active'); });
+        }
+        if (window.bankDim) window.bankDim(true);   // estompe le drawer banque s'il est ouvert (laisse voir les jours)
+      }
+      function end(cancelled) {
+        if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+        if (st.ghost) { st.ghost.remove(); st.ghost = null; }
+        if (st.el) st.el.style.opacity = '';
+        document.querySelectorAll('.cal-drop-active').forEach(c => c.classList.remove('cal-drop-active'));
+        document.querySelectorAll('.cal-cat-active').forEach(c => c.classList.remove('cal-cat-active'));
+        if (window.bankDim) window.bankDim(false);
+        const cell = cancelled ? null : st.over;
+        const folder = cancelled ? null : st.overFolder;
+        const wasActive = st.active, type = st.type, id = st.id;
+        st.active = false; st.el = null; st.over = null; st.overFolder = null;
+        if (folder && wasActive && type === 'wo' && id) {       /* déposé sur un dossier de rubrique */
+          const cat = folder.dataset.cat || '';
+          if (!folder.querySelector('.draggable-wo[data-wo-id="' + id + '"]')) {
+            send('wo_cat_move', { id, category: cat });
+            setTimeout(() => { window.__calJustDragged = false; }, 300);
+            return;
+          }
+        }
+        if (cell && wasActive && id) {
+          const date = cell.dataset.date || '';
+          if (date && type === 'plan') { send('plan_move', { id, date }); setTimeout(() => { window.__calJustDragged = false; }, 300); return; }
+          if (date && type === 'wo')   { send('plan_from_workout', { workout_id: id, date }); setTimeout(() => { window.__calJustDragged = false; }, 300); return; }
+        }
+        if (wasActive) setTimeout(() => { window.__calJustDragged = false; }, 200); else window.__calJustDragged = false;
+      }
+
+      /* ---- Mode "jour cible" (secours mobile / précision) : tap sur Déplacer puis tap sur le jour ---- */
+      let move = null;   // {type, id, title}
+      const bar = document.createElement('div');
+      bar.id = 'calMoveBar';
+      bar.className = 'hidden fixed bottom-3 left-1/2 -translate-x-1/2 z-50 flex-wrap items-center gap-3 rounded-full border bg-popover px-4 py-2 shadow-lg';
+      bar.style.display = 'none';
+      bar.innerHTML = '<span id="calMoveTxt" class="text-sm font-medium"></span>' +
+                      '<button type="button" id="calMoveCancel" class="border rounded-full px-3 py-1 text-xs hover:bg-muted">Annuler</button>';
+      document.body.appendChild(bar);
+      document.addEventListener('click', e => {
+        if (e.target.closest && e.target.closest('#calMoveCancel')) { calEndMove(); return; }
+        if (!move) return;
+        const cell = e.target.closest ? e.target.closest('.cal-drop') : null;
+        if (cell) {
+          e.preventDefault(); e.stopPropagation();
+          const date = cell.dataset.date || '';
+          const m = move; calEndMove();
+          if (date && m) {
+            if (m.type === 'plan') send('plan_move', { id: m.id, date });
+            else send('plan_from_workout', { workout_id: m.id, date });
+          }
+          return;
+        }
+        if (!e.target.closest || !e.target.closest('.draggable-plan, .draggable-wo')) calEndMove();  // tap ailleurs = annule
+      });
+      window.calStartMove = function (type, id, title) {
+        if (st.active) return;
+        if (window.calCloseBank) window.calCloseBank();   // mode "jour cible" : referme le drawer pour voir les jours
+        move = { type, id, title: title || '' };
+        const txt = document.getElementById('calMoveTxt');
+        if (txt) txt.textContent = (type === 'wo' ? 'Touche le jour où planifier' : 'Touche le jour de destination') + ' : ' + (title || '') + ' (Annuler en touchant ailleurs)';
+        bar.classList.remove('hidden'); bar.style.display = 'flex';
+        document.querySelectorAll('.cal-drop').forEach(c => c.classList.add('cal-move-target'));
+      };
+      function calEndMove() {
+        move = null;
+        bar.classList.add('hidden'); bar.style.display = 'none';
+        document.querySelectorAll('.cal-move-target').forEach(c => c.classList.remove('cal-move-target'));
+      }
+      document.addEventListener('pointerdown', e => {
+        if (e.button !== undefined && e.button > 0) return;
+        const src = e.target.closest ? e.target.closest('.draggable-plan, .draggable-wo') : null;
+        if (!src || (e.target.closest && e.target.closest('button, a, form, select, input, textarea'))) return;
+        st.el = src; st.type = src.classList.contains('draggable-wo') ? 'wo' : 'plan';
+        st.id = st.type === 'wo' ? (src.dataset.woId || '') : (src.dataset.planId || '');
+        st.sx = e.clientX; st.sy = e.clientY; st.touch = (e.pointerType === 'touch'); st.moved = false;
+        if (st.touch) st.timer = setTimeout(() => { st.timer = null; if (!st.moved) begin(st.sx, st.sy); }, 300);
+      });
+      document.addEventListener('pointermove', e => {
+        if (!st.el) return;
+        const dx = e.clientX - st.sx, dy = e.clientY - st.sy;
+        if (!st.active) {
+          if (Math.hypot(dx, dy) > 8) st.moved = true;            // scroll ou mouvement : on annule le long-press
+          if (st.touch || Math.hypot(dx, dy) < 4) return;
+          begin(e.clientX, e.clientY); return;
+        }
+        e.preventDefault();
+        st.ghost.style.left = (e.clientX - st.ghost.offsetWidth / 2) + 'px';
+        st.ghost.style.top = (e.clientY - 20) + 'px';
+        const hit = document.elementFromPoint(e.clientX, e.clientY);
+        const cell = hit && hit.closest ? hit.closest('.cal-drop') : null;
+        const fold = (!cell && hit && hit.closest) ? hit.closest('.bank-folder') : null;
+        if (st.over && st.over !== cell) st.over.classList.remove('cal-drop-active');
+        st.over = cell;
+        if (cell) cell.classList.add('cal-drop-active');
+        if (st.overFolder && st.overFolder !== fold) st.overFolder.classList.remove('cal-cat-active');
+        st.overFolder = fold;
+        if (fold) fold.classList.add('cal-cat-active');
+      }, { passive: false });
+      document.addEventListener('touchmove', e => { if (st.active) e.preventDefault(); }, { passive: false });
+      document.addEventListener('pointerup', e => { if (st.el) end(false); });
+      document.addEventListener('pointercancel', e => { if (st.el) end(true); });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && st.el) end(true); });
+    })();
+    </script>
+    <script>
+    /* ===== Graphique de charge (mois affiché) + drawer banque + phase d'entraînement par semaine ===== */
+    (function () {
+      const el = document.getElementById('calLoad');
+      if (!el || !window.Chart) return;
+      const RANGES = {
+        week: <?= json_encode($loadWeek) ?>,
+        month: <?= json_encode($loadMonth) ?>,
+        half: <?= json_encode($loadHalf) ?>,
+      };
+      const css = getComputedStyle(document.documentElement);
+      const txt = css.getPropertyValue('--muted-foreground').trim() || '#71717a';
+      const ds = r => [
+        { type: 'line', label: 'CTL', data: r.ctl, borderColor: '#8b5cf6', borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, cubicInterpolationMode: 'monotone', spanGaps: true, order: 1, stack: 'ctl' },
+        { label: 'TSS réalisé', data: r.real, backgroundColor: '#0ea5e9', borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 3, stack: 'tss' },
+        { label: 'TSS prévu', data: r.plan, backgroundColor: 'rgba(14,165,233,.25)', borderColor: 'rgba(14,165,233,.55)', borderWidth: 1, borderRadius: 2, categoryPercentage: 0.75, barPercentage: 0.9, order: 4, stack: 'tss' },
+      ];
+      /* Bandes de fond par semaine : teinte de la phase d'entraînement (7 index par bande, dessinées sous les données) */
+      const phaseBgPlugin = {
+        id: 'phaseBg',
+        beforeDatasetsDraw(chart) {
+          const bands = chart.options.plugins && chart.options.plugins.phaseBg && chart.options.plugins.phaseBg.bands;
+          if (!bands || !bands.length) return;
+          const area = chart.chartArea, x = chart.scales && chart.scales.x;
+          if (!area || !x) return;
+          const n = chart.data.labels.length; if (!n) return;
+          const per = (area.right - area.left) / n;
+          const ctx = chart.ctx;
+          ctx.save();
+          bands.forEach((c, k) => {
+            if (!c) return;
+            const i0 = 7 * k; if (i0 >= n) return;
+            const i1 = Math.min(n, i0 + 7);
+            ctx.fillStyle = c;
+            ctx.fillRect(area.left + i0 * per, area.top, (i1 - i0) * per, area.bottom - area.top);
+          });
+          ctx.restore();
+        },
+      };
+      let chart = null;
+      function build(key) {
+        const r = RANGES[key] || RANGES.month;
+        if (chart) { chart.data = { labels: r.labels, datasets: ds(r) }; chart.options.plugins.phaseBg = { bands: r.bands || [] }; chart.update(); return; }
+        chart = new Chart(el, {
+          type: 'bar',
+          plugins: [phaseBgPlugin],
+          data: { labels: r.labels, datasets: ds(r) },
+          options: {
+            maintainAspectRatio: false, animation: false,
+            interaction: { mode: 'index', intersect: false },
+            scales: {
+              x: { stacked: true, grid: { display: false }, border: { display: false }, ticks: { color: txt, font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 14 } },
+              y: { stacked: true, beginAtZero: true, grid: { display: false }, border: { display: false }, ticks: { color: txt, font: { size: 10 }, maxTicksLimit: 6 } },
+            },
+            plugins: {
+              phaseBg: { bands: r.bands || [] },
+              legend: { display: false },
+              tooltip: { callbacks: { label: c => ' ' + c.dataset.label + ' : ' + (c.parsed.y === null || c.parsed.y === undefined ? '–' : c.parsed.y) } },
+            },
+          },
+        });
+      }
+      function mark(key) {
+        document.querySelectorAll('#calLoadRange button').forEach(b => {
+          if (b.dataset.range === key) b.removeAttribute('data-variant'); else b.dataset.variant = 'outline';
+        });
+      }
+      document.querySelectorAll('#calLoadRange button').forEach(b => b.addEventListener('click', () => {
+        const key = b.dataset.range;
+        if (!RANGES[key]) return;
+        try { localStorage.calLoadRange = key; } catch (e) {}
+        build(key); mark(key);
+      }));
+      let init = 'half';
+      try { init = localStorage.calLoadRange || 'half'; } catch (e) {}
+      if (!RANGES[init]) init = 'half';
+      build(init); mark(init);
+    })();
+
+    /* ===== Popup "Donnée de santé" d'un jour du calendrier ===== */
+    const HEALTH_ICONS = { moon: '<?= ico('moon') ?>', heart: '<?= ico('heart') ?>', pulse: '<?= ico('pulse') ?>', scale: '<?= ico('scale') ?>', gauge: '<?= ico('gauge') ?>', battery: '<?= ico('battery') ?>', alert: '<?= ico('alert') ?>', bolt: '<?= ico('bolt') ?>', pen: '<?= ico('pen') ?>' };
+    const HEALTH_DATA = <?= json_encode($healthByDay) ?>;
+    function openHealthModal(dateStr) {
+      const d = document.getElementById('modal-health'); if (!d) return;
+      const w = HEALTH_DATA[dateStr] || null;
+      const t = document.getElementById('healthDate');
+      if (t) { try { t.textContent = new Date(dateStr + 'T00:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { t.textContent = dateStr; } }
+      const b = document.getElementById('healthBody');
+      if (b) {
+        if (!w) {
+          b.innerHTML = '<p class="col-span-2 py-4 text-center text-sm text-muted-foreground"><?= t('Aucune donnée de santé pour ce jour.') ?></p>';
+        } else {
+          const has = v => v !== null && v !== undefined && v !== '';
+          const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+          const items = [
+            [HEALTH_ICONS.moon, 'Sommeil', has(w.sleep_sec) ? String(Math.round(w.sleep_sec / 360) / 10).replace('.', ',') + ' h' + (has(w.sleep_score) ? ' · score ' + Math.round(w.sleep_score) : '') : null],
+            [HEALTH_ICONS.pulse, 'FC repos', has(w.resting_hr) ? Math.round(w.resting_hr) + ' bpm' : null],
+            [HEALTH_ICONS.heart, 'HRV', has(w.hrv) ? Math.round(w.hrv) + ' ms' : null],
+            [HEALTH_ICONS.scale, 'Poids', has(w.weight) ? String(Math.round(w.weight * 10) / 10).replace('.', ',') + ' kg' : null],
+            [HEALTH_ICONS.gauge, 'Readiness', has(w.readiness) ? Math.round(w.readiness) + '/100' : null],
+            [HEALTH_ICONS.battery, 'Fatigue', has(w.fatigue) ? w.fatigue + '/5' : null],
+            [HEALTH_ICONS.alert, 'Stress', has(w.stress) ? w.stress + '/5' : null],
+            [HEALTH_ICONS.bolt, 'Courbatures', has(w.soreness) ? w.soreness + '/4' : null],
+          ];
+          let html = '';
+          items.forEach(it => {
+            if (it[2] === null) return;
+            html += '<div class="rounded-lg border p-2.5"><p class="flex items-center gap-1 text-[11px] text-muted-foreground">' + it[0] + ' ' + it[1] + '</p><p class="mt-0.5 font-bold tabular-nums">' + it[2] + '</p></div>';
+          });
+          if (w.comments) html += '<div class="col-span-2 rounded-lg border p-2.5"><p class="flex items-center gap-1 text-[11px] text-muted-foreground">' + HEALTH_ICONS.pen + ' Sensations / Notes</p><p class="mt-0.5 text-sm">' + esc(w.comments) + '</p></div>';
+          if (!html) html = '<p class="col-span-2 py-4 text-center text-sm text-muted-foreground"><?= t('Aucune donnée de santé pour ce jour.') ?></p>';
+          b.innerHTML = html;
+        }
+      }
+      d.showModal();
+    }
+
+    function calOpenBank() {
+      const d = document.getElementById('bankDrawer'); if (!d) return;
+      d.classList.remove('translate-x-full');
+      const b = document.getElementById('bankBackdrop'); if (b) b.classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+      const s = document.getElementById('bankSearch'); if (s) setTimeout(() => s.focus(), 220);
+    }
+    function calCloseBank() {
+      const d = document.getElementById('bankDrawer'); if (!d) return;
+      d.classList.add('translate-x-full');
+      const b = document.getElementById('bankBackdrop'); if (b) b.classList.add('hidden');
+      document.body.style.overflow = '';
+    }
+    /* Pendant un drag depuis le drawer : on l'estompe et on masque le backdrop pour que
+       elementFromPoint atteigne les cases du calendrier en dessous (mobile comme desktop). */
+    function bankDim(on) {
+      const d = document.getElementById('bankDrawer'); if (!d) return;
+      d.classList.toggle('opacity-40', on);
+      d.classList.toggle('pointer-events-none', on);
+      const b = document.getElementById('bankBackdrop');
+      if (b) b.classList.toggle('hidden', on || d.classList.contains('translate-x-full'));
+    }
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') calCloseBank(); });
+
+    const CAL_PHASE_DOT = <?= json_encode($calPhaseDot) ?>;
+    async function calSetPhase(sel) {
+      const wk = sel.dataset.week || '', ph = sel.value || '';
+      try {
+        const r = await fetch('sync.php', { method: 'POST', body: new URLSearchParams({ action: 'week_phase_set', week: wk, phase: ph }) });
+        let j = null; try { j = await r.json(); } catch (e) {}
+        if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+        document.querySelectorAll('.cal-phase-dot[data-week="' + wk + '"]').forEach(d => {
+          d.className = 'cal-phase-dot size-2 shrink-0 rounded-full ' + (CAL_PHASE_DOT[ph] || CAL_PHASE_DOT['']);
+        });
+      } catch (e) {
+        alert('Phase non enregistrée : ' + e.message);
+        location.reload();
+      }
+    }
+    </script>
+    <script>
+    /* ===== Banque de séances : recherche live, rubriques (+/suppression/déplacement/renommage) ===== */
+    async function togglePlanRace(id, v) {
+      try { await call('plan_race', { id, val: v }); location.reload(); } catch (e) { alert(e.message); }
+    }
+    /* ===== Séance faite sans montre : saisie manuelle durée/TSS/notes ===== */
+    function planDoneOpen(planId, durMin, tss, title) {
+      document.getElementById('pdPlanId').value = planId;
+      document.getElementById('pdDuration').value = durMin || '';
+      document.getElementById('pdTss').value = tss || '';
+      document.getElementById('pdNotes').value = '';
+      document.getElementById('pdTitle').textContent = title || '';
+      document.getElementById('modal-plandone').showModal();
+    }
+    document.getElementById('pdForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const b = document.getElementById('pdSubmit');
+      b.disabled = true;
+      try {
+        await call('plan_done', {
+          plan_id: document.getElementById('pdPlanId').value,
+          duration: document.getElementById('pdDuration').value,
+          tss: document.getElementById('pdTss').value,
+          notes: document.getElementById('pdNotes').value,
+        });
+        location.reload();
+      } catch (e) { alert(e.message); b.disabled = false; }
+    });
+    async function bankRenameCat(btn) {
+      const cat = btn.dataset.cat || '';
+      const name = prompt('Nouveau nom de la rubrique :', cat);
+      if (name === null) return;
+      const nn = name.trim();
+      if (!nn || nn === cat) return;
+      try { await call('wo_cat_rename', { name: cat, new: nn }); location.reload(); } catch (e) { alert(e.message); }
+    }
+    async function bankMove(id, btn) {
+      const dd = btn.closest('details[data-movemenu]'); if (dd) dd.open = false;
+      let cat = btn.dataset.cat || '';
+      if (cat === '__new__') {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); } catch (e) { alert(e.message); return; }
+        cat = name.trim();
+      }
+      try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e) { alert(e.message); }
+    }
+    (function () {
+      const newBtn = document.getElementById('bankNewCat');
+      newBtn && newBtn.addEventListener('click', async () => {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); location.reload(); } catch (e) { alert(e.message); }
+      });
+      document.querySelectorAll('.bank-renamecat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        bankRenameCat(b);
+      }));
+      document.querySelectorAll('.bank-delcat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        const cat = b.dataset.cat || '';
+        if (!confirm('Supprimer la rubrique « ' + cat + ' » ? Les séances redeviennent sans rubrique.')) return;
+        try { await call('wo_cat_del', { name: cat }); location.reload(); } catch (e2) { alert(e2.message); }
+      }));
+      const inp = document.getElementById('bankSearch');
+      inp && inp.addEventListener('input', () => {
+        const q = inp.value.trim().toLowerCase();
+        let anyVisible = false;
+        document.querySelectorAll('#bankTree .bank-folder').forEach(f => {
+          let vis = 0;
+          f.querySelectorAll('[data-search]').forEach(it => {
+            const hit = !q || (it.dataset.search || '').indexOf(q) !== -1;
+            it.classList.toggle('hidden', !hit);
+            if (hit) vis++;
+          });
+          if (q !== '') f.open = vis > 0;                 // recherche : dossiers ouverts automatiquement
+          f.classList.toggle('hidden', vis === 0);
+          if (vis > 0) anyVisible = true;
+          const cnt = f.querySelector('.bank-count');
+          if (cnt && q !== '') cnt.textContent = '(' + vis + ')';
+        });
+        const empty = document.getElementById('bankEmpty');
+        if (empty) empty.classList.toggle('hidden', anyVisible);
+      });
+    })();
+    </script>
     <?php foot(); exit;
 }
 
@@ -4372,7 +7120,7 @@ if ($p === 'calendar') {
    ======================================================== */
 /* ================= ENTRAÎNEMENTS (Workout Builder) ================= */
 if ($p === 'workouts') {
-    head('Entraînements', 'workouts');
+    head(t('Entraînements'), 'workouts');
     $woId = (int)($_GET['id'] ?? 0); $planId = (int)($_GET['plan'] ?? 0);
     $woData = null; $planDate = null; $notice = '';
     if ($woId) {
@@ -4386,7 +7134,8 @@ if ($p === 'workouts') {
             $planDate = $r['date']; $notice = 'Copie de la séance planifiée du ' . $r['date'] . ' : modifiez-la puis enregistrez-la ou planifiez-la à nouveau.';
         } else $notice = 'Cette séance planifiée n’a pas de structure (créée depuis le calendrier).';
     }
-    $lib = $pdo->query('SELECT id, name, sport, mode, profile, duration, tss, if_ FROM workouts ORDER BY updated_at DESC')->fetchAll();
+    $lib = $pdo->query('SELECT id, name, sport, mode, profile, duration, tss, if_, category FROM workouts ORDER BY updated_at DESC')->fetchAll();
+    $libCats = wo_cat_list();
     $woCfg = ['ftp' => (float)cfg('ftp', 250), 'hasFtp' => (bool)cfg('ftp'), 'lthr' => (float)cfg('lthr', 170), 'hasLthr' => (bool)cfg('lthr'),
               'rest' => (float)cfg('rest_hr', 55), 'today' => date('Y-m-d'), 'planDate' => $planDate, 'workout' => $woData];
     ?>
@@ -4398,13 +7147,16 @@ if ($p === 'workouts') {
       <div class="flex flex-wrap items-center gap-2">
         <select id="woTemplates" class="select h-8 w-56 text-sm" aria-label="Modèles"></select>
         <button type="button" id="woNew" class="btn" data-variant="outline" data-size="sm">Nouveau</button>
-        <button type="button" id="woSave" class="btn" data-size="sm">💾 Enregistrer</button>
-        <button type="button" id="woPlanBtn" class="btn" data-variant="outline" data-size="sm">📅 Planifier</button>
-        <button type="button" id="woExportBtn" class="btn" data-variant="outline" data-size="sm">⬇ Exporter</button>
+        <button type="button" id="woSave" class="btn" data-size="sm"><?= ico('save') ?> Enregistrer</button>
+        <button type="button" id="woPlanBtn" class="btn" data-variant="outline" data-size="sm"><?= ico('calendar') ?> Planifier</button>
+        <button type="button" id="woExportBtn" class="btn" data-variant="outline" data-size="sm"><?= ico('download') ?> Exporter</button>
+        <button type="button" id="woImportBtn" class="btn" data-variant="outline" data-size="sm" title="Importer des séances au format JSON intervals.icu (plusieurs fichiers possibles)"><?= ico('upload') ?> Importer JSON</button>
+        <input type="file" id="woImportFile" accept=".json,application/json" multiple class="hidden">
       </div>
     </div>
 
     <?php if (isset($_GET['saved'])): ?><div class="alert"><h2>Séance enregistrée dans la bibliothèque</h2></div><?php endif; ?>
+    <?php if (isset($_GET['imported'])): ?><div class="alert"><h2><?= (int)$_GET['imported'] ?> séance(s) importée(s) dans la bibliothèque</h2><p class="text-xs text-muted-foreground">Vérifiez durée, TSS et zones dans le builder — valeurs estimées à l'import.</p></div><?php endif; ?>
     <?php if ($notice): ?><div class="alert"><h2><?= h($notice) ?></h2></div><?php endif; ?>
 
     <div class="grid gap-6 lg:grid-cols-5">
@@ -4414,12 +7166,12 @@ if ($p === 'workouts') {
           <section class="space-y-3 p-4">
             <div class="grid grid-cols-3 gap-3">
               <div class="col-span-2"><label class="text-xs font-medium">Nom</label><input id="woName" class="input text-sm" maxlength="80" placeholder="Ex : Sweet Spot 3×15"></div>
-              <div><label class="text-xs font-medium">Discipline</label><select id="woSport" class="select text-sm"><option value="ride">🚴 Vélo</option><option value="run">🏃 Course</option></select></div>
+              <div><label class="text-xs font-medium">Discipline</label><select id="woSport" class="select text-sm"><option value="ride">Vélo</option><option value="run">Course</option></select></div>
             </div>
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div class="flex items-center gap-1" role="group" aria-label="Mode de cible">
-                <button type="button" class="btn" data-size="sm" data-mode="power">⚡ Puissance</button>
-                <button type="button" class="btn" data-size="sm" data-mode="hr" data-variant="outline">❤️ Fréquence cardiaque</button>
+                <button type="button" class="btn" data-size="sm" data-mode="power"><?= ico('bolt') ?> Puissance</button>
+                <button type="button" class="btn" data-size="sm" data-mode="hr" data-variant="outline"><?= ico('heart') ?> Fréquence cardiaque</button>
               </div>
               <div class="flex items-center gap-1" role="group" aria-label="Unité">
                 <button type="button" class="btn" data-size="sm" data-unit="pct">% FTP</button>
@@ -4439,7 +7191,7 @@ if ($p === 'workouts') {
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-add="rest">＋ Récup</button>
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-add="steady">＋ Palier</button>
               <button type="button" class="btn" data-size="sm" data-variant="outline" data-add="cooldown">＋ Retour au calme</button>
-              <button type="button" class="btn" data-size="sm" data-add="repeat">🔁 Bloc répété</button>
+              <button type="button" class="btn" data-size="sm" data-add="repeat"><?= ico('repeat') ?> Bloc répété</button>
             </div>
           </header>
           <section class="p-4"><div id="woSteps" class="space-y-2"></div></section>
@@ -4452,7 +7204,8 @@ if ($p === 'workouts') {
           <section class="space-y-4 p-4">
             <p id="woWarn" class="text-xs text-amber-600 dark:text-amber-400"></p>
             <div id="woTiles" class="grid grid-cols-2 gap-3 sm:grid-cols-4"></div>
-            <div id="woChart" class="relative w-full">
+            <div class="relative w-full">
+              <div id="woChart" class="w-full"></div>
               <div id="woTip" class="pointer-events-none absolute z-10 rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md" style="display:none"></div>
             </div>
             <div id="woZones"></div>
@@ -4461,30 +7214,73 @@ if ($p === 'workouts') {
       </div>
     </div>
 
-    <div class="space-y-3">
-      <h2 class="text-lg font-semibold">Bibliothèque <span class="text-sm font-normal text-muted-foreground">(<?= count($lib) ?>)</span></h2>
+    <?php
+    /* ===================== BIBLIOTHÈQUE (arborescence repliable + recherche + rubriques) ===================== */
+    $libGroups = [];
+    foreach ($lib as $w) {
+        $g = trim((string)($w['category'] ?? ''));
+        $libGroups[$g][] = $w;
+    }
+    foreach ($libCats as $lc) if (!isset($libGroups[(string)$lc['name']])) $libGroups[(string)$lc['name']] = [];   // rubriques vides visibles aussi
+    uksort($libGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   // « sans rubrique » en dernier
+    ?>
+    <div class="space-y-3" id="libSection">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="text-lg font-semibold">Bibliothèque <span class="text-sm font-normal text-muted-foreground">(<?= count($lib) ?>)</span></h2>
+        <input type="search" id="libSearch" class="input h-8 min-w-44 max-w-72 flex-1 text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
+        <button type="button" class="btn" data-size="sm" data-variant="outline" id="libNewCat" title="<?= h(t('Créer une nouvelle rubrique')) ?>">＋ <?= t('Rubrique') ?></button>
+      </div>
       <?php if (!$lib): ?>
         <p class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Aucune séance enregistrée pour l’instant.</p>
       <?php else: ?>
-      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <?php foreach ($lib as $w): ?>
-          <div class="card p-4 space-y-2 <?= (int)$w['id'] === $woId ? 'ring-2 ring-primary' : '' ?>">
-            <div class="flex items-start justify-between gap-2">
-              <a href="?p=workouts&id=<?= (int)$w['id'] ?>" class="font-semibold leading-tight hover:underline"><?= $w['sport'] === 'run' ? '🏃' : '🚴' ?> <?= h($w['name']) ?></a>
-              <span class="badge" data-variant="secondary"><?= $w['mode'] === 'hr' ? '❤️ FC' : '⚡ Watts' ?></span>
+      <div id="libTree" class="space-y-2">
+      <?php foreach ($libGroups as $gName => $items): $isNone = $gName === ''; ?>
+        <details class="lib-folder group rounded-xl border bg-background" data-cat="<?= h($gName) ?>" open>
+          <summary class="cursor-pointer select-none list-none px-3 py-2 text-sm font-semibold flex items-center gap-2 rounded-xl hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
+            <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
+            <span class="min-w-0 truncate"><?= $isNone ? ico('folder') : ico('folder-open') ?> <?= $isNone ? t('Sans rubrique') : h($gName) ?></span>
+            <span class="bank-count text-xs font-normal text-muted-foreground tabular-nums">(<?= count($items) ?>)</span>
+            <span class="flex-1"></span>
+            <?php if (!$isNone): ?>
+            <button type="button" class="lib-renamecat shrink-0 rounded px-1 text-muted-foreground hover:text-foreground" data-cat="<?= h($gName) ?>" title="<?= h(t('Renommer la rubrique')) ?>"><?= ico('pen') ?></button>
+            <button type="button" class="lib-delcat shrink-0 rounded px-1 text-muted-foreground hover:text-destructive" data-cat="<?= h($gName) ?>" title="<?= h(t('Supprimer la rubrique (les séances redeviennent sans rubrique)')) ?>"><?= ico('trash') ?></button>
+            <?php endif; ?>
+          </summary>
+          <div class="grid gap-4 px-3 pb-3 sm:grid-cols-2 xl:grid-cols-3">
+          <?php foreach ($items as $w): ?>
+            <div class="lib-card card p-4 space-y-2 <?= (int)$w['id'] === $woId ? 'ring-2 ring-primary' : '' ?>"
+                 draggable="true" data-wo-id="<?= (int)$w['id'] ?>"
+                 data-search="<?= h(mb_strtolower((string)$w['name'])) ?> <?= h(mb_strtolower($gName)) ?>">
+              <div class="flex items-start justify-between gap-2">
+                <a href="?p=workouts&id=<?= (int)$w['id'] ?>" class="min-w-0 flex-1 truncate font-semibold leading-tight hover:underline"><?= $w['sport'] === 'run' ? ico('run') : ico('bike') ?> <?= h($w['name']) ?></a>
+                <details class="wo-move relative shrink-0" data-movemenu>
+                  <summary class="cursor-pointer select-none list-none rounded px-1 hover:bg-muted [&::-webkit-details-marker]:hidden" title="<?= h(t('Déplacer vers une rubrique')) ?>"><?= ico('folder-open') ?></summary>
+                  <div class="absolute right-0 z-20 mt-1 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
+                    <p class="px-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Déplacer vers…') ?></p>
+                    <?php foreach ($libGroups as $mName => $mItems): if ($mName === $gName) continue; ?>
+                    <button type="button" class="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-muted" data-cat="<?= h($mName) ?>" onclick="libMove(<?= (int)$w['id'] ?>, this)"><?= $mName === '' ? ico('folder') . ' ' . t('Sans rubrique') : ico('folder-open') . ' ' . h($mName) ?></button>
+                    <?php endforeach; ?>
+                    <button type="button" class="block w-full rounded px-2 py-1 text-left text-xs font-medium text-primary hover:bg-muted" data-cat="__new__" onclick="libMove(<?= (int)$w['id'] ?>, this)">＋ <?= t('Nouvelle rubrique…') ?></button>
+                  </div>
+                </details>
+                <span class="badge shrink-0" data-variant="secondary"><?= $w['mode'] === 'hr' ? ico('heart') . ' FC' : ico('bolt') . ' Watts' ?></span>
+              </div>
+              <?= workout_mini_svg(json_decode($w['profile'] ?: '[]', true) ?: [], $w['mode'], 240, 44) ?>
+              <div class="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
+                <span>⏱ <?= fmt_dur((int)$w['duration']) ?></span><span><?= round((float)$w['tss']) ?> TSS</span><span>IF <?= $w['if_'] !== null ? number_format((float)$w['if_'], 2) : '–' ?></span>
+              </div>
+              <div class="flex gap-1 pt-1">
+                <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>"><?= t('Ouvrir') ?></a>
+                <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>#plan"><?= ico('calendar') ?> <?= t('Planifier') ?></a>
+                <span class="flex-1"></span>
+                <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="<?= t('Supprimer') ?>" aria-label="<?= t('Supprimer') ?>" onclick="deleteWorkout(<?= (int)$w['id'] ?>)"><?= ico('trash') ?></button>
+              </div>
             </div>
-            <?= workout_mini_svg(json_decode($w['profile'] ?: '[]', true) ?: [], $w['mode'], 240, 44) ?>
-            <div class="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-              <span>⏱ <?= fmt_dur((int)$w['duration']) ?></span><span><?= round((float)$w['tss']) ?> TSS</span><span>IF <?= $w['if_'] !== null ? number_format((float)$w['if_'], 2) : '–' ?></span>
-            </div>
-            <div class="flex gap-1 pt-1">
-              <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>">Ouvrir</a>
-              <a class="btn" data-size="sm" data-variant="outline" href="?p=workouts&id=<?= (int)$w['id'] ?>#plan">📅 Planifier</a>
-              <span class="flex-1"></span>
-              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer" aria-label="Supprimer" onclick="deleteWorkout(<?= (int)$w['id'] ?>)">🗑</button>
-            </div>
+          <?php endforeach; ?>
           </div>
-        <?php endforeach; ?>
+        </details>
+      <?php endforeach; ?>
+      <p id="libEmpty" class="hidden py-6 text-center text-sm text-muted-foreground"><?= t('Aucune séance ne correspond.') ?></p>
       </div>
       <?php endif; ?>
     </div>
@@ -4501,10 +7297,10 @@ if ($p === 'workouts') {
           <textarea id="woText" class="textarea font-mono text-xs" rows="12" readonly></textarea>
           <div class="flex flex-wrap gap-2">
             <button type="button" class="btn" data-size="sm" id="woCopy">Copier le texte</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlTxt">⬇ .txt</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlZwo">⬇ .zwo (Zwift)</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlMrc">⬇ .mrc (% FTP)</button>
-            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlErg">⬇ .erg (watts)</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlTxt"><?= ico('download') ?> .txt</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlZwo"><?= ico('download') ?> .zwo (Zwift)</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlMrc"><?= ico('download') ?> .mrc (% FTP)</button>
+            <button type="button" class="btn" data-size="sm" data-variant="outline" id="woDlErg"><?= ico('download') ?> .erg (watts)</button>
           </div>
         </section>
       </div>
@@ -4531,12 +7327,185 @@ if ($p === 'workouts') {
 
     <script>window.WO_CFG = <?= json_encode($woCfg, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP) ?>;</script>
     <script src="assets/workout-builder.js"></script>
+    <style>.lib-folder.lib-droptarget { outline: 2px dashed var(--primary); outline-offset: -3px; }</style>
+    <script>
+    /* ===== Bibliothèque : recherche live, rubriques (+/suppression/déplacement/renommage), glisser-déposer vers les dossiers ===== */
+    async function libRenameCat(btn) {
+      const cat = btn.dataset.cat || '';
+      const name = prompt('Nouveau nom de la rubrique :', cat);
+      if (name === null) return;
+      const nn = name.trim();
+      if (!nn || nn === cat) return;
+      try { await call('wo_cat_rename', { name: cat, new: nn }); location.reload(); } catch (e) { alert(e.message); }
+    }
+    async function libMove(id, btn) {
+      const dd = btn.closest('details[data-movemenu]'); if (dd) dd.open = false;
+      let cat = btn.dataset.cat || '';
+      if (cat === '__new__') {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); } catch (e) { alert(e.message); return; }
+        cat = name.trim();
+      }
+      try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e) { alert(e.message); }
+    }
+    /* Import JSON (format intervals.icu ou export TRQ) : création directe dans la banque. */
+    (function () {
+      const btn = document.getElementById('woImportBtn'), file = document.getElementById('woImportFile');
+      if (!btn || !file) return;
+      btn.addEventListener('click', () => file.click());
+      file.addEventListener('change', async () => {
+        const files = Array.from(file.files || []);
+        if (!files.length) return;
+        btn.disabled = true;
+        const okN = [], errs = [];
+        for (const f of files) {
+          try {
+            const txt = await f.text();
+            const r = await call('wo_import_json', { name: f.name, json: txt });
+            okN.push(r.id);
+          } catch (e) { errs.push(f.name + ' — ' + e.message); }
+        }
+        btn.disabled = false;
+        file.value = '';
+        if (errs.length) alert('Importés : ' + okN.length + '\nÉchecs :\n' + errs.join('\n'));
+        if (okN.length) location.href = '?p=workouts&imported=' + okN.length + (errs.length ? '&failed=' + errs.length : '');
+      });
+    })();
+    (function () {
+      const newBtn = document.getElementById('libNewCat');
+      newBtn && newBtn.addEventListener('click', async () => {
+        const name = prompt('Nom de la nouvelle rubrique :');
+        if (name === null || !name.trim()) return;
+        try { await call('wo_cat_add', { name }); location.reload(); } catch (e) { alert(e.message); }
+      });
+      document.querySelectorAll('.lib-renamecat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        libRenameCat(b);
+      }));
+      document.querySelectorAll('.lib-delcat').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault(); e.stopPropagation();
+        const cat = b.dataset.cat || '';
+        if (!confirm('Supprimer la rubrique « ' + cat + ' » ? Les séances redeviennent sans rubrique.')) return;
+        try { await call('wo_cat_del', { name: cat }); location.reload(); } catch (e2) { alert(e2.message); }
+      }));
+
+      /* recherche live : filtre les cartes puis les dossiers */
+      const inp = document.getElementById('libSearch');
+      inp && inp.addEventListener('input', () => {
+        const q = inp.value.trim().toLowerCase();
+        let anyVisible = false;
+        document.querySelectorAll('#libTree .lib-folder').forEach(f => {
+          let vis = 0;
+          f.querySelectorAll('[data-search]').forEach(it => {
+            const hit = !q || (it.dataset.search || '').indexOf(q) !== -1;
+            it.classList.toggle('hidden', !hit);
+            if (hit) vis++;
+          });
+          if (q !== '') f.open = vis > 0;
+          f.classList.toggle('hidden', vis === 0);
+          if (vis > 0) anyVisible = true;
+          const cnt = f.querySelector('.bank-count');
+          if (cnt && q !== '') cnt.textContent = '(' + vis + ')';
+        });
+        const empty = document.getElementById('libEmpty');
+        if (empty) empty.classList.toggle('hidden', anyVisible);
+      });
+
+      /* glisser-déposer d'une carte de séance sur un dossier de l'arborescence */
+      let dragId = null;
+      document.querySelectorAll('.lib-card[draggable="true"]').forEach(c => {
+        c.addEventListener('dragstart', e => { dragId = c.dataset.woId || null; try { e.dataTransfer.setData('text/plain', dragId); } catch (err) {} });
+        c.addEventListener('dragend', () => {
+          dragId = null;
+          document.querySelectorAll('.lib-folder.lib-droptarget').forEach(f => f.classList.remove('lib-droptarget'));
+        });
+      });
+      document.querySelectorAll('.lib-folder').forEach(f => {
+        f.addEventListener('dragover', e => { if (dragId) { e.preventDefault(); f.classList.add('lib-droptarget'); } });
+        f.addEventListener('dragleave', () => f.classList.remove('lib-droptarget'));
+        f.addEventListener('drop', async e => {
+          e.preventDefault(); f.classList.remove('lib-droptarget');
+          const id = dragId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
+          if (!id) return;
+          const cat = f.dataset.cat || '';
+          if ((f.querySelector('.lib-card[data-wo-id="' + id + '"]'))) return;   // déjà dedans
+          try { await call('wo_cat_move', { id, category: cat }); location.reload(); } catch (e2) { alert(e2.message); }
+        });
+      });
+
+      /* glisser-déposer tactile (long-press) : le drag natif HTML5 ne marche pas au doigt */
+      let libJustDragged = false;
+      const t = { el: null, ghost: null, active: false, sx: 0, sy: 0, timer: null, over: null };
+      function tBegin(x, y) {
+        if (t.active || !t.el) return;
+        t.active = true; libJustDragged = true;
+        const r = t.el.getBoundingClientRect();
+        const g = t.el.cloneNode(true);
+        g.id = 'libDnDGhost';
+        g.style.cssText += ';width:' + Math.max(120, Math.min(r.width, 260)) + 'px;top:' + (y - 24) + 'px;left:' + (x - 60) + 'px;position:fixed;z-index:9999;pointer-events:none;opacity:.92;transform:rotate(2deg);box-shadow:0 12px 30px rgba(0,0,0,.28);margin:0';
+        document.body.appendChild(g);
+        t.ghost = g;
+        t.el.style.opacity = '.35';
+        document.querySelectorAll('.lib-folder').forEach(f => { if (!f.contains(t.el)) f.classList.add('lib-droptarget'); });
+      }
+      function tEnd(cancelled) {
+        if (t.timer) { clearTimeout(t.timer); t.timer = null; }
+        if (t.ghost) { t.ghost.remove(); t.ghost = null; }
+        if (t.el) t.el.style.opacity = '';
+        document.querySelectorAll('.lib-folder.lib-droptarget').forEach(f => f.classList.remove('lib-droptarget'));
+        const fold = cancelled ? null : t.over, id = t.el ? (t.el.dataset.woId || '') : '';
+        const wasActive = t.active;
+        t.active = false; t.el = null; t.over = null;
+        if (fold && wasActive && id && !fold.querySelector('.lib-card[data-wo-id="' + id + '"]')) {
+          const cat = fold.dataset.cat || '';
+          fetch('sync.php', { method: 'POST', body: new URLSearchParams({ action: 'wo_cat_move', id, category: cat }) })
+            .then(() => location.reload())
+            .catch(e2 => alert('Déplacement impossible : ' + e2.message));
+          return;
+        }
+        if (wasActive) setTimeout(() => { libJustDragged = false; }, 200); else libJustDragged = false;
+      }
+      document.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse') return;                       // PC : drag natif HTML5
+        const src = e.target.closest ? e.target.closest('.lib-card[draggable="true"]') : null;
+        if (!src || (e.target.closest && e.target.closest('button, a, form, select, input, textarea, details[data-movemenu]'))) return;
+        t.el = src; t.sx = e.clientX; t.sy = e.clientY;
+        t.timer = setTimeout(() => { t.timer = null; tBegin(t.sx, t.sy); }, 300);
+      });
+      document.addEventListener('pointermove', e => {
+        if (!t.el) return;
+        if (!t.active) {
+          if (Math.hypot(e.clientX - t.sx, e.clientY - t.sy) > 8) { tEnd(true); return; }   // scroll
+          return;
+        }
+        e.preventDefault();
+        t.ghost.style.left = (e.clientX - t.ghost.offsetWidth / 2) + 'px';
+        t.ghost.style.top = (e.clientY - 24) + 'px';
+        const hit = document.elementFromPoint(e.clientX, e.clientY);
+        const fold = hit && hit.closest ? hit.closest('.lib-folder') : null;
+        if (t.over && t.over !== fold) t.over.classList.remove('lib-droptarget');
+        t.over = fold;
+        if (fold) fold.classList.add('lib-droptarget');
+      }, { passive: false });
+      document.addEventListener('touchmove', e => { if (t.active) e.preventDefault(); }, { passive: false });
+      document.addEventListener('pointerup', e => { if (t.el) tEnd(false); });
+      document.addEventListener('pointercancel', e => { if (t.el) tEnd(true); });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && t.el) tEnd(true); });
+      /* un drag tactile ne doit pas déclencher le clic d'ouverture de la carte */
+      document.addEventListener('click', e => {
+        if (libJustDragged && e.target.closest && e.target.closest('.lib-card')) {
+          e.preventDefault(); e.stopPropagation();
+        }
+      }, true);
+    })();
+    </script>
     <?php foot(); exit;
 }
 
 /* ================= ADMINISTRATION (comptes) ================= */
 if ($p === 'admin') {
-    head('Administration', 'admin');
+    head(t('Administration'), 'admin');
     if (!auth_enabled() || !is_admin()) { echo '<div class="alert" data-variant="destructive"><h2>Accès réservé aux administrateurs.</h2></div>'; foot(); exit; }
     $users = auth_users_list(); $regMode = (string)trq_config('registration');
     ?>
@@ -4549,7 +7518,7 @@ if ($p === 'admin') {
       <?php foreach ($users as $u): $self = (int)$u['id'] === current_uid(); ?>
         <tr>
           <td><?= (int)$u['id'] ?></td><td class="font-medium"><?= h($u['name']) ?><?= $self ? ' <span class="badge" data-variant="secondary">vous</span>' : '' ?></td><td><?= h($u['email']) ?></td>
-          <td><span class="badge" data-variant="<?= $u['role'] === 'admin' ? 'default' : 'outline' ?>"><?= $u['role'] === 'admin' ? 'admin' : 'utilisateur' ?></span></td>
+          <td><span class="badge" data-variant="<?= $u['role'] === 'admin' ? 'default' : 'outline' ?>"><?= $u['role'] === 'admin' ? 'admin' : ($u['role'] === 'coach' ? 'coach' : 'utilisateur') ?></span></td>
           <td class="whitespace-nowrap text-xs"><?= h(substr((string)$u['created_at'], 0, 10)) ?></td>
           <td class="whitespace-nowrap text-xs"><?= $u['last_login'] ? h(substr((string)$u['last_login'], 0, 16)) : '–' ?></td>
           <td class="text-xs tabular-nums"><?= (int)$u['db_kb'] ?> Ko</td>
@@ -4557,7 +7526,8 @@ if ($p === 'admin') {
           <td class="whitespace-nowrap text-right">
             <?php if (!$self): ?>
               <button type="button" class="btn" data-size="sm" data-variant="outline" onclick="adminAct('admin_toggle', <?= (int)$u['id'] ?>)"><?= $u['active'] ? 'Désactiver' : 'Réactiver' ?></button>
-              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer le compte et ses données" aria-label="Supprimer" onclick="if (confirm('Supprimer ce compte et TOUTES ses données ?')) adminAct('admin_delete', <?= (int)$u['id'] ?>)">🗑</button>
+              <button type="button" class="btn" data-size="sm" data-variant="outline" title="Générer un lien de réinitialisation de mot de passe (valable 24 h)" onclick="adminResetPw(<?= (int)$u['id'] ?>)"><?= ico('key') ?> Mot de passe</button>
+              <button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer le compte et ses données" aria-label="Supprimer" onclick="if (confirm('Supprimer ce compte et TOUTES ses données ?')) adminAct('admin_delete', <?= (int)$u['id'] ?>)"><?= ico('trash') ?></button>
             <?php endif; ?>
           </td>
         </tr>
@@ -4565,12 +7535,635 @@ if ($p === 'admin') {
     </section></div>
     <script>
     async function adminAct(action, id) { try { await call(action, {id}); location.reload(); } catch (e) { alert(e.message); } }
+    async function adminResetPw(id) {
+      try {
+        const r = await call('admin_resetpw', {id});
+        const msg = r.mail
+          ? 'Lien envoyé par e-mail. Copie de secours (valable 24 h) — Ctrl+C pour copier :'
+          : 'Lien de réinitialisation (valable 24 h) — transmets-le à l\'utilisateur, Ctrl+C pour copier :';
+        prompt(msg, r.link);
+      } catch (e) { alert(e.message); }
+    }
     </script>
     <?php foot(); exit;
 }
 
+if ($p === 'coach') {
+    head(t('Mes athlètes'), 'coach');
+    if (!coach_enabled() || !coach_is_coach()) {
+        echo '<div class="alert" data-variant="destructive"><h2>' . t('Accès réservé aux coaches.') . '</h2><p class="text-xs text-muted-foreground">' . t('Active le rôle coach dans tes Paramètres, puis fais-toi confier des athlètes via leur code d’invitation.') . '</p></div>';
+        foot(); exit;
+    }
+    /* Rafraîchissement des snapshots : au plus 10 par chargement, les plus périmés d'abord
+       (limite les hits et le temps CPU — important sur mutualisé) ; ?refresh=1 force tout. */
+    $force = isset($_GET['refresh']);
+    $roster = coach_roster(current_uid());
+    $stale = array_values(array_filter($roster, fn($r) => $force || !(int)($r['computed_at'] ?? 0) || (int)$r['computed_at'] < time() - 900));
+    usort($stale, fn($a, $b) => ((int)($a['computed_at'] ?? 0)) <=> ((int)($b['computed_at'] ?? 0)));
+    foreach (array_slice($stale, 0, 10) as $r) { try { coach_snapshot_refresh((int)$r['athlete_id']); } catch (Throwable $e) {} }
+    if ($stale) $roster = coach_roster(current_uid());
+    $nAlert = count(array_filter($roster, fn($r) => (int)($r['alert_level'] ?? 0) > 0));
+    $ALERT = [
+        0 => [t('Sain'), 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'],
+        1 => [t('Vigilance'), 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'],
+        2 => [t('Surmenage'), 'bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30'],
+        3 => [t('Inactif'), 'bg-slate-500/15 text-slate-600 dark:text-slate-400 border border-slate-500/30'],
+    ];
+    ?>
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div class="space-y-1">
+        <h1 class="text-2xl font-bold tracking-tight"><?= t('Mes athlètes') ?></h1>
+        <p class="text-sm text-muted-foreground"><?= count($roster) ?> <?= t('athlète(s)') ?> · <?= $nAlert ?> <?= t('en vigilance ou plus') ?></p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <input class="input h-9 w-56 text-sm" type="search" id="rosterSearch" placeholder="<?= h(t('Rechercher un athlète…')) ?>">
+        <a class="btn" data-variant="outline" data-size="sm" href="?p=coach&refresh=1" title="<?= h(t('Recalcule les indicateurs depuis les bases des athlètes')) ?>"><?= t('Actualiser') ?></a>
+      </div>
+    </div>
+
+    <?php if (!$roster): ?>
+    <div class="alert">
+      <h3><?= t('Aucun athlète pour l’instant.') ?></h3>
+      <p class="text-xs text-muted-foreground"><?= t('Chaque athlète génère son code dans Paramètres → Module coach : entre-le dans l’encadré coach de cette même page pour recevoir une demande d’accès.') ?></p>
+    </div>
+    <?php endif; ?>
+
+    <p id="rosterEmpty" class="hidden text-sm text-muted-foreground py-6"><?= t('Aucun athlète ne correspond à ta recherche.') ?></p>
+
+    <div id="rosterGrid" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <?php foreach ($roster as $r): $al = (int)($r['alert_level'] ?? 0); $lab = $ALERT[$al][0]; $cls = $ALERT[$al][1];
+          $ini = mb_strtoupper(mb_substr(trim((string)$r['name']) ?: '?', 0, 1));
+          $tsb = $r['tsb'] === null ? null : (float)$r['tsb'];
+          $lastAct = $r['last_activity'] ? substr((string)$r['last_activity'], 0, 10) : null;
+          $lastSync = $r['last_sync'] ? substr((string)$r['last_sync'], 0, 10) : null; ?>
+      <a class="card p-4 space-y-3 block hover:border-primary/50 transition" data-roster-card="<?= h(($r['name'] ?? '') . ' ' . ($r['email'] ?? '')) ?>" href="?p=coach_athlete&id=<?= (int)$r['athlete_id'] ?>" title="<?= h(t('Voir la fiche complète')) ?>">
+        <div class="flex items-start gap-3">
+          <span class="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground"><?= h($ini) ?></span>
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-sm font-semibold"><?= h((string)$r['name']) ?></p>
+            <p class="truncate text-xs text-muted-foreground"><?= h((string)$r['email']) ?></p>
+          </div>
+          <span class="badge <?= $cls ?>"><?= $lab ?></span>
+        </div>
+        <div class="grid grid-cols-4 gap-2 text-center">
+          <div class="rounded-lg border py-1.5"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">CTL</p><p class="text-sm font-semibold tabular-nums"><?= $r['ctl'] !== null ? round((float)$r['ctl']) : '–' ?></p></div>
+          <div class="rounded-lg border py-1.5"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">ATL</p><p class="text-sm font-semibold tabular-nums"><?= $r['atl'] !== null ? round((float)$r['atl']) : '–' ?></p></div>
+          <div class="rounded-lg border py-1.5"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">TSB</p><p class="text-sm font-semibold tabular-nums <?= $tsb === null ? '' : ($tsb > 5 ? 'text-emerald-600 dark:text-emerald-400' : ($tsb < -10 ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')) ?>"><?= $tsb === null ? '–' : ($tsb > 0 ? '+' : '') . round($tsb) ?></p></div>
+          <div class="rounded-lg border py-1.5"><p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Charge 7 j') ?></p><p class="text-sm font-semibold tabular-nums"><?= ($r['tss_7j'] !== null && (int)$r['tss_7j'] > 0) ? (int)$r['tss_7j'] : '–' ?></p></div>
+        </div>
+        <div class="flex flex-wrap justify-between gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
+          <span><?= t('Dernière séance') ?> : <b class="font-medium text-foreground/80"><?= $lastAct ?: '–' ?></b></span>
+          <?php if ($lastSync): ?><span><?= t('Dernier sync') ?> : <?= $lastSync ?></span><?php endif; ?>
+        </div>
+      </a>
+    <?php endforeach; ?>
+    </div>
+
+    <div class="flex justify-center py-2">
+      <button type="button" class="btn" data-variant="outline" data-size="sm" id="rosterMore"><?= t('Afficher plus') ?></button>
+    </div>
+
+    <script>
+    (function () {
+      const PER = 24;
+      let shown = PER;
+      const cards = Array.from(document.querySelectorAll('[data-roster-card]'));
+      const search = document.getElementById('rosterSearch');
+      const more = document.getElementById('rosterMore');
+      const empty = document.getElementById('rosterEmpty');
+      function apply() {
+        const s = (search && search.value || '').trim().toLowerCase();
+        let vis = 0;
+        cards.forEach(c => {
+          const ok = !s || (c.dataset.rosterCard || '').includes(s);
+          const show = ok && (s !== '' || vis < shown);
+          c.classList.toggle('hidden', !show);
+          if (show) vis++;
+        });
+        if (more) more.classList.toggle('hidden', s !== '' || shown >= cards.length);
+        if (empty) empty.classList.toggle('hidden', !(s !== '' && vis === 0));
+      }
+      search && search.addEventListener('input', apply);
+      more && more.addEventListener('click', () => { shown += PER; apply(); });
+      apply();
+    })();
+    </script>
+    <?php foot(); exit;
+}
+
+if ($p === 'coach_athlete') {
+    head(t('Fiche athlète'), 'coach');
+    if (!coach_enabled() || !coach_is_coach()) {
+        echo '<div class="alert" data-variant="destructive"><h2>' . t('Accès réservé aux coaches.') . '</h2><p class="text-xs text-muted-foreground">' . t('Active le rôle coach dans tes Paramètres, puis fais-toi confier des athlètes via leur code d’invitation.') . '</p></div>';
+        foot(); exit;
+    }
+    $aid = (int)($_GET['id'] ?? 0);
+    if ($aid <= 0 || !coach_is_active(current_uid(), $aid)) {
+        echo '<div class="alert" data-variant="destructive"><h2>' . t('Tu ne suis pas cet athlète (ou l’accès a été révoqué).') . '</h2><p class="text-xs text-muted-foreground"><a class="underline" href="?p=coach">' . t('← Retour au roster') . '</a></p></div>';
+        foot(); exit;
+    }
+    $au = auth_db()->prepare('SELECT name, email, last_login FROM users WHERE id = ?'); $au->execute([$aid]); $ath = $au->fetch();
+    $lk = auth_db()->prepare('SELECT activated_at FROM coach_links WHERE coach_id = ? AND athlete_id = ? AND status = \'active\'');
+    $lk->execute([current_uid(), $aid]); $since = (int)($lk->fetchColumn() ?: 0);
+
+    $apd = coach_open_db($aid);   // lecture seule de la base de l'athlète
+    /* snapshot : recalcule si périmé (> 15 min) puis relit */
+    $qs = auth_db()->prepare('SELECT ctl, atl, tsb, tss_7j, tss_28j, last_activity, last_sync, alert_level, computed_at FROM coach_snapshots WHERE athlete_id = ?');
+    $qs->execute([$aid]); $snap = $qs->fetch();
+    if ($apd && (!$snap || (int)($snap['computed_at'] ?? 0) < time() - 900)) { coach_snapshot_refresh($aid); $qs->execute([$aid]); $snap = $qs->fetch(); }
+    if (!$apd) {
+        echo '<div class="alert"><h2>' . t('Aucune donnée pour cet athlète.') . '</h2><p class="text-xs text-muted-foreground">' . t('Sa base TRQ n’existe pas encore (il n’a probablement jamais synchronisé).') . '</p></div>';
+        foot(); exit;
+    }
+
+    $ALERT = [
+        0 => [t('Sain'), 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'],
+        1 => [t('Vigilance'), 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'],
+        2 => [t('Surmenage'), 'bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30'],
+        3 => [t('Inactif'), 'bg-slate-500/15 text-slate-600 dark:text-slate-400 border border-slate-500/30'],
+    ];
+    $al = (int)($snap['alert_level'] ?? 0);
+    $ini = mb_strtoupper(mb_substr(trim((string)($ath['name'] ?? '?')) ?: '?', 0, 1));
+
+    /* PMC recalculé côté coach (même algorithme que pmc()) — 90 derniers jours pour le graphe */
+    $pmc90 = [];
+    $byDate = [];
+    foreach ($apd->query('SELECT substr(date,1,10) d, SUM(COALESCE(tss,0)) t FROM activities GROUP BY d ORDER BY d')->fetchAll() as $q) $byDate[$q['d']] = (float)$q['t'];
+    $n30 = (int)$apd->query("SELECT COUNT(*) FROM activities WHERE substr(date,1,10) >= date('now','-29 days')")->fetchColumn();
+    if ($byDate) {
+        $ctl = $atl = 0.0; $ser = [];
+        $d = new DateTime(array_key_first($byDate));
+        for ($end = new DateTime('today'); $d <= $end; $d->modify('+1 day')) {
+            $k = $d->format('Y-m-d'); $t = $byDate[$k] ?? 0.0;
+            $tsb = $ctl - $atl; $ctl += ($t - $ctl) / 42; $atl += ($t - $atl) / 7;
+            $ser[] = ['k' => $k, 'ctl' => round($ctl, 1), 'atl' => round($atl, 1), 'tsb' => round($tsb, 1)];
+        }
+        $pmc90 = array_slice($ser, -90);
+    }
+
+    $acts = $apd->query('SELECT ' . ACT_COLS . ' FROM activities ORDER BY date DESC LIMIT 20')->fetchAll();
+    $wells = $apd->query('SELECT date, hrv, resting_hr, sleep_sec, sleep_score, readiness FROM wellness ORDER BY date DESC LIMIT 7')->fetchAll();
+    ?>
+    <a href="?p=coach" class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:underline">← <?= t('Retour au roster') ?></a>
+
+    <div class="card p-5 flex flex-wrap items-center gap-4">
+      <span class="flex size-14 shrink-0 items-center justify-center rounded-full bg-primary text-xl font-semibold text-primary-foreground"><?= h($ini) ?></span>
+      <div class="min-w-0 flex-1">
+        <h1 class="truncate text-xl font-bold tracking-tight"><?= h((string)$ath['name']) ?></h1>
+        <p class="truncate text-sm text-muted-foreground"><?= h((string)$ath['email']) ?> · <?= t('accès depuis') ?> <?= date('d/m/Y', $since) ?><?= $ath['last_login'] ? ' · ' . t('Dernière connexion') . ' : ' . h(substr((string)$ath['last_login'], 0, 10)) : '' ?></p>
+      </div>
+      <span class="badge <?= $ALERT[$al][1] ?>"><?= $ALERT[$al][0] ?></span>
+    </div>
+
+    <div class="grid grid-cols-3 sm:grid-cols-5 gap-3">
+      <div class="card p-3 border-t-2 border-t-[#0f3ab2] dark:border-t-[#6b8cf0]"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">CTL · <?= t('forme') ?></p><p class="text-xl font-bold tabular-nums text-[#0f3ab2] dark:text-[#6b8cf0]"><?= ($snap['ctl'] ?? null) !== null ? round((float)$snap['ctl']) : '–' ?></p></div>
+      <div class="card p-3 border-t-2 border-t-rose-500 dark:border-t-rose-400"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">ATL · <?= t('fatigue') ?></p><p class="text-xl font-bold tabular-nums text-rose-600 dark:text-rose-400"><?= ($snap['atl'] ?? null) !== null ? round((float)$snap['atl']) : '–' ?></p></div>
+      <?php $tsb = ($snap['tsb'] ?? null) === null ? null : (float)$snap['tsb']; ?>
+      <div class="card p-3 border-t-2 border-t-amber-500 dark:border-t-amber-400"><p class="text-[10px] uppercase tracking-wide text-muted-foreground">TSB · <?= t('fraîcheur') ?></p><p class="text-xl font-bold tabular-nums <?= $tsb === null ? '' : ($tsb > 5 ? 'text-emerald-600 dark:text-emerald-400' : ($tsb < -10 ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')) ?>"><?= $tsb === null ? '–' : ($tsb > 0 ? '+' : '') . round($tsb) ?></p></div>
+      <div class="card p-3 border-t-2 border-t-[#0f3ab2]/50 dark:border-t-[#6b8cf0]/50"><p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Charge 7 j') ?></p><p class="text-xl font-bold tabular-nums text-[#0f3ab2] dark:text-[#6b8cf0]"><?= (int)($snap['tss_7j'] ?? 0) > 0 ? (int)$snap['tss_7j'] : '–' ?></p></div>
+      <div class="card p-3"><p class="text-[10px] uppercase tracking-wide text-muted-foreground"><?= t('Séances (30 j)') ?></p><p class="text-xl font-bold tabular-nums"><?= $n30 ?></p></div>
+    </div>
+
+    <div class="card"><section class="p-4 space-y-2">
+      <h3 class="text-sm font-semibold"><?= t('Progression de la forme (90 jours)') ?></h3>
+      <div class="h-64"><canvas id="caPmc"></canvas></div>
+      <?php if (!$pmc90): ?><p class="text-xs text-muted-foreground"><?= t('Aucune donnée pour tracer la courbe.') ?></p><?php endif; ?>
+    </section></div>
+
+    <div class="card">
+      <details class="group" open>
+      <summary class="cursor-pointer select-none list-none px-4 py-3 text-sm font-semibold flex items-center gap-2 [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span><?= t('Séances récentes') ?> <span class="ml-auto text-xs font-normal text-muted-foreground"><?= count($acts) ?></span></summary>
+      <?php if (!$acts): ?><p class="p-4 text-sm text-muted-foreground"><?= t('Aucune séance enregistrée.') ?></p>
+      <?php else: ?>
+      <div class="table-container border-0"><table class="table">
+        <thead><tr><th><?= t('Date') ?></th><th><?= t('Séance') ?></th><th><?= t('Durée') ?></th><th><?= t('Dist.') ?></th><th><?= t('Charge') ?></th><th>IF</th><th><?= t('Puiss./Allure') ?></th><th><?= ico('chat') ?></th></tr></thead>
+        <tbody>
+        <?php $cmtsAll = coach_comment_list($aid) ?: []; $cmtsByAct = [];
+        foreach ($cmtsAll as $cq) $cmtsByAct[(string)$cq['activity_id']][] = $cq; ?>
+        <?php foreach ($acts as $a): ?>
+          <tr>
+            <td class="whitespace-nowrap text-xs text-muted-foreground"><?= h(substr((string)$a['date'], 0, 10)) ?></td>
+            <td><div class="font-medium text-sm"><a class="hover:underline" href="?p=coach_activity&aid=<?= $aid ?>&id=<?= h((string)$a['id']) ?>"><?= !empty($cmtsByAct[(string)$a['id']]) ? ico('chat') . ' ' : '' ?><?= h((string)($a['name'] ?: $a['type'])) ?></a></div><div class="mt-0.5"><?= sport_badge((string)$a['sport'], (string)$a['type']) ?></div></td>
+            <td class="tabular-nums text-xs"><?= fmt_dur((int)$a['duration']) ?></td>
+            <td class="tabular-nums text-xs"><?= $a['distance'] ? n($a['distance'] / 1000, 1) . ' km' : '–' ?></td>
+            <td><?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?></td>
+            <td class="tabular-nums text-xs"><?= n($a['if_'], 2) ?></td>
+            <td class="tabular-nums font-semibold text-xs"><?= $a['sport'] === 'run' ? ($a['avg_speed'] ? pace((float)$a['avg_speed']) . ' /km' : '–') : ($a['np'] ? n($a['np']) . ' W' : '–') ?></td>
+            <td class="align-top">
+              <?php $ca = $cmtsByAct[(string)$a['id']] ?? []; ?>
+              <details>
+                <summary class="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground"><?= t('Commenter') ?><?= $ca ? ' (' . count($ca) . ')' : '' ?></summary>
+                <div class="mt-1 w-64 space-y-1">
+                  <?php foreach ($ca as $cc): ?>
+                    <p class="rounded bg-muted/50 px-2 py-1 text-[11px] leading-snug"><b><?= h($cc['coach_name']) ?></b> · <?= date('d/m H:i', (int)$cc['ts']) ?><br><?= h($cc['body']) ?></p>
+                  <?php endforeach; ?>
+                  <form method="post" action="?p=coach_athlete" class="space-y-1">
+                    <input type="hidden" name="coach_cmt_act" value="c">
+                    <input type="hidden" name="athlete_id" value="<?= $aid ?>">
+                    <input type="hidden" name="activity_id" value="<?= h((string)$a['id']) ?>">
+                    <textarea class="input text-xs" name="body" rows="2" maxlength="2000" placeholder="<?= h(t('Un mot pour ton athlète…')) ?>"></textarea>
+                    <button class="btn w-full" data-size="sm" data-variant="outline" type="submit"><?= t('Envoyer') ?></button>
+                  </form>
+                </div>
+              </details>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody></table></div>
+      <?php endif; ?>
+      </details>
+    </div>
+
+    <div class="card">
+      <details class="group" open>
+      <summary class="cursor-pointer select-none list-none px-4 py-3 text-sm font-semibold flex items-center gap-2 [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span><?= t('Wellness (7 derniers jours)') ?></summary>
+      <?php if (!$wells): ?><p class="p-4 text-sm text-muted-foreground"><?= t('Aucune donnée wellness.') ?></p>
+      <?php else: ?>
+      <div class="table-container border-0"><table class="table">
+        <thead><tr><th><?= t('Date') ?></th><th>HRV</th><th><?= t('Sommeil') ?></th><th><?= t('FC repos') ?></th><th><?= t('Readiness') ?></th></tr></thead>
+        <tbody>
+        <?php foreach ($wells as $w): ?>
+          <tr>
+            <td class="whitespace-nowrap text-xs text-muted-foreground"><?= h($w['date']) ?></td>
+            <td class="tabular-nums text-xs"><?= $w['hrv'] !== null ? n($w['hrv'], 1) . ' ms' : '–' ?></td>
+            <td class="tabular-nums text-xs"><?= $w['sleep_sec'] ? fmt_dur((int)$w['sleep_sec']) : '–' ?></td>
+            <td class="tabular-nums text-xs"><?= $w['resting_hr'] !== null ? n($w['resting_hr'], 0) . ' bpm' : '–' ?></td>
+            <td><?= readiness_badge($w['readiness'] !== null ? (float)$w['readiness'] : null) ?></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody></table></div>
+      <?php endif; ?>
+      </details>
+    </div>
+
+    <?php
+    $plans = coach_plan_list($aid);
+    /* bibliothèque structurée du coach (sa propre base) : structures en % → réutilisables sur tout le roster */
+    $libJs = [];
+    foreach (coach_library(current_uid()) as $wo) {
+        $prof = json_decode((string)$wo['profile'], true) ?: [];
+        $libJs[$wo['id']] = [
+            'name' => (string)$wo['name'], 'sport' => (string)$wo['sport'], 'mode' => (string)$wo['mode'], 'unit' => (string)$wo['unit'],
+            'duration' => (int)$wo['duration'], 'tss' => (float)$wo['tss'],
+            'structure' => (string)$wo['structure'], 'profile' => (string)$wo['profile'],
+            'category' => trim((string)($wo['category'] ?? '')),
+            'svg' => $prof ? workout_mini_svg($prof, ($wo['mode'] ?? '') === 'hr' ? 'hr' : 'power') : '',
+        ];
+    }
+    ?>
+    <?php if (isset($_GET['err'])): ?>
+      <div class="alert" data-variant="destructive"><h2><?= h((string)$_GET['err']) ?></h2></div>
+    <?php elseif (isset($_GET['cmt'])): ?>
+      <div class="alert"><h2><?= t('Commentaire envoyé à ton athlète.') ?></h2></div>
+    <?php elseif (isset($_GET['plan'])): ?>
+      <div class="alert"><h2><?= $_GET['plan'] === '0' ? t('La séance n’a pas pu être ajoutée.') : t('Séance planifiée ajoutée dans le calendrier de ton athlète.') ?></h2></div>
+    <?php endif; ?>
+
+    <div class="card">
+      <details class="group" open>
+      <summary class="cursor-pointer select-none list-none px-4 py-3 text-sm font-semibold flex items-center gap-2 [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span><?= t('Séances planifiées (à venir)') ?> <span class="ml-auto text-xs font-normal text-muted-foreground"><?= count($plans) ?></span></summary>
+        <p class="px-4 pb-1 text-xs text-muted-foreground"><?= t('Elles apparaissent dans le calendrier de ton athlète, avec les rappels habituels.') ?></p>
+      <?php if (!$plans): ?><p class="p-4 text-sm text-muted-foreground"><?= t('Aucune séance planifiée pour l’instant.') ?></p>
+      <?php else: ?>
+      <div class="table-container border-0"><table class="table">
+        <thead><tr><th><?= t('Date') ?></th><th><?= t('Séance') ?></th><th><?= t('Durée') ?></th><th><?= t('Charge') ?></th><th><?= t('Notes') ?></th><th></th></tr></thead>
+        <tbody>
+        <?php foreach ($plans as $pl): ?>
+          <tr>
+            <td class="whitespace-nowrap text-xs text-muted-foreground"><?= h(date('d/m', strtotime((string)$pl['date']))) ?></td>
+            <td><div class="font-medium text-sm"><?= !empty($pl['structure']) ? ico('grid') . ' ' : '' ?><?= h((string)$pl['title']) ?></div><div class="mt-0.5"><?= sport_badge((string)$pl['sport']) ?></div></td>
+            <td class="tabular-nums text-xs"><?= $pl['duration'] ? fmt_dur((int)$pl['duration']) : '–' ?></td>
+            <td class="tabular-nums text-xs"><?= $pl['tss'] !== null && (float)$pl['tss'] > 0 ? n((float)$pl['tss'], 0) : '–' ?></td>
+            <td class="text-xs text-muted-foreground"><?= $pl['notes'] ? h((string)$pl['notes']) : '–' ?></td>
+            <td class="text-right">
+              <form method="post" action="?p=coach_athlete" onsubmit="return confirm('<?php echo t('Supprimer') ?> ?')">
+                <input type="hidden" name="coach_plan_act" value="del">
+                <input type="hidden" name="athlete_id" value="<?= $aid ?>">
+                <input type="hidden" name="plan_id" value="<?= (int)$pl['id'] ?>">
+                <button class="btn" data-variant="ghost" data-size="sm" type="submit"><?= t('Supprimer') ?></button>
+              </form>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody></table></div>
+      <?php endif; ?>
+      </details>
+    </div>
+
+    <div class="card">
+      <section class="p-4 pb-0"><h3 class="text-sm font-semibold"><?= t('Planifier une séance') ?></h3>
+        <p class="text-xs text-muted-foreground"><?= t('Elle sera visible par l’athlète dès l’enregistrement.') ?></p></section>
+      <form method="post" action="?p=coach_athlete" id="coachPlanForm" class="p-4 grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
+        <input type="hidden" name="coach_plan_act" value="add">
+        <input type="hidden" name="athlete_id" value="<?= $aid ?>">
+        <input type="hidden" name="wo_id" value="0">
+        <input type="hidden" name="structure" id="woStructure" value="">
+        <input type="hidden" name="profile" id="woProfile" value="">
+        <input type="hidden" name="mode" id="woMode" value="power">
+        <?php if ($libJs): ?>
+        <div class="col-span-2 md:col-span-4 space-y-1">
+          <details class="rounded-lg border bg-muted/30 group" open>
+            <summary class="cursor-pointer select-none list-none px-3 py-2 text-xs font-bold uppercase tracking-wider text-muted-foreground [&::-webkit-details-marker]:hidden"><span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span> <?= ico('book') ?> <?= t('Bibliothèque de séances structurées') ?> <span class="text-primary"><?= count($libJs) ?></span> — <?= t('touche une séance pour remplir le formulaire') ?></summary>
+            <div class="px-3 pb-3 space-y-2">
+              <input type="search" id="coachLibSearch" class="input h-8 w-full text-sm" placeholder="<?= h(t('Rechercher une séance…')) ?>" autocomplete="off">
+              <div id="coachLibTree" class="space-y-1.5">
+              <?php $libGroups = [];
+              foreach ($libJs as $woIdL => $woL) $libGroups[$woL['category']][] = $woIdL;
+              uksort($libGroups, fn($x, $y) => $x === '' ? 1 : ($y === '' ? -1 : strcasecmp($x, $y)));   /* « sans rubrique » en dernier */
+              foreach ($libGroups as $lgName => $lgIds): $lgNone = $lgName === ''; ?>
+                <details class="coach-lib-folder group rounded-lg border bg-background" data-cat="<?= h($lgName) ?>" open>
+                  <summary class="cursor-pointer select-none list-none px-2.5 py-1.5 text-sm font-medium flex items-center gap-2 [&::-webkit-details-marker]:hidden">
+                    <span class="text-[10px] text-muted-foreground transition-transform group-open:rotate-90">▸</span>
+                    <span class="min-w-0 truncate"><?= $lgNone ? ico('folder') : ico('folder-open') ?> <?= $lgNone ? t('Sans rubrique') : h($lgName) ?></span>
+                    <span class="coach-lib-count text-xs text-muted-foreground tabular-nums">(<?= count($lgIds) ?>)</span>
+                  </summary>
+                  <div class="flex flex-wrap gap-2 px-2.5 pb-2.5">
+                  <?php foreach ($lgIds as $woIdL): $woL = $libJs[$woIdL]; ?>
+                    <button type="button" class="coach-lib-chip max-w-56 rounded-lg border bg-background p-2 text-left text-xs shadow-2xs transition hover:border-foreground/30" data-wo-id="<?= (int)$woIdL ?>"
+                            data-search="<?= h(mb_strtolower((string)$woL['name'])) ?> <?= h(mb_strtolower($lgName)) ?>"
+                            onclick="coachPick(<?= (int)$woIdL ?>)" title="<?= h(t('Remplit le formulaire ci-dessous')) ?>">
+                      <?php if ($woL['svg']): ?><div class="mb-1"><?= $woL['svg'] ?></div><?php endif; ?>
+                      <div class="truncate font-semibold"><?= h($woL['name']) ?></div>
+                      <div class="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                        <span>⏱ <?= $woL['duration'] > 0 ? h(fmt_dur($woL['duration'])) : '–' ?></span>
+                        <span class="font-bold text-foreground"><?= $woL['tss'] > 0 ? h(n($woL['tss'], 0)) . ' TSS' : '' ?></span>
+                      </div>
+                    </button>
+                  <?php endforeach; ?>
+                  </div>
+                </details>
+              <?php endforeach; ?>
+              <p id="coachLibEmpty" class="hidden py-2 text-center text-sm text-muted-foreground"><?= t('Aucune séance ne correspond.') ?></p>
+              </div>
+            </div>
+          </details>
+          <p class="text-[11px] text-muted-foreground"><?= t('Astuce : organise tes séances en rubriques depuis la page Entraînements (bouton +, renommage, glisser-déposer).') ?></p>
+        </div>
+        <div class="col-span-2 md:col-span-4 flex items-center gap-3">
+          <div id="woSvg" class="w-40 shrink-0"></div>
+          <p id="woAbsWarn" class="hidden text-xs text-amber-600 dark:text-amber-400"><?= t('Séance en valeurs absolues — vérifie qu’elle correspond au niveau de ton athlète.') ?></p>
+        </div>
+        <?php endif; ?>
+        <label class="text-xs font-medium space-y-1"><span><?= t('Date') ?></span>
+          <input class="input" type="date" name="date" required value="<?= date('Y-m-d') ?>"></label>
+        <label class="text-xs font-medium space-y-1"><span><?= t('Discipline') ?></span>
+          <select class="input" name="sport">
+            <option value="ride"><?= t('Vélo') ?></option>
+            <option value="run"><?= t('Course à pied') ?></option>
+            <option value="swim"><?= t('Natation') ?></option>
+            <option value="other"><?= t('Autre') ?></option>
+          </select></label>
+        <label class="text-xs font-medium space-y-1 col-span-2"><span><?= t('Titre') ?></span>
+          <input class="input" type="text" name="title" maxlength="120" placeholder="<?= h(t('Séance planifiée')) ?>"></label>
+        <label class="text-xs font-medium space-y-1"><span><?= t('Durée (min)') ?></span>
+          <input class="input" type="number" name="duration_min" min="0" max="600" value="60"></label>
+        <label class="text-xs font-medium space-y-1"><span><?= t('Distance (km)') ?></span>
+          <input class="input" type="number" name="distance_km" min="0" max="500" step="0.1"></label>
+        <label class="text-xs font-medium space-y-1"><span>TSS</span>
+          <input class="input" type="number" name="tss" min="0" max="500" step="1"></label>
+        <label class="text-xs font-medium space-y-1 col-span-2 md:col-span-1"><span><?= t('Notes') ?></span>
+          <input class="input" type="text" name="notes" maxlength="255" placeholder="<?= h(t('optionnel')) ?>"></label>
+        <div class="col-span-2 md:col-span-1"><button class="btn w-full" data-size="sm" type="submit"><?= t('Planifier') ?></button></div>
+      </form>
+    </div>
+
+    <?php if ($libJs): ?>
+    <script>
+    (function () {
+      const WOLIB = <?= json_encode($libJs, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP) ?>;
+      const f = document.getElementById('coachPlanForm');
+      if (!f) return;
+      let cur = null;
+      const svgBox = document.getElementById('woSvg'), warnBox = document.getElementById('woAbsWarn');
+      function clearSel() {
+        cur = null;
+        f.wo_id.value = '0';
+        document.getElementById('woStructure').value = '';
+        document.getElementById('woProfile').value = '';
+        document.getElementById('woMode').value = 'power';
+        if (svgBox) svgBox.innerHTML = '';
+        if (warnBox) warnBox.classList.add('hidden');
+        document.querySelectorAll('.coach-lib-chip').forEach(c => { c.classList.remove('ring-2'); c.classList.remove('ring-primary'); });
+      }
+      window.coachPick = function (id) {
+        const w = WOLIB[id];
+        if (!w) return;
+        if (cur === String(id)) { clearSel(); return; }        /* re-clic = désélection */
+        cur = String(id);
+        document.querySelectorAll('.coach-lib-chip').forEach(c => {
+          const on = c.dataset.woId === cur;
+          c.classList.toggle('ring-2', on); c.classList.toggle('ring-primary', on);
+        });
+        f.wo_id.value = id;
+        f.title.value = w.name;
+        f.duration_min.value = w.duration > 0 ? Math.round(w.duration / 60) : '';
+        f.tss.value = w.tss > 0 ? Math.round(w.tss) : '';
+        if (f.sport.querySelector('option[value="' + w.sport + '"]')) f.sport.value = w.sport;
+        f.distance_km.value = '';
+        document.getElementById('woStructure').value = w.structure || '';
+        document.getElementById('woProfile').value = w.profile || '';
+        document.getElementById('woMode').value = w.mode || 'power';
+        if (svgBox) svgBox.innerHTML = w.svg || '';
+        if (warnBox) warnBox.classList.toggle('hidden', w.unit !== 'abs');
+        f.title.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+      /* recherche live : filtre les chips puis les dossiers */
+      const inp = document.getElementById('coachLibSearch');
+      inp && inp.addEventListener('input', () => {
+        const q = inp.value.trim().toLowerCase();
+        let anyVisible = false;
+        document.querySelectorAll('#coachLibTree .coach-lib-folder').forEach(fo => {
+          let vis = 0;
+          fo.querySelectorAll('.coach-lib-chip').forEach(it => {
+            const hit = !q || (it.dataset.search || '').indexOf(q) !== -1;
+            it.classList.toggle('hidden', !hit);
+            if (hit) vis++;
+          });
+          if (q !== '') fo.open = vis > 0;
+          fo.classList.toggle('hidden', vis === 0);
+          if (vis > 0) anyVisible = true;
+          const cnt = fo.querySelector('.coach-lib-count');
+          if (cnt && q !== '') cnt.textContent = '(' + vis + ')';
+        });
+        const empty = document.getElementById('coachLibEmpty');
+        if (empty) empty.classList.toggle('hidden', anyVisible);
+      });
+    })();
+    </script>
+    <?php endif; ?>
+    <script>
+    (function () {
+      const pmcL = <?= json_encode(array_map(fn($x) => substr($x['k'], 8, 2) . '/' . substr($x['k'], 5, 2), $pmc90)) ?>,
+            pmcCtl = <?= json_encode(array_column($pmc90, 'ctl')) ?>,
+            pmcAtl = <?= json_encode(array_column($pmc90, 'atl')) ?>,
+            pmcTsb = <?= json_encode(array_column($pmc90, 'tsb')) ?>;
+      if (typeof Chart === 'undefined' || !pmcL.length) return;
+      new Chart('caPmc', {
+        type: 'line',
+        data: { labels: pmcL, datasets: [
+          { label: 'CTL (<?= t('forme') ?>)', data: pmcCtl, borderColor: '#6366f1', borderWidth: 2, pointRadius: 0, tension: 0.3 },
+          { label: 'ATL (<?= t('fatigue') ?>)', data: pmcAtl, borderColor: '#f43f5e', borderWidth: 1.5, pointRadius: 0, tension: 0.3 },
+          { label: 'TSB (<?= t('fraîcheur') ?>)', data: pmcTsb, borderColor: '#10b981', borderWidth: 1.5, pointRadius: 0, tension: 0.3 }
+        ] },
+        options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+          plugins: { legend: { labels: { boxWidth: 12, font: { size: 11 } } } },
+          scales: { x: { ticks: { maxTicksLimit: 10, font: { size: 10 } } }, y: { ticks: { font: { size: 10 } } } } }
+      });
+    })();
+    </script>
+    <?php foot(); exit;
+}
+
+/* ========================================================
+   COACH — DÉTAIL D'UNE SÉANCE DE L'ATHLÈTE (graphes / laps / commentaires)
+   ======================================================== */
+if ($p === 'coach_activity') {
+    head(t('Séance (vue coach)'), 'coach');
+    if (!coach_enabled() || !coach_is_coach()) {
+        echo '<div class="alert" data-variant="destructive"><h2>' . t('Accès réservé aux coaches.') . '</h2></div>';
+        foot(); exit;
+    }
+    $aid = (int)($_GET['aid'] ?? 0);
+    $actId = trim((string)($_GET['id'] ?? ''));
+    if ($aid <= 0 || $actId === '' || !coach_is_active(current_uid(), $aid)) {
+        echo '<div class="alert" data-variant="destructive"><h2>' . t('Tu ne suis pas cet athlète (ou l’accès a été révoqué).') . '</h2><p class="text-xs text-muted-foreground"><a class="underline" href="?p=coach">' . t('← Retour au roster') . '</a></p></div>';
+        foot(); exit;
+    }
+    $apd = coach_open_db($aid);
+    $a = null;
+    if ($apd) { $stG = $apd->prepare('SELECT * FROM activities WHERE id = ?'); $stG->execute([$actId]); $a = $stG->fetch(); }
+    if (!$a) {
+        echo '<div class="alert" data-variant="destructive"><h2>' . t('Séance introuvable (vue coach).') . '</h2><p class="text-xs text-muted-foreground"><a class="underline" href="?p=coach_athlete&id=' . $aid . '">' . t('← Retour à la fiche') . '</a></p></div>';
+        foot(); exit;
+    }
+
+    /* séries réduites côté serveur (même principe que la page détail : 1 pas, moyennes par bloc) */
+    $S = $a['streams'] ? (json_decode(gzuncompress($a['streams']), true) ?: []) : [];
+    $nStream = stream_length($S);
+    $step = max(1, (int)ceil($nStream / 700));
+    $ds = function (array $x) use ($step): array {
+        $x = clean($x);
+        if ($step === 1) return $x;
+        $o = [];
+        for ($i = 0, $n = count($x); $i < $n; $i += $step) {
+            $c = array_slice($x, $i, $step);
+            $o[] = round(array_sum($c) / count($c), 1);
+        }
+        return $o;
+    };
+    $pwSeries = !empty($S['watts']) ? $ds($S['watts']) : [];
+    $hrSeries = !empty($S['heartrate']) ? $ds($S['heartrate']) : [];
+    $spdSeries = !empty($S['velocity_smooth']) ? array_map(fn($v) => round($v * 3.6, 1), $ds($S['velocity_smooth'])) : [];
+    $altSeries = !empty($S['altitude']) ? $ds($S['altitude']) : [];
+    $nAxis = max(count($pwSeries), count($hrSeries), count($spdSeries), count($altSeries));
+    $xAxis = array_map(fn($i) => round($i * $step / 60, 1), range(0, max(0, $nAxis - 1)));
+
+    /* ftp/lthr de l'ATHLÈTE (sa base) si disponibles → zones / repères */
+    $aFtp = 0.0; $aLthr = 0.0;
+    try {
+        foreach ($apd->query("SELECT k, v FROM settings WHERE k IN ('ftp','lthr')")->fetchAll() as $kv) {
+            if ($kv['k'] === 'ftp') $aFtp = (float)$kv['v'];
+            if ($kv['k'] === 'lthr') $aLthr = (float)$kv['v'];
+        }
+    } catch (\Throwable $e) {}
+    [$laps, $lapSource] = laps_for_view($a, $S, $aFtp);
+    $cmts = coach_comment_list($aid, $actId);
+    ?>
+    <a href="?p=coach_athlete&id=<?= $aid ?>" class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:underline">← <?= t('Fiche athlète') ?></a>
+
+    <?php if (isset($_GET['cmt'])): ?><div class="alert"><h2><?= t('Commentaire envoyé à ton athlète.') ?></h2></div><?php endif; ?>
+    <?php if (isset($_GET['err'])): ?><div class="alert" data-variant="destructive"><h2><?= h((string)$_GET['err']) ?></h2></div><?php endif; ?>
+
+    <div class="card p-5 flex flex-wrap items-center gap-4">
+      <div class="min-w-0 flex-1">
+        <h1 class="truncate text-xl font-bold tracking-tight"><?= h((string)($a['name'] ?: $a['type'])) ?></h1>
+        <p class="text-sm text-muted-foreground"><?= h(substr((string)$a['date'], 0, 10)) ?> · <?= fmt_dur((int)$a['duration']) ?> · <?= $a['distance'] ? n($a['distance'] / 1000, 1) . ' km · ' : '' ?><?= tss_badge($a['tss'] !== null ? (float)$a['tss'] : null, $a['tss_type'] ?? 'power') ?></p>
+      </div>
+      <span class="flex items-center gap-1.5"><?= sport_badge((string)$a['sport'], (string)$a['type']) ?></span>
+    </div>
+
+    <?php if (!$nStream): ?>
+      <div class="alert"><h2><?= t('Pas de streams pour cette séance (aucun fichier importé).') ?></h2></div>
+    <?php else: ?>
+    <div class="card"><section class="p-4 space-y-2">
+      <h3 class="text-sm font-semibold"><?= t('Courbes (puissance / FC / vitesse)') ?></h3>
+      <div class="h-64"><canvas id="caStreams"></canvas></div>
+      <p class="text-xs text-muted-foreground"><?= $aFtp > 0 ? 'FTP de l’athlète : ' . n($aFtp, 0) . ' W · ' . t('LTHR') . ' : ' . n($aLthr, 0) . ' bpm' : t('FTP/LTHR de l’athlète non configurés (chez lui).') ?></p>
+    </section></div>
+
+    <?php if ($laps): ?>
+    <div class="card">
+      <section class="p-4 pb-0"><h3 class="text-sm font-semibold"><?= t('Séquences détectées') ?></h3>
+        <p class="text-xs text-muted-foreground"><?= $lapSource === 'manual' ? t('découpage personnalisé') : ($lapSource === 'icu' ? t('tours de l’appareil') : t('intervalles détectés')) ?></p></section>
+      <div class="table-container border-0"><table class="table">
+        <thead><tr><th>#</th><th><?= t('Séance') ?></th><th><?= t('Durée') ?></th><th><?= t('Dist.') ?></th><th><?= t('Puiss.') ?></th><th>IF</th><th><?= t('FC moy.') ?></th><th><?= t('FC max') ?></th></tr></thead>
+        <tbody>
+        <?php foreach ($laps as $iv): ?>
+          <tr class="<?= !empty($iv['is_work']) ? 'bg-primary/5 font-medium' : '' ?>">
+            <td class="font-bold text-xs"><?= (int)($iv['id'] ?? 0) ?></td>
+            <td><span class="badge" data-variant="<?= !empty($iv['is_work']) ? 'default' : 'outline' ?>"><?= h((string)($iv['label'] ?? (!empty($iv['is_work']) ? 'Effort' : 'Récup'))) ?></span></td>
+            <td class="tabular-nums text-xs"><?= fmt_dur((int)($iv['duration'] ?? 0)) ?></td>
+            <td class="tabular-nums text-xs"><?= !empty($iv['distance']) ? n($iv['distance'] / 1000, 2) . ' km' : '–' ?></td>
+            <td class="tabular-nums text-xs font-semibold"><?= !empty($iv['avg_w']) ? n((float)$iv['avg_w']) . ' W' : '–' ?></td>
+            <td class="tabular-nums text-xs"><?= !empty($iv['if_']) ? n((float)$iv['if_'], 2) : '–' ?></td>
+            <td class="tabular-nums text-xs"><?= !empty($iv['avg_hr']) ? round((float)$iv['avg_hr']) : '–' ?></td>
+            <td class="tabular-nums text-xs"><?= !empty($iv['max_hr']) ? round((float)$iv['max_hr']) : '–' ?></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody></table></div>
+    </div>
+    <?php endif; ?>
+    <?php endif; ?>
+
+    <div class="card">
+      <section class="p-4 pb-0"><h3 class="text-sm font-semibold"><?= t('Commentaires du coach') ?><?= $cmts ? ' (' . count($cmts) . ')' : '' ?></h3></section>
+      <div class="p-4 space-y-2">
+        <?php foreach ($cmts as $cc): ?>
+          <p class="rounded bg-muted/50 px-3 py-2 text-sm"><b><?= h($cc['coach_name']) ?></b> · <span class="text-xs text-muted-foreground"><?= date('d/m/Y H:i', (int)$cc['ts']) ?></span><br><?= h($cc['body']) ?></p>
+        <?php endforeach; ?>
+        <?php if (!$cmts): ?><p class="text-sm text-muted-foreground"><?= t('Aucun commentaire pour l’instant.') ?></p><?php endif; ?>
+        <form method="post" action="?p=coach_activity" class="space-y-2">
+          <input type="hidden" name="coach_cmt_act" value="c">
+          <input type="hidden" name="athlete_id" value="<?= $aid ?>">
+          <input type="hidden" name="activity_id" value="<?= h($actId) ?>">
+          <textarea class="input" name="body" rows="3" maxlength="2000" placeholder="<?= h(t('Un mot pour ton athlète…')) ?>"></textarea>
+          <button class="btn" data-size="sm" type="submit"><?= t('Envoyer') ?></button>
+        </form>
+      </div>
+    </div>
+
+    <?php if ($nStream): ?>
+    <script>
+    (function () {
+      const x = <?= json_encode($xAxis) ?>,
+            pw = <?= json_encode($pwSeries) ?>,
+            hr = <?= json_encode($hrSeries) ?>,
+            spd = <?= json_encode($spdSeries) ?>;
+      if (typeof Chart === 'undefined' || !x.length) return;
+      const D = [
+        { label: 'W', data: pw, yAxisID: 'y', borderColor: '#10b981', borderWidth: 1.5, pointRadius: 0, tension: 0.2 },
+        { label: 'bpm', data: hr, yAxisID: 'y1', borderColor: '#f43f5e', borderWidth: 1.5, pointRadius: 0, tension: 0.2 },
+        { label: 'km/h', data: spd, yAxisID: 'y1', borderColor: '#3b82f6', borderWidth: 1.5, pointRadius: 0, tension: 0.2 }
+      ].filter(d => d.data.length);
+      new Chart('caStreams', {
+        type: 'line',
+        data: { labels: x, datasets: D },
+        options: { maintainAspectRatio: false, animation: false,
+          plugins: { legend: { labels: { boxWidth: 12, font: { size: 11 } } } },
+          interaction: { mode: 'index', intersect: false },
+          scales: { x: { ticks: { maxTicksLimit: 10, font: { size: 10 } }, title: { display: true, text: 'min', font: { size: 10 } } },
+            y: { position: 'left', ticks: { font: { size: 10 } }, title: { display: true, text: 'W', font: { size: 10 } } },
+            y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { font: { size: 10 } }, title: { display: true, text: 'bpm / km/h', font: { size: 10 } } }
+          } }
+      });
+    })();
+    </script>
+    <?php endif; ?>
+    <?php foot(); exit;
+}
+
 if ($p === 'zones') {
-    head('Zones d’entraînement', 'zones');
+    head(t('Zones d’entraînement'), 'zones');
     $lthr = (float)cfg('lthr', 0);
     $runThrPace = (int)cfg('run_thr_pace', 0);
 
@@ -4691,7 +8284,7 @@ if ($p === 'zones') {
    PROGRESSION (RAPPORT HEBDO / EFFICIENCE / RECORDS)
    ======================================================== */
 if ($p === 'progress') {
-    head('Progression', 'progress');
+    head(t('Progression'), 'progress');
     if (!$count) { empty_state(); foot(); exit; }
 
     $wks = array_values(progress_weeks(10));
@@ -4707,8 +8300,62 @@ if ($p === 'progress') {
         return sprintf('%s%s%s vs semaine précédente', $d > 0 ? '+' : ($d < 0 ? '−' : '='), n(abs($d), $dec), $unit);
     };
     $dfmt = fn(?string $d): string => $d ? date('d/m/y', strtotime($d)) : '–';
-    $feelLb = ['top' => 'Au top 💪', 'bien' => 'Bien 🙂', 'normal' => 'Normal 😐', 'dur' => 'Dur 😕', 'epuise' => 'Épuisé 🥵'];
+    $feelLb = ['top' => 'Au top', 'bien' => 'Bien', 'normal' => 'Normal', 'dur' => 'Dur', 'epuise' => 'Épuisé'];
     $gs = progress_goal_status();
+
+    /* Volume annuel : heures et km par sport — année civile (1er janvier → 31 décembre), année sélectionnable */
+    $volYr = (int)($_GET['voly'] ?? date('Y'));
+    $volYrMin = (int)$pdo->query("SELECT MIN(substr(date,1,4)) FROM activities WHERE date IS NOT NULL AND date <> ''")->fetchColumn() ?: (int)date('Y');
+    if ($volYrMin < 2000 || $volYrMin > (int)date('Y')) $volYrMin = (int)date('Y');
+    if ($volYr < $volYrMin || $volYr > (int)date('Y')) $volYr = (int)date('Y');
+    $volYears = [];
+    for ($y = $volYrMin; $y <= (int)date('Y'); $y++) $volYears[] = $y;
+    $volYear = [];
+    $volMonths = [];
+    $stVol = $pdo->prepare("SELECT substr(date,1,10) d, sport, duration, distance, tss FROM activities WHERE substr(date,1,10) >= ? AND substr(date,1,10) <= ?");
+    $stVol->execute([$volYr . '-01-01', $volYr . '-12-31']);
+    foreach ($stVol->fetchAll() as $r) {
+        $sp = $r['sport'];
+        $m = substr($r['d'], 0, 7);
+        $h = (int)$r['duration'] / 3600;
+        $km = (float)$r['distance'] / 1000;
+        if (!isset($volYear[$sp])) $volYear[$sp] = ['h' => 0.0, 'km' => 0.0, 'tss' => 0.0, 'n' => 0];
+        $volYear[$sp]['h'] += $h;
+        $volYear[$sp]['km'] += $km;
+        $volYear[$sp]['tss'] += (float)$r['tss'];
+        $volYear[$sp]['n']++;
+        if (!isset($volMonths[$m][$sp])) $volMonths[$m][$sp] = ['h' => 0.0, 'km' => 0.0, 'n' => 0];
+        $volMonths[$m][$sp]['h'] += $h;
+        $volMonths[$m][$sp]['km'] += $km;
+        $volMonths[$m][$sp]['n']++;
+    }
+    $volSports = ['ride' => 'Vélo', 'run' => 'Course', 'swim' => 'Natation', 'other' => 'Autre'];
+    $volColors = ['ride' => '#0284c7', 'run' => '#10b981', 'swim' => '#06b6d4', 'other' => '#8b5cf6'];
+    $volMsFr = [1 => 'janv.', 2 => 'févr.', 3 => 'mars', 4 => 'avr.', 5 => 'mai', 6 => 'juin', 7 => 'juil.', 8 => 'août', 9 => 'sept.', 10 => 'oct.', 11 => 'nov.', 12 => 'déc.'];
+    $volRows = [];   /* [label, h, km, n, per-sport] — 12 mois de l'année civilé, janvier → décembre */
+    for ($m = 1; $m <= 12; $m++) {
+        $mk = sprintf('%04d-%02d', $volYr, $m);
+        $rowS = $volMonths[$mk] ?? [];
+        $th = 0.0;
+        $tkm = 0.0;
+        $tn = 0;
+        foreach ($rowS as $s) { $th += $s['h']; $tkm += $s['km']; $tn += $s['n']; }
+        $volRows[] = ['m' => $mk, 'lbl' => $volMsFr[(int)substr($mk, 5, 2)] . ' ' . substr($mk, 2, 2), 'h' => $th, 'km' => $tkm, 'n' => $tn, 'sp' => $rowS];
+    }
+    /* séries des camemberts : sports réellement pratiqués */
+    $volCLbl = [];
+    $volCCol = [];
+    $volCH = [];
+    $volCK = [];
+    foreach ($volSports as $vk => $vl) {
+        $vy = $volYear[$vk] ?? null;
+        if ($vy && ($vy['h'] > 0.01 || $vy['km'] > 0.01)) {
+            $volCLbl[] = $vl;
+            $volCCol[] = $volColors[$vk];
+            $volCH[] = round($vy['h'], 1);
+            $volCK[] = round($vy['km']);
+        }
+    }
     ?>
     <div class="space-y-6">
       <div>
@@ -4803,6 +8450,87 @@ if ($p === 'progress') {
         </section>
       </div>
 
+      <!-- Volume annuel -->
+      <div class="card" id="volCard">
+        <header class="p-4 border-b flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <h3 class="text-base font-semibold">Volume annuel — heures &amp; kilomètres</h3>
+            <p class="text-xs text-muted-foreground">Année <?= $volYr ?> · du 1er janvier au 31 décembre, répartition par sport — camemberts + mois par mois</p>
+          </div>
+          <label class="flex items-center gap-2 text-xs text-muted-foreground">Année
+            <select class="input h-8 w-24 text-sm" onchange="if (this.value) location.href = '?p=progress&voly=' + this.value + '#volCard'">
+              <?php foreach ($volYears as $vy2): ?>
+                <option value="<?= $vy2 ?>"<?= $vy2 === $volYr ? ' selected' : '' ?>><?= $vy2 ?></option>
+              <?php endforeach; ?>
+            </select>
+          </label>
+        </header>
+        <section class="p-4 space-y-4">
+          <?php
+          $volTh = array_sum(array_column($volYear, 'h'));
+          $volTkm = array_sum(array_column($volYear, 'km'));
+          $volTn = array_sum(array_column($volYear, 'n'));
+          ?>
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div class="rounded-lg border p-3">
+              <p class="mb-2 text-xs font-medium text-muted-foreground">Heures par sport (<?= $volYr ?>)</p>
+              <div class="h-56 w-full"><canvas id="volHours"></canvas></div>
+            </div>
+            <div class="rounded-lg border p-3">
+              <p class="mb-2 text-xs font-medium text-muted-foreground">Kilomètres par sport (<?= $volYr ?>)</p>
+              <div class="h-56 w-full"><canvas id="volKm"></canvas></div>
+            </div>
+          </div>
+          <div class="table-container">
+            <table class="table text-sm">
+              <thead>
+                <tr>
+                  <th>Mois</th>
+                  <th>Séances</th>
+                  <th>Temps</th>
+                  <th class="text-sky-600 dark:text-sky-400">Vélo</th>
+                  <th class="text-emerald-600 dark:text-emerald-400">Course</th>
+                  <th class="text-cyan-600 dark:text-cyan-400">Natation</th>
+                  <th class="text-purple-600 dark:text-purple-400">Autre</th>
+                </tr>
+              </thead>
+              <tbody>
+                <?php foreach (array_reverse($volRows) as $vr): ?>
+                <tr class="<?= $vr['m'] === date('Y-m') ? 'bg-muted/40 font-semibold' : '' ?><?= $vr['n'] === 0 ? ' opacity-50' : '' ?>">
+                  <td class="font-medium"><?= h(ucfirst($vr['lbl'])) ?></td>
+                  <td class="tabular-nums"><?= $vr['n'] ?: '–' ?></td>
+                  <td class="tabular-nums font-semibold"><?= $vr['h'] > 0 ? n($vr['h'], 1) . ' h' : '–' ?></td>
+                  <?php foreach (['ride', 'run', 'swim', 'other'] as $vk): $vs = $vr['sp'][$vk] ?? null; ?>
+                    <td class="tabular-nums text-xs"><?= $vs ? n($vs['h'], 1) . ' h · ' . n($vs['km'], ($vk === 'swim' && $vs['km'] < 100) ? 1 : 0) . ' km' : '–' ?></td>
+                  <?php endforeach; ?>
+                </tr>
+                <?php endforeach; ?>
+              </tbody>
+              <tfoot>
+                <tr class="bg-muted/40 border-t font-semibold">
+                  <td>Total <?= $volYr ?></td>
+                  <td class="tabular-nums"><?= $volTn ?></td>
+                  <td class="tabular-nums"><?= n($volTh, 0) ?> h</td>
+                  <?php foreach (['ride', 'run', 'swim', 'other'] as $vk): $vy = $volYear[$vk] ?? null; ?>
+                    <td class="tabular-nums text-xs"><?= $vy && $vy['n'] > 0 ? n($vy['h'], 0) . ' h · ' . n($vy['km'], 0) . ' km' : '–' ?></td>
+                  <?php endforeach; ?>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </section>
+        <script>
+        (function () {
+          const lb = <?= json_encode($volCLbl, JSON_UNESCAPED_UNICODE) ?>;
+          const cc = <?= json_encode($volCCol) ?>;
+          if (!lb.length) return;
+          const opt = { maintainAspectRatio: false, cutout: '55%', plugins: { legend: { position: 'bottom' } } };
+          new Chart('volHours', { type: 'doughnut', data: { labels: lb, datasets: [{ data: <?= json_encode($volCH) ?>, backgroundColor: cc, borderWidth: 0 }] }, options: opt });
+          new Chart('volKm', { type: 'doughnut', data: { labels: lb, datasets: [{ data: <?= json_encode($volCK) ?>, backgroundColor: cc, borderWidth: 0 }] }, options: opt });
+        })();
+        </script>
+      </div>
+
       <!-- Efficience TSS/RPE -->
       <div class="card" id="effCard">
         <header class="p-4 border-b">
@@ -4814,7 +8542,7 @@ if ($p === 'progress') {
             <?php
             stat_card('30 derniers jours', $eff['avg30'] !== null ? n($eff['avg30'], 1) : '–', 'TSS/RPE moyen');
             stat_card('30 j précédents', $eff['avgPrev'] !== null ? n($eff['avgPrev'], 1) : '–', 'comparaison');
-            stat_card('Tendance', $eff['delta'] !== null ? sprintf('%+.1f', $eff['delta']) : '–', $eff['delta'] !== null ? ($eff['delta'] > 0 ? 'en progression 🙂' : ($eff['delta'] < 0 ? 'en baisse — surveille' : 'stable')) : 'pas assez de données');
+            stat_card('Tendance', $eff['delta'] !== null ? sprintf('%+.1f', $eff['delta']) : '–', $eff['delta'] !== null ? ($eff['delta'] > 0 ? 'en progression' : ($eff['delta'] < 0 ? 'en baisse — surveille' : 'stable')) : 'pas assez de données');
             stat_card('Séances notées', (string)count($eff['vals']), 'avec TSS et RPE renseignés (90 j)');
             ?>
           </div>
@@ -4874,6 +8602,46 @@ if ($p === 'progress') {
         <?php endforeach; ?>
       </div>
 
+      <?php $heat = progress_heatmap(); $heatLvl = function (float $tss): string {
+          if ($tss <= 0) return 'bg-muted';
+          if ($tss < 100) return 'bg-emerald-500/25';
+          if ($tss < 200) return 'bg-emerald-500/45';
+          if ($tss < 350) return 'bg-emerald-500/70';
+          return 'bg-emerald-500';
+      }; ?>
+      <div class="card" id="heatCard">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Assiduité — 12 derniers mois</h3>
+          <p class="text-xs text-muted-foreground">Une case par jour, intensité selon le TSS (tous sports) · série en cours : <?= (int)$heat['streak'] ?> jour(s) · record : <?= (int)$heat['longest'] ?> jours</p>
+        </header>
+        <section class="p-4 space-y-3">
+          <div class="overflow-x-auto pb-1">
+            <div class="flex gap-[3px] w-max mx-auto sm:mx-0">
+              <?php foreach (array_chunk($heat['cells'], 7, true) as $chunk): ?>
+                <div class="flex flex-col gap-[3px]">
+                  <?php foreach ($chunk as $k => $c): ?>
+                    <span class="inline-block h-3 w-3 rounded-[3px] <?= $heatLvl($c['tss']) ?>" title="<?= h(date('d/m', strtotime($k)) . ' — ' . ($c['n'] ? $c['n'] . ' séance(s), ' . round($c['tss']) . ' TSS' : 'repos')) ?>"></span>
+                  <?php endforeach; ?>
+                </div>
+              <?php endforeach; ?>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
+            <span><?= n($heat['sessions']) ?> séances</span>
+            <span><?= n($heat['active_days']) ?> jours actifs</span>
+            <span><?= n($heat['tss']) ?> TSS cumulés</span>
+            <span class="inline-flex items-center gap-1.5 ml-auto">Moins
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-muted"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/25"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/45"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500/70"></span>
+              <span class="inline-block h-3 w-3 rounded-[3px] bg-emerald-500"></span>
+            Plus</span>
+          </div>
+        </section>
+      </div>
+
+
       <!-- Alertes -->
       <div class="card" id="progressAlerts">
         <header class="p-4 border-b">
@@ -4882,7 +8650,7 @@ if ($p === 'progress') {
         </header>
         <section class="p-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
           <?php if (!$alerts): ?>
-            <p class="text-sm text-muted-foreground col-span-full">Aucun signal d'alerte — charge et récupération sont cohérentes. 👌</p>
+            <p class="text-sm text-muted-foreground col-span-full">Aucun signal d'alerte — charge et récupération sont cohérentes.</p>
           <?php else: foreach ($alerts as $al): $sev = alert_sev($al['sev']); ?>
             <div class="rounded-lg border p-3 <?= $sev['box'] ?>">
               <div class="flex items-center gap-2 text-sm font-medium mb-1"><?= $sev['dot'] ?><?= h($al['title']) ?></div>
@@ -4952,30 +8720,30 @@ if ($p === 'progress') {
    PARAMÈTRES (SETTINGS)
    ======================================================== */
 if ($p === 'settings') {
-    head('Paramètres', 'settings');
+    head(t('Paramètres'), 'settings');
     $pt = (int)cfg('run_thr_pace', 0);
     $f = fn($k, $d = '') => h(cfg($k, $d));
+    $gs = garmin_status();
+    $gsUidErr = '';
+    if ($gs['connected'] && $gs['user_id'] === '') {
+        try { garmin_permissions(); $gs['user_id'] = (string)cfg('garmin_user_id', ''); $gs['display'] = (string)cfg('garmin_user_display', ''); } catch (Throwable $e) { $gsUidErr = $e->getMessage(); }
+    }
+    $zs = zepp_status();
+    $isAdm = !auth_enabled() || is_admin();
+    $icuOk = trim((string)cfg('api_key', '')) !== '';
     ?>
-    <div class="space-y-6 max-w-3xl">
+    <div class="space-y-6">
       <div>
-        <h1 class="text-2xl font-bold tracking-tight">Paramètres physiologiques & Connexions</h1>
-        <p class="text-sm text-muted-foreground">Configurez vos seuils d'entraînement et la synchronisation avec intervals.icu</p>
+        <h1 class="text-2xl font-bold tracking-tight">Paramètres</h1>
+        <p class="text-sm text-muted-foreground">Compte, connexions, seuils d'entraînement et module coach — tout se règle ici</p>
+      </div>
+
+      <div id="settingsTabs" class="flex w-fit gap-1 rounded-lg border p-1">
+        <button type="button" data-stab="params" class="rounded-md px-3 py-1.5 text-sm">Paramètres</button>
+        <button type="button" data-stab="connexions" class="rounded-md px-3 py-1.5 text-sm">Connexions</button>
       </div>
 
       <?php if (isset($_GET['purged'])): ?><div class="alert" data-variant="destructive"><h2>Base réinitialisée : toutes les données locales ont été supprimées.</h2></div><?php endif; ?>
-
-      <div class="card p-6 space-y-3">
-        <header>
-          <h3 class="text-base font-semibold">Apparence</h3>
-          <p class="text-xs text-muted-foreground">Style de l'interface (Basecoat) — appliqué immédiatement, mémorisé sur cet appareil</p>
-        </header>
-        <div class="field max-w-56">
-          <label class="text-xs font-medium">Style</label>
-          <select id="styleSel" class="select h-9 text-sm">
-            <?php foreach (['vega', 'nova', 'maia', 'lyra', 'mira', 'luma', 'sera', 'rhea'] as $s) echo '<option value="' . $s . '">' . ucfirst($s) . '</option>'; ?>
-          </select>
-        </div>
-      </div>
 
       <?php if (isset($_GET['saved'])): ?>
         <div class="alert">
@@ -4985,16 +8753,41 @@ if ($p === 'settings') {
       <?php endif; ?>
 
       <?php if (isset($_GET['welcome'])): ?>
-        <div class="alert"><h3>Bienvenue sur TRQ 👋</h3><p class="text-xs text-muted-foreground">Pour commencer : renseignez votre clé API intervals.icu et vos seuils ci-dessous, enregistrez, puis lancez « Synchroniser ». Vous pouvez aussi générer des données de démonstration depuis le tableau de bord.</p></div>
+        <div class="alert"><h3>Bienvenue sur TRQ</h3><p class="text-xs text-muted-foreground">Pour commencer : renseignez votre clé API intervals.icu et vos seuils ci-dessous, enregistrez, puis lancez « Synchroniser ». Vous pouvez aussi générer des données de démonstration depuis le tableau de bord.</p></div>
+      <?php endif; ?>
+
+      <?php if (isset($_GET['err'])): ?>
+        <div class="alert" data-variant="destructive"><h2><?= h((string)$_GET['err']) ?></h2></div>
+      <?php endif; ?>
+
+      <?php if (isset($_GET['garmin'])): ?>
+        <?php if ((int)$_GET['garmin'] === 1): ?>
+        <?php $gmAdmin = !auth_enabled() || ((current_user()['role'] ?? '') === 'admin'); ?>
+        <div class="alert"><h3>Compte Garmin Connect lié ✓</h3><p class="text-xs text-muted-foreground"><?= $gmAdmin ? "Reste 2 étapes : ① enregistrer l'URL du webhook (affichée dans la carte Garmin) sur les endpoints push du portail Garmin — c'est elle qui fera arriver séances, sommeil, FC repos et HRV ; ② « Envoyer (7 j) » pour pousser tes séances structurées vers la montre." : 'C\'est tout : Garmin enverra automatiquement tes séances et tes données de santé dès que ta montre se synchronise.' ?></p></div>
+        <?php else: ?>
+        <div class="alert"><h3>Garmin déconnecté</h3><p class="text-xs text-muted-foreground">Aucune donnée Garmin n'est conservée : les clés d'accès ont été supprimées de ta base.</p></div>
+        <?php endif; ?>
       <?php endif; ?>
 
       <?php if (auth_enabled()): $cu = current_user(); ?>
-      <div class="card p-6 space-y-4">
+      <div id="compte" class="card p-6 space-y-4 scroll-mt-20 sgroup-params max-w-3xl">
         <header class="flex items-start justify-between gap-3">
           <div><h3 class="text-base font-semibold">Mon compte</h3>
-            <p class="text-xs text-muted-foreground"><?= h($cu['name']) ?> · <?= h($cu['email']) ?> · <?= $cu['role'] === 'admin' ? 'administrateur' : 'utilisateur' ?></p></div>
+            <p class="text-xs text-muted-foreground"><?= h($cu['name']) ?> · <?= h($cu['email']) ?> · <?= $cu['role'] === 'admin' ? 'administrateur' : ($cu['role'] === 'coach' ? 'coach' : 'utilisateur') ?></p></div>
           <form method="post" action="login.php?a=logout"><button class="btn" data-variant="outline" data-size="sm" type="submit">Se déconnecter</button></form>
         </header>
+        <form method="post" enctype="multipart/form-data" action="?p=settings" class="flex flex-wrap items-center gap-3">
+          <input type="hidden" name="avatar_post" value="1">
+          <?php $av = avatar_info(); ?>
+          <?php if ($av): ?><img class="size-12 rounded-full object-cover border" alt="" src="?p=avatar&v=<?= (int)$av['ts'] ?>"><?php else: ?><span class="flex size-12 shrink-0 items-center justify-center rounded-full bg-primary text-lg font-semibold text-primary-foreground"><?= h(mb_strtoupper(mb_substr(trim((string)$cu['name']) ?: '?', 0, 1))) ?></span><?php endif; ?>
+          <div class="min-w-0">
+            <p class="text-sm font-medium">Photo de profil</p>
+            <p class="text-xs text-muted-foreground">JPEG, PNG, WebP ou GIF · 4 Mo max · recadrée en carré 256px si possible</p>
+          </div>
+          <input class="input h-9 w-auto max-w-full text-sm" type="file" name="avatar_file" accept="image/jpeg,image/png,image/webp,image/gif">
+          <button class="btn" data-size="sm" type="submit">Enregistrer la photo</button>
+          <?php if ($av): ?><button class="btn" data-variant="ghost" data-size="sm" type="submit" name="avatar_remove" value="1">Supprimer</button><?php endif; ?>
+        </form>
         <div class="grid gap-3 sm:grid-cols-3">
           <div class="field"><label class="text-xs font-medium">Mot de passe actuel</label><input class="input text-sm" type="password" id="pwCur" autocomplete="current-password"></div>
           <div class="field"><label class="text-xs font-medium">Nouveau mot de passe</label><input class="input text-sm" type="password" id="pwNew" autocomplete="new-password"></div>
@@ -5006,9 +8799,38 @@ if ($p === 'settings') {
           <p class="mt-2 text-xs text-muted-foreground">Supprime définitivement votre compte et toutes vos données (activités, séances, réglages). Cette action est irréversible.</p>
           <div class="mt-3 flex flex-wrap items-center gap-2"><input class="input h-8 w-56 text-sm" type="password" id="accDelPw" placeholder="Votre mot de passe" autocomplete="current-password"><button type="button" class="btn" data-variant="destructive" data-size="sm" id="accDelBtn">Supprimer définitivement</button><span class="text-xs text-destructive" id="accDelMsg"></span></div>
         </details>
+        <div class="rounded-lg border p-3 space-y-3">
+          <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Apparence & langue</p>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div class="field">
+              <label class="text-xs font-medium">Style</label>
+              <select id="styleSel" class="select h-9 text-sm">
+                <?php foreach (['vega', 'nova', 'maia', 'lyra', 'mira', 'luma', 'sera', 'rhea'] as $s) echo '<option value="' . $s . '">' . ucfirst($s) . '</option>'; ?>
+              </select>
+            </div>
+            <form method="post" action="?p=settings" class="field">
+              <label class="text-xs font-medium" for="langSel">Langue / Language</label>
+              <select id="langSel" name="lang" class="select h-9 text-sm" onchange="this.form.submit()">
+                <?php foreach (trq_langs() as $trqLc => $trqLn): ?>
+                <option value="<?= $trqLc ?>"<?= trq_lang() === $trqLc ? ' selected' : '' ?>><?= htmlspecialchars($trqLn, ENT_QUOTES, 'UTF-8') ?></option>
+                <?php endforeach; ?>
+              </select>
+              <noscript><button class="btn mt-2" data-size="sm" type="submit">OK</button></noscript>
+            </form>
+          </div>
+        </div>
       </div>
       <script>
-      document.getElementById('pwChangeBtn')?.addEventListener('click', async () => {
+      document.addEventListener('click', async (ev) => {   // délégation : la carte coach est rendue plus bas dans le DOM
+      const btn = ev.target instanceof Element ? ev.target.closest('#coachCodeCopy') : null;
+      if (!btn) return;
+      const code = (btn.closest('div.card')?.querySelector('code')?.textContent ?? '').trim();
+      if (!code) return;
+      try { await navigator.clipboard.writeText(code); btn.textContent = '✓'; }
+      catch (e) { btn.textContent = code; }
+      setTimeout(() => { btn.textContent = <?= json_encode(t('Copier')) ?>; }, 1600);
+    });
+    document.getElementById('pwChangeBtn')?.addEventListener('click', async () => {
         const m = document.getElementById('pwMsg'); m.className = 'text-xs text-muted-foreground'; m.textContent = '…';
         try {
           await call('account_password', {current: pwCur.value, new: pwNew.value, new2: pwNew2.value});
@@ -5024,12 +8846,26 @@ if ($p === 'settings') {
       <?php endif; ?>
 
       <form method="post" class="space-y-6">
-        <div class="card p-6 space-y-4">
-          <header>
-            <h3 class="text-base font-semibold">Connexion intervals.icu</h3>
-            <p class="text-xs text-muted-foreground">Générez une clé API sur intervals.icu → Settings → Developer Settings</p>
+        <div id="connexions" class="scroll-mt-20 space-y-3 sgroup-connex">
+          <div>
+            <h2 class="text-lg font-semibold tracking-tight">Connexions</h2>
+            <p class="text-xs text-muted-foreground">Un service par carte : séances, données de santé, envoi des entraînements structurés</p>
+          </div>
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div id="connexion-icu" class="card p-5 space-y-3 scroll-mt-20">
+          <header class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-orange-500/15 font-bold text-orange-500"><svg viewBox="0 0 24 24" class="size-6" fill="currentColor"><circle cx="12" cy="5" r="2.2"/><rect x="10.2" y="9.5" width="3.6" height="11" rx="1.8"/></svg></span>
+              <div>
+                <h3 class="text-base font-semibold">intervals.icu</h3>
+                <p class="text-xs text-muted-foreground">Séances, TSS, calendrier — la source principale de tes données d'entraînement</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="<?= $icuOk ? 'default' : 'outline' ?>"><?= $icuOk ? '✓ Connecté' : 'Clé à renseigner' ?></span>
           </header>
-          <div class="grid gap-4">
+          <?php if ($icuOk): ?><p class="text-sm"><?= (int)cfg('icu_linked_at', '0') > 0 ? 'Connecté depuis le <b>' . h(date('d/m/Y', (int)cfg('icu_linked_at', '0'))) . '</b>' : 'Connecté' ?><?= (string)cfg('athlete_id', '0') !== '0' ? ' <span class="text-xs text-muted-foreground">· athlète #' . h(cfg('athlete_id', '0')) . '</span>' : '' ?></p><?php endif; ?>
+          <?php $icuFold = $icuOk && !$isAdm; ?>
+          <?php if ($icuFold): ?><details class="rounded-lg border p-3"><summary class="cursor-pointer text-sm font-medium">Modifier la clé API ou l’ID athlète</summary><div class="mt-3 grid gap-4"><?php else: ?><div class="grid gap-4"><?php endif; ?>
             <div class="field">
               <label class="text-xs font-medium">Clé API intervals.icu</label>
               <input class="input text-sm" type="password" name="api_key" value="<?= $f('api_key') ?>" autocomplete="off" placeholder="ex: 123456789abcdef">
@@ -5037,9 +8873,9 @@ if ($p === 'settings') {
             <div class="field">
               <label class="text-xs font-medium">ID Athlète (laissez 0 pour votre propre profil)</label>
               <input class="input text-sm" type="text" name="athlete_id" value="<?= $f('athlete_id', '0') ?>" inputmode="numeric">
-              <p class="text-[11px] text-muted-foreground">Nombre seul, sans « i » ni espaces (ex : 27729 — depuis une URL intervals.icu/athlete/<b>i27729</b>, ne gardez que 27729).</p>
+              <p class="text-[11px] text-muted-foreground">Nombre seul, sans « i » ni espaces (ex : 12345 — depuis une URL intervals.icu/athlete/<b>i12345</b>, ne gardez que 12345).</p>
             </div>
-          </div>
+          <?php if ($icuFold): ?></div></details><?php else: ?></div><?php endif; ?>
         </div>
 
         <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
@@ -5067,6 +8903,448 @@ if ($p === 'settings') {
           </div>
         </div>
         <?php endif; ?>
+
+        <div id="connexion-garmin" class="card p-5 space-y-3 scroll-mt-20">
+          <header class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-[#007cc3]/15 text-[#007cc3] dark:text-[#4db2ff]"><svg viewBox="0 0 24 24" class="size-6" fill="currentColor"><path d="M12 3.2 21.8 20.8H2.2Z"/></svg></span>
+              <div>
+                <h3 class="text-base font-semibold">Garmin Connect</h3>
+                <p class="text-xs text-muted-foreground">Accès Starter activé — santé &amp; activités en push, envoi des séances structurées vers la montre</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="<?= $gs['connected'] ? 'default' : 'outline' ?>"><?= $gs['connected'] ? '✓ Connecté' : ($gs['configured'] ? 'Prêt à connecter' : ($isAdm ? 'Clés à renseigner' : 'Bientôt disponible')) ?></span>
+          </header>
+
+          <?php if ($gs['connected']): ?>
+          <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
+            <span><?= $gs['linked_at'] > 0 ? 'Connecté depuis le <b>' . h(date('d/m/Y', (int)$gs['linked_at'])) . '</b>' : 'Compte lié' ?> : <b><?= $gs['display'] !== '' ? h($gs['display']) : 'Garmin Connect' ?></b></span>
+            <?php if ($gs['user_id'] !== ''): ?><span class="text-xs text-muted-foreground">ID Garmin : <code class="text-foreground" id="garminUid"><?= h($gs['user_id']) ?></code> <button type="button" class="underline decoration-dotted hover:text-foreground" onclick="navigator.clipboard.writeText('<?= h($gs['user_id']) ?>').then(()=>{this.textContent='Copié ✓';setTimeout(()=>this.textContent='Copier',1500)})">Copier</button> <span class="opacity-60">(identifiant du routage des push webhook)</span></span>
+            <?php else: ?><span class="text-xs text-amber-600 dark:text-amber-400">ID Garmin indisponible<?= $gsUidErr !== '' ? ' — ' . h($gsUidErr) : '' ?>. Il se remplira automatiquement au prochain push webhook, ou via « Tester la connexion ».</span><?php endif; ?>
+            <span class="text-xs text-muted-foreground">Connexion permanente — le token se renouvelle tout seul (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
+            <?php if (!empty($gs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($gs['token_note']) ?></span><?php endif; ?>
+            <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_garmin.php?disconnect=1">Déconnecter</a>
+          </div>
+          <?php else: ?>
+          <p class="text-sm text-muted-foreground">Fichier .FIT complet analysé (puissance, FC, GPS, couple…), sommeil &amp; FC repos/HRV en push, et envoi des séances structurées vers la montre.</p>
+          <?php if (!$gs['configured'] && !$isAdm): ?><p class="text-xs text-muted-foreground">La connexion Garmin sera disponible dès que l’administrateur aura renseigné les clés de l’application.</p><?php endif; ?>
+          <p class="text-[11px] text-muted-foreground">Données stockées uniquement dans ta base TRQ locale. Liaison révocable à tout moment depuis cette carte.</p>
+          <?php endif; ?>
+
+          <!-- Une ligne par flux (à la intervals.icu) -->
+          <div class="rounded-lg border divide-y">
+            <div class="p-3">
+              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir (push)</p>
+              <p class="text-xs text-muted-foreground">Dernière réception : <?= !empty($gs['webhook_last']['when']) ? date('d/m H:i', (int)$gs['webhook_last']['when']) : '— en attente du premier push' ?><?php if (!empty($gs['webhook_last']['when'])): ?> · <?= (int)($gs['webhook_last']['res']['activities'] ?? 0) ?> séance(s) importée(s)<?= !empty($gs['webhook_last']['res']['skipped']) ? ', ' . (int)$gs['webhook_last']['res']['skipped'] . ' déjà présente(s) (doublon)' : '' ?><?= !empty($gs['webhook_last']['res']['pings']) ? ', ' . (int)$gs['webhook_last']['res']['pings'] . ' ping(s)' : '' ?><?= !empty($gs['webhook_last']['res']['pulled']) ? ', ' . (int)$gs['webhook_last']['res']['pulled'] . ' rappel(s) callback' : '' ?>, <?= (int)($gs['webhook_last']['res']['wellness'] ?? 0) ?> résumé(s) santé<?= !empty($gs['webhook_last']['res']['files']) ? ', ' . (int)$gs['webhook_last']['res']['files'] . ' FIT' : '' ?><?= !empty($gs['webhook_last']['res']['uid']) ? ' · <b>ID Garmin : ' . h((string)$gs['webhook_last']['res']['uid']) . '</b>' : '' ?><?= !empty($gs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($gs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php if (!empty($gs['webhook_last']['res']['ignored'])): ?> · <?= ico('alert') ?> <?= h((string)$gs['webhook_last']['res']['ignored']) ?><?php endif ?><?php if (!empty($gs['webhook_last']['res']['types'])): ?> <span class="opacity-60">(push : <?= h(implode(', ', array_map(fn($k, $v) => $k . ' ×' . $v, array_keys($gs['webhook_last']['res']['types']), $gs['webhook_last']['res']['types']))) ?>)</span><?php endif ?><?php elseif (!empty($gs['webhook_last']['error'])): ?> · <?= ico('alert') ?> <?= h((string)($gs['webhook_last']['error'] ?? '')) ?><?php endif ?></p>
+              <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+              <p class="mt-1 text-[11px] text-muted-foreground break-all">URL à enregistrer dans le portail Garmin sur <b>tous</b> les endpoints push — <b>y compris « Activity Files », « Activity Details » et « Manual Activities »</b> : <code class="rounded bg-muted px-1" id="garminWebhookUri"><?= h(garmin_redirect_uri_url_base()) ?>/garmin_webhook.php</code> — <b>sans ?token=</b> : le portail supprime les paramètres de requête à l'enregistrement, l'authentification des push se fait par la signature officielle Garmin (X-Garmin-Signature).</p>
+              <?php else: ?>
+              <p class="mt-1 text-[11px] text-muted-foreground">Important : aucun réglage de ton côté. Garde simplement ta montre synchronisée avec Garmin Connect — TRQ est notifié automatiquement.</p>
+              <?php endif; ?>
+            </div>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('download') ?> Importer les activités Garmin</p>
+                <p class="text-xs text-muted-foreground">Pull direct des 30 derniers jours (inclut les séances créées manuellement) — utile si les push n'arrivent pas</p>
+                <p class="text-xs text-destructive whitespace-pre-line" id="garminPullMsg"></p>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" class="btn" data-variant="outline" data-size="sm" id="garminSimBtn">Simuler un push</button>
+                <button type="button" class="btn" data-size="sm" id="garminBackfillBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Importer (30 j)</button>
+              </div>
+            </div>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('upload') ?> Envoyer les séances planifiées</p>
+                <p class="text-xs text-muted-foreground">Séances structurées → calendrier Garmin → montre</p>
+                <p class="text-xs text-destructive whitespace-pre-line" id="garminPushMsg"></p>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" class="btn" data-variant="ghost" data-size="sm" id="garminPushAllBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Envoyer (30 j)</button>
+                <button type="button" class="btn" data-size="sm" id="garminPushBtn" <?= $gs['connected'] ? '' : 'disabled' ?>>Envoyer (7 j)</button>
+              </div>
+            </div>
+            <?php if ($isAdm): ?>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('key') ?> Autorisations Garmin</p>
+                <p class="text-xs text-muted-foreground" id="garminPermsTxt"><?= !empty($gs['permissions']) && empty($gs['permissions']['err']) ? h(implode(' · ', array_map('strval', $gs['permissions']))) : 'non encore vérifiées' ?></p>
+              </div>
+              <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="garminTestBtn" <?= $gs['configured'] ? '' : 'disabled' ?>>Tester la connexion</button>
+            </div>
+            <?php endif; ?>
+          </div>
+
+          <?php if ($isAdm): ?>
+          <details class="rounded-lg border p-3">
+            <summary class="cursor-pointer text-sm font-medium">Paramètres développeur &amp; statut technique</summary>
+            <div class="mt-3 grid gap-4 sm:grid-cols-2" id="garminKeys">
+              <div class="field">
+                <label class="text-xs font-medium">Client ID (portail développeur Garmin)</label>
+                <input class="input text-sm" type="text" name="garmin_client_id" value="<?= h(garmin_client_creds()[0]) ?>" autocomplete="off" placeholder="ex : 4a2b8c…">
+              </div>
+              <div class="field">
+                <label class="text-xs font-medium">Client Secret</label>
+                <input class="input text-sm" type="password" name="garmin_client_secret" value="" autocomplete="new-password" placeholder="<?= $gs['configured'] ? 'déjà enregistré — laisser vide pour conserver' : 'à renseigner' ?>">
+                <p class="text-[11px] text-muted-foreground">Champ write-only : ne le remplis que pour définir/remplacer le secret. Puis « Enregistrer » en bas de page, et « Se connecter ».</p>
+              </div>
+            </div>
+            <ul class="mt-3 space-y-1 text-xs text-muted-foreground">
+              <li>Clés développeur Garmin : <?= $gs['configured'] ? '✓ configurées' : 'à renseigner ci-dessus' ?></li>
+              <li>Liaison du compte : <?= $gs['connected'] ? '✓ connecté' : 'pas encore liée' ?></li>
+              <li>URL de rappel OAuth à enregistrer chez Garmin : <code class="rounded bg-muted px-1"><?= h(garmin_redirect_uri()) ?></code> (OAuth 2.0 + PKCE)</li>
+              <li>URL de rappel webhook push (tous les endpoints) : <code class="rounded bg-muted px-1">garmin_webhook.php</code> (sans paramètre — le portail strip le ?token= ; auth par signature X-Garmin-Signature) — Garmin pousse, TRQ importe et répond ACK.</li>
+              <li>Envoi des séances : Training API (<code>apis.garmin.com/training-api</code>) — en cas d'erreur, le détail est affiché dans la ligne « Envoyer » ci-dessus.</li>
+            </ul>
+            <?php $whLog = json_decode((string)gcfg('garmin_webhook_log', '[]'), true) ?: []; ?>
+            <?php if ($whLog): ?>
+            <details class="mt-3 rounded-lg border p-3">
+              <summary class="cursor-pointer text-xs font-medium">Journal des push Garmin (<?= count($whLog) ?> derniers)</summary>
+              <ul class="mt-2 space-y-1.5 text-[11px] text-muted-foreground">
+                <?php foreach ($whLog as $e): ?>
+                  <li class="break-all border-b pb-1 last:border-b-0">
+                    <b class="text-foreground"><?= date('d/m H:i:s', (int)($e['when'] ?? 0)) ?></b>
+                    — <?= h((string)($e['outcome'] ?? '')) ?> · signature : <?= h((string)($e['sig'] ?? '?')) ?> · token URL : <?= h((string)($e['tok'] ?? '?')) ?>
+                    <?= !empty($e['msg']) ? ' · ' . h((string)$e['msg']) : '' ?>
+                    <?= !empty($e['res']) ? ' · ' . h(json_encode($e['res'], JSON_UNESCAPED_UNICODE)) : '' ?>
+                    <?= !empty($e['body']) ? '<br><code class="text-[10px] opacity-70">' . h((string)$e['body']) . '…</code>' : '' ?>
+                  </li>
+                <?php endforeach; ?>
+              </ul>
+            </details>
+            <?php endif; ?>
+          </details>
+          <?php endif; ?>
+
+          <?php if (!$gs['connected'] && $gs['configured']): ?>
+          <div class="flex items-center gap-3 flex-wrap">
+            <button type="button" class="btn" id="garminConnectBtn">Se connecter</button>
+            <a class="text-xs text-muted-foreground underline decoration-dotted" href="oauth_garmin.php" target="_blank" rel="noopener">ou ouvrir dans un nouvel onglet</a>
+          </div>
+          <?php endif; ?>
+        </div>
+
+        <div id="connexion-zepp" class="card p-5 space-y-3 scroll-mt-20">
+          <header class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-amber-500/15 text-sm font-black text-amber-600 dark:text-amber-400" aria-hidden="true">Z</span>
+              <div>
+                <h3 class="text-base font-semibold">Zepp / Amazfit</h3>
+                <p class="text-xs text-muted-foreground">Zepp Open Platform — séances .FIT en push, sommeil &amp; santé, synchronisation à la demande</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="<?= $zs['connected'] ? 'default' : 'outline' ?>"><?= $zs['connected'] ? '✓ Connecté' : ($zs['configured'] ? 'Prêt à connecter' : ($isAdm ? 'Clés à renseigner' : 'Bientôt disponible')) ?></span>
+          </header>
+
+          <?php if ($zs['connected']): ?>
+          <div class="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
+            <span><?= $zs['linked_at'] > 0 ? 'Connecté depuis le <b>' . h(date('d/m/Y', (int)$zs['linked_at'])) . '</b>' : 'Compte lié' ?> : <b><?= $zs['display'] !== '' ? h($zs['display']) : 'Zepp' ?></b><?= $zs['user_id'] !== '' ? ' <span class="text-xs text-muted-foreground">· ' . h($zs['user_id']) . '</span>' : '' ?></span>
+            <span class="text-xs text-muted-foreground">Token renouvelé tout seul en arrière-plan (aucune reconnexion à faire tant que tu ne te déconnectes pas toi-même)</span>
+            <?php if (!empty($zs['token_note'])): ?><span class="text-xs text-amber-600 dark:text-amber-400"><?= h($zs['token_note']) ?></span><?php endif; ?>
+            <a class="btn ml-auto" data-variant="destructive" data-size="sm" href="oauth_zepp.php?disconnect=1">Déconnecter</a>
+          </div>
+          <?php else: ?>
+          <p class="text-sm text-muted-foreground">Séances .FIT complètes en push (FC, GPS, altitude…), sommeil, et synchronisation à la demande des 90 derniers jours.</p>
+          <?php if (!$zs['configured'] && !$isAdm): ?><p class="text-xs text-muted-foreground">La connexion Zepp sera disponible dès que l’administrateur aura renseigné les clés de l’application.</p><?php endif; ?>
+          <?php endif; ?>
+
+          <div class="rounded-lg border divide-y">
+            <div class="p-3">
+              <p class="text-sm font-medium"><?= ico('download') ?> Recevoir (push)</p>
+              <p class="text-xs text-muted-foreground">Dernière réception : <?= !empty($zs['webhook_last']['when']) ? date('d/m H:i', (int)$zs['webhook_last']['when']) : '— en attente du premier événement' ?><?php if (!empty($zs['webhook_last']['res']['activities']) || !empty($zs['webhook_last']['res']['wellness']) || !empty($zs['webhook_last']['res']['files'])): ?> · <?= (int)$zs['webhook_last']['res']['activities'] ?> séance(s), <?= (int)$zs['webhook_last']['res']['wellness'] ?> résumé(s) santé<?= !empty($zs['webhook_last']['res']['files']) ? ', ' . (int)$zs['webhook_last']['res']['files'] . ' FIT' : '' ?><?= !empty($zs['webhook_last']['res']['errors']) ? ' · ' . ico('alert') . ' ' . h(implode(' ; ', array_slice($zs['webhook_last']['res']['errors'], 0, 2))) : '' ?><?php endif ?></p>
+              <?php if (!auth_enabled() || (($cu['role'] ?? '') === 'admin')): ?>
+              <p class="mt-1 text-[11px] text-muted-foreground break-all">URL « Data Callback » à enregistrer dans le portail Zepp : <code class="rounded bg-muted px-1" id="zeppWebhookUri"><?= h(zepp_webhook_uri()) ?></code></p>
+              <?php endif; ?>
+            </div>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('upload') ?> Tirer les données</p>
+                <p class="text-xs text-muted-foreground">Séances + sommeil des 90 derniers jours</p>
+                <p class="text-xs text-destructive whitespace-pre-line" id="zeppSyncMsg"></p>
+              </div>
+              <button type="button" class="btn shrink-0" data-size="sm" id="zeppSyncBtn" <?= $zs['connected'] ? '' : 'disabled' ?>>Synchroniser</button>
+            </div>
+            <?php if ($isAdm): ?>
+            <div class="p-3 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <p class="text-sm font-medium"><?= ico('key') ?> Connexion Zepp</p>
+                <p class="text-xs text-muted-foreground" id="zeppTestTxt"><?= $zs['connected'] ? 'compte lié' : 'non connecté' ?></p>
+              </div>
+              <button type="button" class="btn shrink-0" data-variant="outline" data-size="sm" id="zeppTestBtn" <?= $zs['connected'] ? '' : 'disabled' ?>>Vérifier</button>
+            </div>
+            <?php endif; ?>
+          </div>
+
+          <?php if ($isAdm): ?>
+          <details class="rounded-lg border p-3">
+            <summary class="cursor-pointer text-sm font-medium">Paramètres développeur &amp; statut technique</summary>
+            <div class="mt-3 grid gap-4 sm:grid-cols-2" id="zeppKeys">
+              <div class="field">
+                <label class="text-xs font-medium">Client ID (portail Zepp Open Platform)</label>
+                <input class="input text-sm" type="text" name="zepp_client_id" value="<?= h($zs['client_id']) ?>" autocomplete="off" placeholder="ex : 8f3c1a…">
+              </div>
+              <div class="field">
+                <label class="text-xs font-medium">Client Secret</label>
+                <input class="input text-sm" type="password" name="zepp_client_secret" value="" autocomplete="new-password" placeholder="<?= $zs['configured'] ? 'déjà enregistré — laisser vide pour conserver' : 'à renseigner' ?>">
+                <p class="text-[11px] text-muted-foreground">Champ write-only : ne le remplis que pour définir/remplacer le secret. Puis « Enregistrer » en bas de page, et « Se connecter ».</p>
+              </div>
+            </div>
+            <ul class="mt-3 space-y-1 text-xs text-muted-foreground">
+              <li>Clés d'application Zepp : <?= $zs['configured'] ? '✓ configurées' : 'à renseigner ci-dessus' ?></li>
+              <li>Liaison du compte : <?= $zs['connected'] ? '✓ connecté' : 'pas encore liée' ?></li>
+              <li>URL de rappel OAuth à enregistrer chez Zepp : <code class="rounded bg-muted px-1"><?= h(zepp_redirect_uri()) ?></code> (OAuth 2.0, refresh token via <code>token=["access","refresh"]</code>)</li>
+              <li>URL Data Callback (séances ping-pull + santé push) : <code class="rounded bg-muted px-1">zepp_webhook.php?token=…</code></li>
+              <li>Limites connues : 90 j max par requête API (TRQ découpe en blocs de 30 j) · le pull /sports ne renvoie que les types « simples » (course, marche…) — le reste arrive par le webhook FIT · backfill historique : 30 j max/requête, 50 req/h par application · prérequis : compte développeur + vérification entreprise (<a class="underline decoration-dotted" href="https://devopen.zepp.com/docs/getting-started/partner-onboarding" target="_blank" rel="noopener">doc Zepp Open Platform</a>).</li>
+            </ul>
+          </details>
+          <?php endif; ?>
+
+          <?php if (!$zs['connected'] && $zs['configured']): ?>
+          <div class="flex items-center gap-3 flex-wrap">
+            <button type="button" class="btn" id="zeppConnectBtn">Se connecter</button>
+            <a class="text-xs text-muted-foreground underline decoration-dotted" href="oauth_zepp.php" target="_blank" rel="noopener">ou ouvrir dans un nouvel onglet</a>
+          </div>
+          <?php endif; ?>
+        </div>
+
+        <?php /* Futures connexions — cartes indicatives, à activer au fil des intégrations */ ?>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-orange-500/15 text-sm font-black text-orange-500" aria-hidden="true">S</span>
+              <div>
+                <h3 class="text-sm font-semibold">Strava</h3>
+                <p class="text-xs text-muted-foreground">Import des séances &amp; segments</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-red-500/15 text-sm font-black text-red-500" aria-hidden="true">Su</span>
+              <div>
+                <h3 class="text-sm font-semibold">Suunto</h3>
+                <p class="text-xs text-muted-foreground">Montres &amp; Suunto App</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-rose-600/15 text-sm font-black text-rose-600" aria-hidden="true">P</span>
+              <div>
+                <h3 class="text-sm font-semibold">Polar</h3>
+                <p class="text-xs text-muted-foreground">Montres &amp; Polar Flow</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-slate-500/15 text-sm font-black text-slate-600 dark:text-slate-300" aria-hidden="true">C</span>
+              <div>
+                <h3 class="text-sm font-semibold">Coros</h3>
+                <p class="text-xs text-muted-foreground">Montres PACE, APEX, VERTIX…</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-amber-500/15 text-sm font-black text-amber-600 dark:text-amber-400" aria-hidden="true">Z</span>
+              <div>
+                <h3 class="text-sm font-semibold">Zwift</h3>
+                <p class="text-xs text-muted-foreground">Séances indoor vélo &amp; course</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-emerald-500/15 text-sm font-black text-emerald-600 dark:text-emerald-400" aria-hidden="true">W</span>
+              <div>
+                <h3 class="text-sm font-semibold">Whoop</h3>
+                <p class="text-xs text-muted-foreground">Récupération, sommeil &amp; strain</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-sky-500/15 text-sm font-black text-sky-600 dark:text-sky-400" aria-hidden="true">Wa</span>
+              <div>
+                <h3 class="text-sm font-semibold">Wahoo</h3>
+                <p class="text-xs text-muted-foreground">ELEMNT, KICKR &amp; capteurs</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        <div class="card p-5 flex flex-col gap-3 border-dashed opacity-90">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="flex size-9 items-center justify-center rounded-lg bg-neutral-500/15 text-sm font-black text-neutral-700 dark:text-neutral-300" aria-hidden="true"><?= ico('heart') ?></span>
+              <div>
+                <h3 class="text-sm font-semibold">Santé mobile</h3>
+                <p class="text-xs text-muted-foreground">Apple Santé / Google Fit</p>
+              </div>
+            </div>
+            <span class="badge" data-variant="outline">Bientôt</span>
+          </div>
+          <button type="button" class="btn mt-auto w-full" data-variant="outline" data-size="sm" disabled>Connecter</button>
+        </div>
+        </div><!-- /.grid connexions -->
+        <script>
+        (function () {
+          function gmMsg(id, txt, err) {
+            const el = document.getElementById(id);
+            el.textContent = txt;
+            el.className = 'text-xs whitespace-pre-line ' + (err ? 'text-destructive' : 'text-emerald-600 dark:text-emerald-400');
+          }
+          document.getElementById('garminBackfillBtn')?.addEventListener('click', async (ev) => {
+            const b = ev.currentTarget;
+            gmMsg('garminPullMsg', 'import depuis Garmin (30 j)…', false);
+            b.disabled = true;
+            try {
+              const r = await call('garmin_backfill', {days: 30});
+              const res = r.res || {};
+              if (res.triggered) {
+                gmMsg('garminPullMsg', '✓ Demande envoyée à Garmin (doc : backfill asynchrone) — les séances des 30 derniers jours vont arriver par push dans les prochaines minutes. Laisse cette page ouverte ou reviens plus tard.', false);
+                setTimeout(() => location.reload(), 4000);
+              } else {
+                gmMsg('garminPullMsg', '✗ Garmin n\'a pas accepté la demande' + ((res.errors || []).length ? ' : ' + res.errors.join(' ; ') : ''), true);
+              }
+            } catch (e) { gmMsg('garminPullMsg', '✗ ' + e.message, true); }
+            b.disabled = false;
+          });
+          document.getElementById('garminSimBtn')?.addEventListener('click', async (ev) => {
+            const b = ev.currentTarget;
+            gmMsg('garminPullMsg', 'simulation push (activité TEST)…', false);
+            b.disabled = true;
+            try {
+              const r = await call('garmin_simulate', {});
+              const res = r.res || {};
+              const types = Object.entries(res.types || {}).map(([k, v]) => k + ' ×' + v).join(', ') || 'aucun';
+              gmMsg('garminPullMsg', '✓ pipeline OK — ' + (res.activities || 0) + ' séance importée(s), ' + (res.skipped || 0) + ' déjà présente(s) (types : ' + types + ').\nLe traitement fonctionne : si les vrais push n\'arrivent toujours pas, le problème est côté portail Garmin (endpoints Enabled ? URLs correctes ?).', false);
+              if ((res.activities || 0) > 0) setTimeout(() => location.reload(), 2500);
+            } catch (e) { gmMsg('garminPullMsg', '✗ ' + e.message, true); }
+            b.disabled = false;
+          });
+          const gmTest = document.getElementById('garminTestBtn');
+          gmTest?.addEventListener('click', async () => {
+            gmMsg('garminPermsTxt', 'vérification…', false);
+            try {
+              const r = await call('garmin_test', {});
+              let txt = (r.permissions && r.permissions.length ? r.permissions.join(' · ') : 'aucune permission renvoyée') + (r.user_id ? ' — userId ' + r.user_id : '');
+              if (r.probe && typeof r.probe === 'object') {
+                txt += '\n\nSonde Training API :\n' + Object.keys(r.probe).map(k => k + ' → ' + r.probe[k]).join('\n');
+              }
+              if (!r.user_id && r.raw) {
+                txt += '\n\nRéponse brute /user/permissions :\n' + JSON.stringify(r.raw);
+              }
+              gmMsg('garminPermsTxt', txt, false);
+            } catch (e) { gmMsg('garminPermsTxt', '✗ ' + e.message, true); }
+          });
+          async function gmPush(days) {
+            gmMsg('garminPushMsg', 'envoi vers Garmin Connect…', false);
+            try {
+              const r = await call('garmin_push', {days: days});
+              const fails = (r.results || []).filter(x => !x.ok);
+              let txt = r.pushed + ' séance(s) envoyée(s) vers Garmin Connect (' + r.window + ').';
+              if (fails.length) txt += '\nÉchecs :\n' + fails.map(x => (x.name || 'séance') + ' — ' + (x.error || '?')).join('\n');
+              gmMsg('garminPushMsg', txt, fails.length > 0);
+            } catch (e) { gmMsg('garminPushMsg', '✗ ' + e.message, true); }
+          }
+          document.getElementById('garminPushBtn')?.addEventListener('click', () => gmPush(7));
+          document.getElementById('garminPushAllBtn')?.addEventListener('click', () => gmPush(30));
+          const gwu = document.getElementById('garminWebhookUri');
+          gwu?.addEventListener('click', async () => {
+            try { await navigator.clipboard.writeText(gwu.textContent.trim()); gwu.title = '✓ copié'; } catch (e) {}
+          });
+          /* Connexion Garmin : pop-up classique (fenêtre Garmin + autorisation, fermeture auto).
+             Si le navigateur bloque les pop-ups → repli en onglet classique. */
+          document.getElementById('garminConnectBtn')?.addEventListener('click', () => {
+            const w = window.open('oauth_garmin.php?popup=1', 'garminOauth', 'width=520,height=760,menubar=no,toolbar=no');
+            if (!w) location.href = 'oauth_garmin.php';
+          });
+          /* Zepp / Amazfit : mêmes patterns — pop-up OAuth, vérif profil, pull manuel */
+          document.getElementById('zeppConnectBtn')?.addEventListener('click', () => {
+            const w = window.open('oauth_zepp.php?popup=1', 'zeppOauth', 'width=520,height=760,menubar=no,toolbar=no');
+            if (!w) location.href = 'oauth_zepp.php';
+          });
+          document.getElementById('zeppTestBtn')?.addEventListener('click', async () => {
+            const el = document.getElementById('zeppTestTxt');
+            el.textContent = 'vérification…';
+            try {
+              const r = await call('zepp_test', {});
+              el.textContent = '✓ ' + (r.name || 'compte Zepp') + (r.user_id ? ' — userId ' + r.user_id : '');
+            } catch (e) { el.textContent = '✗ ' + e.message; }
+          });
+          document.getElementById('zeppSyncBtn')?.addEventListener('click', async () => {
+            const el = document.getElementById('zeppSyncMsg');
+            el.textContent = 'synchronisation Zepp… (séances + sommeil, quelques secondes)';
+            try {
+              const r = await call('zepp_sync', {days: 90});
+              const res = r.res || {};
+              let txt = res.activities + ' séance(s), ' + res.wellness + ' nuit(s)/résumé(s), ' + (res.skipped || 0) + ' déjà présent(s).';
+              if ((res.errors || []).length) txt += '\nErreurs :\n' + res.errors.slice(0, 3).join('\n');
+              el.textContent = txt;
+            } catch (e) { el.textContent = '✗ ' + e.message; }
+          });
+          const zwu = document.getElementById('zeppWebhookUri');
+          zwu?.addEventListener('click', async () => {
+            try { await navigator.clipboard.writeText(zwu.textContent.trim()); zwu.title = '✓ copié'; } catch (e) {}
+          });
+        })();
+        </script>
+        </div><!-- /#connexions -->
+
+        <div class="sgroup-params space-y-6 max-w-3xl">
+        <div id="entrainement" class="card p-6 space-y-4 scroll-mt-20">
+          <header>
+            <h3 class="text-base font-semibold">Profil athlète</h3>
+            <p class="text-xs text-muted-foreground">Personnalise les diagnostics et les conseils du coach selon ton expérience et tes disciplines</p>
+          </header>
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div class="field">
+              <label class="text-xs font-medium" for="profileLevel">Niveau</label>
+              <select id="profileLevel" name="profile_level" class="select h-9 text-sm">
+                <?php foreach (['debutant' => 'Débutant', 'intermediaire' => 'Intermédiaire', 'confirme' => 'Confirmé', 'elite' => 'Élite', 'pro' => 'Pro'] as $k => $l): ?>
+                  <option value="<?= $k ?>"<?= cfg('profile_level', 'intermediaire') === $k ? ' selected' : '' ?>><?= $l ?></option>
+                <?php endforeach; ?>
+              </select>
+            </div>
+            <div class="field">
+              <label class="text-xs font-medium">Disciplines</label>
+              <div class="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+                <?php $curSports = array_map('trim', explode(',', (string)cfg('profile_sports', 'road'))); ?>
+                <?php foreach (['road' => 'Vélo route', 'mtb' => 'VTT', 'run' => 'Course à pied', 'tri' => 'Triathlon'] as $k => $l): ?>
+                  <label class="flex items-center gap-1.5"><input type="checkbox" name="profile_sports[]" value="<?= $k ?>"<?= in_array($k, $curSports, true) ? ' checked' : '' ?>> <?= $l ?></label>
+                <?php endforeach; ?>
+              </div>
+            </div>
+          </div>
+          <p class="text-[11px] text-muted-foreground">Utilisé par la carte « Ta forme du jour » et le diagnostic des sorties : seuils de charge et conseils adaptés à ton niveau (un 300 TSS sur une sortie ne veut pas dire la même chose pour un débutant et un pro). Les calculs physiologiques (CTL, ATL, TSB) restent inchangés.</p>
+        </div>
 
         <div class="card p-6 space-y-4">
           <header>
@@ -5121,7 +9399,104 @@ if ($p === 'settings') {
             </button>
           </div>
         </div>
+        </div><!-- /.sgroup-params (entraînement + seuils) -->
       </form>
+
+        <div class="sgroup-params space-y-6 max-w-3xl">
+        <?php if (auth_enabled()): ?>
+        <?php $cuC = current_user(); $isCoach = coach_is_coach();
+              $myCoaches = coach_coached_by((int)$me['id']);
+              $pendingReq = coach_pending((int)$me['id']);
+              $myInvite = coach_invite_get((int)$me['id']);
+              $coachFlash = $_SESSION['coach_flash'] ?? null; if ($coachFlash !== null) unset($_SESSION['coach_flash']);
+              $coachMsg = $_SESSION['coach_flash_msg'] ?? null; if ($coachMsg !== null) unset($_SESSION['coach_flash_msg']); ?>
+        <div id="coach" class="card p-6 space-y-4 scroll-mt-20">
+          <header>
+            <h3 class="text-base font-semibold">Module coach</h3>
+            <p class="text-xs text-muted-foreground">Partage entraîneur/athlète : c'est toi qui invites, qui acceptes et qui peux révoquer à tout moment</p>
+          </header>
+
+          <?php if ($coachMsg): ?>
+            <div class="rounded-lg border px-3 py-2 text-sm <?= $coachMsg['ok'] ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive' ?>"><?= h((string)$coachMsg['msg']) ?></div>
+          <?php endif; ?>
+
+          <?php if ($isCoach): ?>
+          <div class="rounded-lg border p-3 space-y-3">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="badge" data-variant="default">Coach</span>
+              <p class="text-xs text-muted-foreground flex-1 min-w-56">Ton compte a le rôle coach : le tableau de bord de pilotage de tes athlètes arrivera dans la prochaine brique du module.</p>
+              <?php if (($cuC['role'] ?? '') === 'admin'): ?>
+                <span class="badge" data-variant="secondary" title="Ton compte est administrateur : il dispose du rôle coach de fait, non retirable ici.">admin = coach de fait</span>
+              <?php else: ?>
+                <form method="post" action="?p=settings"><input type="hidden" name="coach_act" value="role"><button class="btn" data-variant="outline" data-size="sm" type="submit">Ne plus être coach</button></form>
+              <?php endif; ?>
+            </div>
+            <form method="post" action="?p=settings" class="flex flex-wrap items-end gap-2">
+              <input type="hidden" name="coach_act" value="join">
+              <div class="field"><label class="text-xs font-medium" for="coachJoinCode">Rejoindre un athlète : entre son code d’invitation</label>
+                <input class="input h-9 w-40 font-mono uppercase tracking-widest text-sm" name="code" id="coachJoinCode" maxlength="6" placeholder="A7K3QZ" autocomplete="off" required></div>
+              <button class="btn" data-size="sm" type="submit">Envoyer la demande</button>
+            </form>
+          </div>
+          <?php else: ?>
+          <div class="flex flex-wrap items-center gap-3">
+            <p class="text-xs text-muted-foreground flex-1 min-w-56">Tu encordes des athlètes ? Passe ton compte en rôle coach pour pouvoir recevoir leurs données et suivre leur entraînement.</p>
+            <form method="post" action="?p=settings"><input type="hidden" name="coach_act" value="role"><button class="btn" data-variant="outline" data-size="sm" type="submit">Devenir coach</button></form>
+          </div>
+          <?php endif; ?>
+
+          <?php if ($pendingReq): ?>
+          <div class="space-y-2">
+            <p class="text-sm font-medium">Demandes d’accès à ton compte <span class="text-muted-foreground">(<?= count($pendingReq) ?>)</span></p>
+            <?php foreach ($pendingReq as $pr): ?>
+            <div class="flex flex-wrap items-center gap-2 rounded-lg border p-2.5">
+              <div class="min-w-0 flex-1"><p class="text-sm font-medium truncate"><?= h((string)$pr['name']) ?></p>
+                <p class="text-xs text-muted-foreground truncate"><?= h((string)$pr['email']) ?></p></div>
+              <form method="post" action="?p=settings"><input type="hidden" name="coach_act" value="accept"><input type="hidden" name="link_id" value="<?= (int)$pr['id'] ?>"><button class="btn" data-size="sm" type="submit">Accepter</button></form>
+              <form method="post" action="?p=settings"><input type="hidden" name="coach_act" value="reject"><input type="hidden" name="link_id" value="<?= (int)$pr['id'] ?>"><button class="btn" data-variant="ghost" data-size="sm" type="submit">Refuser</button></form>
+            </div>
+            <?php endforeach; ?>
+          </div>
+          <?php endif; ?>
+
+          <?php if ($myCoaches): ?>
+          <div class="space-y-2">
+            <p class="text-sm font-medium"><?= count($myCoaches) > 1 ? 'Tes coaches' : 'Ton coach' ?> <span class="text-muted-foreground">(<?= count($myCoaches) ?>)</span></p>
+            <?php foreach ($myCoaches as $mc): ?>
+            <div class="flex flex-wrap items-center gap-2 rounded-lg border p-2.5">
+              <div class="min-w-0 flex-1"><p class="text-sm font-medium truncate"><?= h((string)$mc['name']) ?></p>
+                <p class="text-xs text-muted-foreground truncate"><?= h((string)$mc['email']) ?> · accès total depuis <?= date('d/m/Y', (int)$mc['activated_at']) ?></p></div>
+              <form method="post" action="?p=settings" onsubmit="return confirm('Révoquer l’accès de ce coach ? Une fois révoqué, il ne voit plus rien de tes données.')"><input type="hidden" name="coach_act" value="revoke"><input type="hidden" name="coach_id" value="<?= (int)$mc['coach_id'] ?>"><button class="btn" data-variant="destructive" data-size="sm" type="submit">Révoquer</button></form>
+            </div>
+            <?php endforeach; ?>
+            <p class="text-[11px] text-muted-foreground">Un coach actif voit tout : séances, diagnostic, forme, récupération et planification. Tu peux le révoquer à tout instant — il ne conserve aucune copie.</p>
+          </div>
+          <?php endif; ?>
+
+          <?php if ($myInvite): $hrs = max(1, (int)ceil(((int)$myInvite['expires_at'] - time()) / 3600));
+                $codeShow = (string)($coachFlash['code'] ?? ($myInvite['code'] ?? '')); ?>
+          <div class="rounded-lg border border-primary/40 bg-primary/5 px-3 py-3 space-y-2">
+            <p class="text-sm font-medium">Ton code d’invitation — encore valable ≈ <?= $hrs ?> h, utilisable une seule fois :</p>
+            <?php if ($codeShow !== ''): ?>
+            <div class="flex flex-wrap items-center gap-3">
+              <code class="font-mono text-2xl tracking-widest font-semibold"><?= h($codeShow) ?></code>
+              <button type="button" class="btn" data-size="sm" id="coachCodeCopy"><?= t('Copier') ?></button>
+            </div>
+            <?php else: ?>
+            <p class="text-xs text-muted-foreground">Ce code a été créé avant l’affichage permanent et ne peut plus être retrouvé : régénère-en un ci-dessous.</p>
+            <?php endif; ?>
+            <p class="text-xs text-muted-foreground">Communique-le à un seul coach : il l’entre de son côté, puis tu reçois une demande à accepter ci-dessous. Tu peux le réafficher ici tant qu’il est valable.</p>
+          </div>
+          <form method="post" action="?p=settings"><input type="hidden" name="coach_act" value="invite_cancel"><button class="btn" data-variant="ghost" data-size="sm" type="submit">Annuler le code</button></form>
+          <?php else: ?>
+          <div class="flex flex-wrap items-center gap-3">
+            <p class="text-xs text-muted-foreground flex-1 min-w-56">Pour être suivi par un coach : génère un code et communique-le-lui (valable 24 h, usage unique).</p>
+            <form method="post" action="?p=settings"><input type="hidden" name="coach_act" value="invite"><button class="btn" data-size="sm" type="submit">Générer un code d’invitation</button></form>
+          </div>
+          <?php endif; ?>
+        </div>
+        <?php endif; ?>
+        </div><!-- /.sgroup-params (coach) -->
 
     </div>
     <?php ?>
@@ -5136,6 +9511,29 @@ if ($p === 'settings') {
       } catch (e) { msg.className = 'text-xs text-destructive'; msg.textContent = '✗ ' + e.message; }
       btn.disabled = false;
     });
+    // Onglets Paramètres / Connexions
+    (function () {
+      const tabs = document.querySelectorAll('#settingsTabs [data-stab]');
+      function stTab(name) {
+        const cx = name === 'connexions';
+        document.querySelectorAll('.sgroup-connex').forEach(el => el.classList.toggle('hidden', !cx));
+        document.querySelectorAll('.sgroup-params').forEach(el => el.classList.toggle('hidden', cx));
+        tabs.forEach(b => {
+          const act = b.dataset.stab === name;
+          b.classList.toggle('bg-primary', act);
+          b.classList.toggle('text-primary-foreground', act);
+        });
+      }
+      tabs.forEach(b => b.addEventListener('click', () => stTab(b.dataset.stab)));
+      const h = location.hash;
+      if (h.indexOf('#connexion') === 0 || new URLSearchParams(location.search).has('garmin')) {
+        stTab('connexions');
+        const tgt = (h !== '' ? document.querySelector(h) : null) || document.getElementById('connexions');
+        setTimeout(() => { try { tgt.scrollIntoView({behavior: 'smooth'}); } catch (e) {} }, 60);
+      } else {
+        stTab('params');
+      }
+    })();
     </script>
     <?php foot(); exit;
 }
@@ -5147,12 +9545,16 @@ if ($p === 'settings') {
    PAGE NUTRITION — cibles issues du statement UCI 2026
    ======================================================== */
 if ($p === 'nutrition') {
-    head('Nutrition', 'nutrition');
+    head(t('Nutrition'), 'nutrition');
     $kg = nutrition_weight();
     $bfRaw = cfg('body_fat');
     $bf = ($bfRaw !== null && (float)$bfRaw > 0) ? (float)$bfRaw : null;
     $ffm = nutrition_ffm($kg, $bf);
     $review = nutrition_weekly_review($pdo, $kg);
+    $nutTot = $pdo->query('SELECT COUNT(*) c, MAX(substr(date,1,10)) d FROM activities')->fetch();
+    $nut7st = $pdo->prepare("SELECT COUNT(*) FROM activities WHERE substr(date,1,10) >= date('now','-6 days')");
+    $nut7st->execute();
+    $nut7 = (int)$nut7st->fetchColumn();
     $today = null;
     foreach ($review['days'] as $d) if ($d['date'] === date('Y-m-d')) $today = $d;
 
@@ -5218,6 +9620,11 @@ if ($p === 'nutrition') {
           <p class="text-xs text-muted-foreground">Volume réel, catégorie glucidique associée et dépense estimée</p>
         </header>
         <section class="p-4 pt-0 overflow-x-auto table-container mt-4">
+          <?php if (!$nutTot || (int)$nutTot['c'] === 0): ?>
+            <p class="text-sm text-amber-600 dark:text-amber-400 mb-3">Aucune séance dans la base : lance une synchro (intervals.icu ou Garmin) pour alimenter ce bilan.</p>
+          <?php elseif ($nut7 === 0): ?>
+            <p class="text-sm text-amber-600 dark:text-amber-400 mb-3"><?= (int)$nutTot['c'] ?> séance(s) dans la base, dernière le <?= h((string)($nutTot['d'] ?? '–')) ?> — aucune sur les 7 derniers jours glissants.</p>
+          <?php endif; ?>
           <table class="w-full text-sm">
             <thead><tr class="border-b text-left text-xs text-muted-foreground">
               <th class="py-2 px-3 font-medium">Date</th>
@@ -5248,9 +9655,9 @@ if ($p === 'nutrition') {
         </header>
         <section class="p-4 space-y-2">
           <?php if (!$review['ea_risk']['reasons']): ?>
-            <p class="text-sm text-emerald-600 dark:text-emerald-400">✔ Aucun signal d'alerte sur la période.</p>
+            <p class="text-sm text-emerald-600 dark:text-emerald-400">✓ Aucun signal d'alerte sur la période.</p>
           <?php else: foreach ($review['ea_risk']['reasons'] as $r): ?>
-            <p class="text-sm flex gap-2"><span class="text-amber-500">⚠</span><span><?= h((string)$r) ?></span></p>
+            <p class="text-sm flex gap-2"><span class="text-amber-500"><?= ico('alert') ?></span><span><?= h((string)$r) ?></span></p>
           <?php endforeach; endif; ?>
           <p class="text-[11px] text-muted-foreground">Le statement UCI recommande un suivi régulier (outil REDs CAT2) et un accompagnement par un médecin ou diététicien du sport en cas de signes d'apport insuffisant (fatigue persistante, cycles irréguliers, baisse de performance).</p>
         </section>
@@ -5319,7 +9726,7 @@ if ($p === 'nutrition') {
 }
 
 http_response_code(404);
-head('Page introuvable', '');
+head(t('Page introuvable'), '');
 echo '<div class="card p-8 text-center max-w-md mx-auto my-12">';
 echo '<h2 class="text-xl font-bold">Page introuvable</h2>';
 echo '<p class="text-sm text-muted-foreground mt-2 mb-4">La page demandée n’existe pas.</p>';
