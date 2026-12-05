@@ -15,7 +15,8 @@
    - horodatage FIT = unix - 631065600 (01/01/1990 - 1 s) ;
    - messages utiles : record = 20 (1 Hz), lap = 19, session = 18 ;
    - champs record utilisés : 0/1 lat/lon (semi-cercles), 2 altitude (×5, +500),
-     3 FC, 4 cadence (rpm), 5 distance (×100 m), 6 vitesse (×100 m/s),
+     3 FC, 4 cadence (rpm), 5 distance (×100 m), 6 vitesse (×1000 m/s —
+     vérifié sur un vrai FIT : 67,53 km / 2h21 = 28,5 km/h réels, valeur brute ≈ 7 930),
      7 puissance, 9 pente (×100 %), 13 température, 73 vitesse enrichie,
      78 altitude enrichie, 253 timestamp ;
    - message event = 21 : changements de vitesse Di2 (event 31 = dérailleur avant,
@@ -146,7 +147,7 @@ function fit_parse_streams(string $bin): array {
             fit_stream_put($S, 'cadence', $i, isset($vals[4]) ? (float)$vals[4] : null);
             fit_stream_put($S, 'watts', $i, isset($vals[7]) ? (float)$vals[7] : null);
             $spd = $vals[73] ?? ($vals[6] ?? null);
-            fit_stream_put($S, 'velocity_smooth', $i, $spd !== null ? $spd / 100 : null);
+            fit_stream_put($S, 'velocity_smooth', $i, $spd !== null ? $spd / 1000 : null);
             $alt = $vals[78] ?? ($vals[2] ?? null);
             fit_stream_put($S, 'altitude', $i, $alt !== null ? $alt / 5 - 500 : null);
             fit_stream_put($S, 'distance', $i, isset($vals[5]) ? $vals[5] / 100 : null);
