@@ -2558,11 +2558,12 @@ if ($p === 'activity') {
       <?php if (isset($_GET['ftpadopt'])): ?>
         <div class="alert"><h2><?= t('FTP mise à jour') ?> : <?= n((float)cfg('ftp', 0), 0) ?> W</h2><p class="text-xs text-muted-foreground"><?= t('Tes zones, TSS et diagnostics utilisent désormais cette valeur.') ?></p></div>
       <?php endif; ?>
-      <div class="flex items-center justify-between">
+      <!-- En-tête séance : empilé + badges wrapables sur mobile, une seule ligne sur sm+ -->
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <a class="text-xs text-muted-foreground hover:underline flex items-center gap-1" href="?p=activities">
           ← Retour aux activités
         </a>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 sm:justify-end">
           <button type="button" class="btn" data-variant="outline" data-size="sm" title="RPE & ressenti de la séance" onclick="document.getElementById('modal-feel').showModal()">
             <span id="feelChipText"><span class="font-semibold">RPE</span> <?= $actRpe !== null ? $actRpe . '/10' : '—' ?><?= $actFeel !== null && isset($FEEL_LB[$actFeel]) ? ' · ' . h($FEEL_LB[$actFeel]) : '' ?></span>
           </button>
