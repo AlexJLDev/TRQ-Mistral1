@@ -1089,8 +1089,11 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
        Le fichier .FIT vient directement de la montre : la provenance de la séance devient Garmin
        (même si la ligne avait d'abord été créée par intervals.icu — la source directe gagne). */
     $row['streams'] = gzcompress(json_encode($S), 6);
-    $pdo->prepare("UPDATE activities SET streams = ?, source = CASE WHEN source = 'manual' THEN source ELSE 'garmin' END WHERE id = ?")
-        ->execute([$row['streams'], $row['id']]);
+    /* Le FIT est la source de vérité : si la ligne existait déjà (créée par le push résumé, qui ne
+       porte pas toujours le D+), on la met à jour avec le D+ du fichier. */
+    $elevG = $alt ? garmin_elev_gain($alt) : (float)($row['elev'] ?? 0);
+    $pdo->prepare("UPDATE activities SET streams = ?, elev = CASE WHEN ? > 0 THEN ? ELSE elev END, source = CASE WHEN source = 'manual' THEN source ELSE 'garmin' END WHERE id = ?")
+        ->execute([$row['streams'], $elevG, $elevG, $row['id']]);
     try {
         garmin_analyze_row($pdo, $row);            /* NP, IF, TSS, zones, MMP, tours, W'bal… comme une séance ICU */
         $res['files'] = ($res['files'] ?? 0) + 1;

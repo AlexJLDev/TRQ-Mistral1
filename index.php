@@ -2611,6 +2611,11 @@ if ($p === 'activity') {
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
                 Synchroniser
               </button>
+              <?php if (!empty($laps) && $lapSource !== 'manual' && $lapSource !== 'split'): ?>
+              <button type="button" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted" onclick="document.getElementById('actActionsMenu').removeAttribute('open'); clearDetectedLaps()">
+                <?= ico('flag') ?> Supprimer les tours détectés
+              </button>
+              <?php endif; ?>
               <div class="my-1 border-t"></div>
               <form method="post" action="?p=activity" onsubmit="return confirm('Supprimer définitivement cette séance ? Cette action est irréversible.');">
                 <input type="hidden" name="act_delete" value="1">
@@ -4557,6 +4562,10 @@ if ($p === 'activity') {
     async function clearManualLaps() {
         if (!confirm('Supprimer vos tours personnalisés et revenir aux tours automatiques ?')) return;
         try { await call('lap_clear', {id: ACTIVITY_ID}); location.hash = 'lapCard'; location.reload(); } catch (e) { alert(e.message); }
+    }
+    async function clearDetectedLaps() {
+        if (!confirm('Supprimer les tours détectés (appareil / intervalles automatiques) ? Les tours personnalisés sont conservés. La page va se recharger.')) return;
+        try { await call('lap_clear_detected', {id: ACTIVITY_ID}); location.reload(); } catch (e) { alert(e.message); }
     }
 
     const chartInstance = new Chart('fullTelemetry', {

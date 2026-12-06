@@ -1639,11 +1639,14 @@ function process_activity(array $row): void {
 
     db()->prepare('UPDATE activities SET
         avg_w=?, np=?, if_=?, tss=?, tss_type=?, vi=?, ef=?, decoupling=?, kj=?, cadence=?,
-        mmp=?, zones=?, hr_zones=?, intervals=?, wko_metrics=?, laps=?, custom_laps=?, streams=?, synced=1 WHERE id=?')
+        mmp=?, zones=?, hr_zones=?, intervals=?, wko_metrics=?, laps=?, custom_laps=?, streams=?, elev=? WHERE id=?')
         ->execute([
             $m['avg_w'], $m['np'], $m['if_'], $m['tss'], $m['tss_type'], $m['vi'], $m['ef'],
             $m['decoupling'], $m['kj'], $m['cadence'], $m['mmp'], $m['zones'], $m['hr_zones'],
-            $m['intervals'], $m['wko_metrics'], $lapsJson, $cusJson, $blob, $row['id']
+            $m['intervals'], $m['wko_metrics'], $lapsJson, $cusJson, $blob,
+            /* D+ recalculé depuis le flux altitude (filtre 0,15 m/échantillon) ; sans altitude, analyze
+               renvoie l'ancienne valeur — un résumé Garmin sans D+ ne laisse plus la séance à 0. */
+            $m['elev_gain'] ?? 0, $row['id']
         ]);
 }
 

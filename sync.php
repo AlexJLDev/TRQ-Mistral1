@@ -223,6 +223,12 @@ try {
         custom_lap_clear((string)$_POST['id']);
         echo json_encode(['ok' => true]);
 
+    } elseif ($action === 'lap_clear_detected') {
+        /* Supprime les tours détectés (appareil FIT / intervals.icu + intervalles auto) — les tours
+           personnalisés (custom_laps) sont conservés. Résynchroniser la séance peut les restaurer. */
+        db()->prepare('UPDATE activities SET laps=NULL, intervals=NULL WHERE id=?')->execute([(string)$_POST['id']]);
+        echo json_encode(['ok' => true]);
+
     } elseif ($action === 'workout_save') {
         $d = json_decode((string)($_POST['data'] ?? ''), true);
         if (!is_array($d)) throw new RuntimeException(t('Données invalides.'));
