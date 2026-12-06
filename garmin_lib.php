@@ -1114,6 +1114,15 @@ function garmin_file_cache(?PDO $pdo, string $sid, string $ftype): string {
         . preg_replace('/[^A-Za-z0-9._-]/', '_', $sid) . '.' . strtolower($ftype === '' ? 'fit' : $ftype);
 }
 
+/** Retrouve un fichier FIT en cache disque pour un id d'activité TRQ (g-123 → garmin_files/123*.fit). */
+function garmin_cached_fit_for(?PDO $pdo, string $activityId): ?string {
+    $dir = dirname(garmin_log_path($pdo)) . '/garmin_files';
+    foreach (glob($dir . '/' . preg_replace('/[^A-Za-z0-9._-]/', '_', $activityId) . '*') ?: [] as $f) {
+        if (is_file($f) && filesize($f) > 0) return $f;
+    }
+    return null;
+}
+
 /** Push « activityFiles » : téléchargement + parse + import complet du fichier. */
 function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
     $url = trim((string)($it['callbackURL'] ?? ''));

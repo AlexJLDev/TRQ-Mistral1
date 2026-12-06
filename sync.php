@@ -182,16 +182,45 @@ try {
         // Les erreurs (DNS, clé API, 404, 429…) remontent à l'UI au lieu d'être avalées, sinon la séance reste vide sans explication.
         $rid = (string)($_POST['id'] ?? '');
         if ($rid === '') throw new RuntimeException(t('Activité introuvable.'));
-        db()->prepare('UPDATE activities SET synced=0, streams=NULL, laps=NULL WHERE id=?')->execute([$rid]);
-        $st = db()->prepare('SELECT * FROM activities WHERE id=?');
-        $st->execute([$rid]);
-        $r = $st->fetch();
-        if (!$r) throw new RuntimeException(t('Activité introuvable.'));
-        process_activity($r);
-        $chk = db()->prepare('SELECT streams IS NOT NULL AND synced=1 FROM activities WHERE id=?');
-        $chk->execute([$rid]);
-        if (!$chk->fetchColumn()) throw new RuntimeException(t('Aucun flux récupéré depuis intervals.icu pour cette séance (séance sans données, clé API ou ID athlète invalide). Vérifie les réglages puis réessaie.'));
-        echo json_encode(['ok' => true]);
+        if (str_starts_with($rid, 'g-')) {
+            /* Séance importée du FIT Garmin : NE JAMAIS effacer les streams — aucun repli intervals.icu
+               pour un id g- (l'ancien code détruisait les courbes définitivement). On re-parse le FIT
+               mis en cache disque si présent (restaure courbes + tours + D+), sinon simple re-analyse
+               des données déjà stockées. */
+            $st = db()->prepare('SELECT * FROM activities WHERE id=?');
+            $st->execute([$rid]);
+            $r = $st->fetch();
+            if (!$r) throw new RuntimeException(t('Activité introuvable.'));
+            $aid = substr($rid, 2);
+            $cached = garmin_cached_fit_for(db(), $aid);
+            if ($cached !== null) {
+                db()->prepare('UPDATE activities SET streams=NULL, laps=NULL WHERE id=?')->execute([$rid]);
+                $bin = (string)@file_get_contents($cached);
+                [$S, $lapDefs] = fit_parse_streams($bin);
+                $res = [];
+                $meta = ['activityId' => $aid, 'startTimeInSeconds' => strtotime((string)$r['date']),
+                         'activityType' => (string)$r['type'], 'activityName' => (string)$r['name'], '_fit' => true];
+                garmin_attach_streams(db(), $meta, $S, is_array($lapDefs) ? $lapDefs : [], $res, $aid . '-file');
+                echo json_encode(['ok' => true]);
+            } else {
+                process_activity($r);
+                $chk = db()->prepare('SELECT streams IS NOT NULL AND synced=1 FROM activities WHERE id=?');
+                $chk->execute([$rid]);
+                if (!$chk->fetchColumn()) throw new RuntimeException(t('Séance Garmin sans courbes stockées et FIT non présent dans le cache disque (data/garmin_files) — relance « Importer (30 j) » ou le Summary Resender côté portail Garmin pour re-recevoir le fichier.'));
+                echo json_encode(['ok' => true]);
+            }
+        } else {
+            db()->prepare('UPDATE activities SET synced=0, streams=NULL, laps=NULL WHERE id=?')->execute([$rid]);
+            $st = db()->prepare('SELECT * FROM activities WHERE id=?');
+            $st->execute([$rid]);
+            $r = $st->fetch();
+            if (!$r) throw new RuntimeException(t('Activité introuvable.'));
+            process_activity($r);
+            $chk = db()->prepare('SELECT streams IS NOT NULL AND synced=1 FROM activities WHERE id=?');
+            $chk->execute([$rid]);
+            if (!$chk->fetchColumn()) throw new RuntimeException(t('Aucun flux récupéré depuis intervals.icu pour cette séance (séance sans données, clé API ou ID athlète invalide). Vérifie les réglages puis réessaie.'));
+            echo json_encode(['ok' => true]);
+        }
 
     } elseif ($action === 'week_goals_set') {
         $dec = json_decode((string)($_POST['goals'] ?? ''), true);
