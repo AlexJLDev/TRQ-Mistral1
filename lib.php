@@ -1105,6 +1105,12 @@ function analyze(array $a, array $S): array {
         'z2_ratio' => $z2Ratio,
     ];
 
+    /* elev_gain/elev_loss/vam doivent être dans $o : process_activity écrit elev=? avec
+       $m['elev_gain'] ?? 0 — or ils n'étaient que dans $wko (JSON wko_metrics) : la clé manquait
+       toujours et le D+ était écrasé à 0 par l'UPDATE final, quel que soit le calcul. */
+    $o['elev_gain'] = round($elevGain, 0);
+    $o['elev_loss'] = round($elevLoss, 0);
+    $o['vam'] = $vam;
     $o['wko_metrics'] = json_encode($wko);
     return $o;
 }
