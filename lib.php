@@ -1006,24 +1006,28 @@ function analyze(array $a, array $S): array {
         ]);
 
         if ($avgHr > 0) $o['ef'] = round($np / $avgHr, 3);
+        /* Couverture FC : un FIT réel a parfois 1-2 échantillons FC manquants (heartrate 8551 vs watts
+           8552) — exiger count($hr) >= count($w) tuait découplage, hr_lag et ratio Z2 pour un trou.
+           On accepte une couverture ≥ 95 %. */
+        $hrCov = count($hr) >= count($w) * 0.95;
         $half = intdiv(count($w), 2);
-        if ($avgHr > 0 && $dur > 1800 && count($hr) >= count($w)) {
+        if ($avgHr > 0 && $dur > 1800 && $hrCov) {
             $e = fn($i, $j) => (array_sum(array_slice($w, $i, $j - $i)) / max(1, $j - $i)) /
-                max(1, array_sum(array_slice($hr, $i, $j - $i)) / max(1, $j - $i));
+                max(1, array_sum(array_slice($hr, $i, min($j, count($hr)) - $i)) / max(1, min($j, count($hr)) - $i));
             $e1 = $e(0, $half); $e2 = $e($half, count($w));
             if ($e1 > 0) $o['decoupling'] = round(($e1 - $e2) / $e1 * 100, 1);
         }
 
-        $o['hr_lag'] = ($avgHr > 0 && count($hr) >= count($w)) ? hr_lag_seconds($w, $hr, 120) : null;
+        $o['hr_lag'] = ($avgHr > 0 && $hrCov) ? hr_lag_seconds($w, $hr, 120) : null;
 
         // Ratio Puissance / FC moyen en zone Z2 FC (82% - 89% LTHR si LTHR configuré)
         $z2Ratio = null;
-        if ($lthr > 0 && count($hr) >= count($w)) {
+        if ($lthr > 0 && $hrCov) {
             $z2Min = 0.82 * $lthr;
             $z2Max = 0.89 * $lthr;
             $z2W = 0.0; $z2H = 0.0; $z2Cnt = 0;
             for ($i = 0; $i < count($w); $i++) {
-                if ($w[$i] > 0 && $hr[$i] >= $z2Min && $hr[$i] <= $z2Max) {
+                if ($w[$i] > 0 && $i < count($hr) && $hr[$i] >= $z2Min && $hr[$i] <= $z2Max) {
                     $z2W += $w[$i];
                     $z2H += $hr[$i];
                     $z2Cnt++;
