@@ -31,7 +31,11 @@ try {
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,\'icu\')
             ON CONFLICT(id) DO UPDATE SET
                 name=CASE WHEN activities.name_custom=1 THEN activities.name ELSE excluded.name END,
-                duration=excluded.duration, distance=excluded.distance, elev=excluded.elev,
+                duration=excluded.duration, distance=excluded.distance,
+                /* Ne PAS écraser le D+ calculé localement (flux FIT/ICU, précis) par le résumé ICU
+                   (total_elevation_gain, absent => 0) : même bug que le push résumé Garmin — le graph
+                   restait correct mais le D+ repassait à 0 après chaque synchro ICU. */
+                elev=CASE WHEN activities.streams IS NOT NULL THEN activities.elev ELSE excluded.elev END,
                 avg_hr=excluded.avg_hr, max_hr=excluded.max_hr, avg_speed=excluded.avg_speed,
                 avg_w=excluded.avg_w, icu_load=excluded.icu_load,
                 tss=CASE WHEN activities.tss_type=\'load\' THEN excluded.icu_load ELSE activities.tss END');
