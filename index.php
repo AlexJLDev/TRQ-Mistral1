@@ -9016,6 +9016,25 @@ if ($p === 'settings') {
               </ul>
             </details>
             <?php endif; ?>
+            <?php
+            /* Journal fichier persistant (indépendant du ring de 20 ci-dessus) : toutes les
+               réceptions, téléchargements FIT, imports, erreurs… — lignes JSON dans data/. */
+            $glogUser = @is_file(garmin_log_path($pdo)) ? array_slice(@file(garmin_log_path($pdo), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [], -30) : [];
+            $glogGlob = @is_file(garmin_log_path(null)) ? array_slice(@file(garmin_log_path(null), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [], -10) : [];
+            ?>
+            <details class="mt-3 rounded-lg border p-3">
+              <summary class="cursor-pointer text-xs font-medium">Journal fichier complet (réceptions, FIT, erreurs)</summary>
+              <p class="mt-1 break-all text-[10px] text-muted-foreground">Fichier de ce compte : <code class="rounded bg-muted px-1"><?= h(garmin_log_path($pdo)) ?></code> · global : <code class="rounded bg-muted px-1"><?= h(garmin_log_path(null)) ?></code></p>
+              <?php if ($glogUser): ?>
+              <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-2 text-[10px] leading-relaxed"><?php foreach ($glogUser as $l) echo h($l) . "\n"; ?></pre>
+              <?php else: ?>
+              <p class="mt-2 text-[11px] text-muted-foreground">Aucune ligne pour ce compte — le fichier se remplit à chaque réception Garmin.</p>
+              <?php endif; ?>
+              <?php if ($glogGlob): ?>
+              <p class="mt-2 text-[10px] font-medium text-muted-foreground">Événements globaux (hors compte) :</p>
+              <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-2 text-[10px] leading-relaxed"><?php foreach ($glogGlob as $l) echo h($l) . "\n"; ?></pre>
+              <?php endif; ?>
+            </details>
           </details>
           <?php endif; ?>
 

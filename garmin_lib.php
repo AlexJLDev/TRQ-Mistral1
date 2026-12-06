@@ -616,6 +616,43 @@ function garmin_diag_log(string $msg): void {
     } catch (Throwable $e) {}
 }
 
+/** Chemin du journal fichier Garmin : à côté de la base passée (data/users/uN.sqlite → data/users/uN.garmin.log
+    — un fichier par compte) si on a un PDO, sinon fichier global data/garmin_webhook.log. Ne lance jamais d'exception. */
+function garmin_log_path(?PDO $pdo = null): string {
+    if ($pdo !== null) {
+        try {
+            foreach ($pdo->query('PRAGMA database_list') as $r) {
+                if (($r['name'] ?? '') === 'main' && !empty($r['file'])) {
+                    $info = pathinfo($r['file']);
+                    return $info['dirname'] . '/' . $info['filename'] . '.garmin.log';
+                }
+            }
+        } catch (Throwable $e) {}
+    }
+    return __DIR__ . '/data/garmin_webhook.log';
+}
+
+/** Journal fichier persistant (indépendant du ring de 20 entrées de la carte) : une ligne JSON par
+    événement (réceptions, pings, erreurs, imports FIT…). Rotation simple : au-delà de 512 Ko on ne
+    garde que les 300 dernières lignes. Silencieux en cas d'échec disque. */
+function garmin_file_log(string $event, array $ctx = [], ?PDO $pdo = null): void {
+    try {
+        $f = garmin_log_path($pdo);
+        $dir = dirname($f);
+        if (!is_dir($dir)) @mkdir($dir, 0775, true);
+        if (@filesize($f) > 524288) {
+            $lines = @file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            if (is_array($lines) && count($lines) > 300) @file_put_contents($f, implode("\n", array_slice($lines, -300)) . "\n", LOCK_EX);
+        }
+        $e = ['when' => date('d/m H:i:s'), 'event' => $event];
+        foreach ($ctx as $k => $v) {
+            if ($v === null || $v === '' || $v === []) continue;
+            $e[$k] = is_scalar($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE);
+        }
+        @file_put_contents($f, json_encode($e, JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND | LOCK_EX);
+    } catch (Throwable $e2) {}
+}
+
 /** Déclenche un backfill (GET asynchrone, doc §7) pour la base passée : Garmin re-poussera les données
     de ce compte via le webhook, ce push résoudra l'userId (garmin_backfill_requested_at = marqueur
     d'attribution). Garde-fou : une demande max toutes les 20 min par base (409 sinon). */
@@ -643,8 +680,10 @@ function garmin_resolve_uid_db(PDO $pdo, string $label = ''): string {
         ]), null, ['Authorization: Bearer ' . $tok, 'Accept: application/json'], 15);
         garmin_cfg_set($pdo, 'garmin_backfill_requested_at', (string)time());
         garmin_diag_log($label . ' : backfill 30 j déclenché (asynchrone) — le push Garmin qui va suivre résoudra l\'userId');
+        garmin_file_log('backfill 30 j demandé', ['compte' => $label], $pdo);
     } catch (Throwable $e) {
         garmin_diag_log($label . ' : échec backfill — ' . $e->getMessage());
+        garmin_file_log('échec backfill', ['compte' => $label, 'msg' => $e->getMessage()], $pdo);
     }
     return '';
 }
@@ -922,7 +961,7 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
    activityDetails (§6.3) = repli : échantillons 1 Hz JSON (FC, vitesse, puissance…). */
 
 /** Télécharge un fichier d'activité Garmin depuis son callbackURL (sans auth, le token est dans l'URL). */
-function garmin_fetch_activity_file(string $url): string {
+function garmin_fetch_activity_file(string $url, ?PDO $pdo = null): string {
     $ch = curl_init($url);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
@@ -933,6 +972,8 @@ function garmin_fetch_activity_file(string $url): string {
     $body = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     curl_close($ch);
+    garmin_file_log('téléchargement FIT', ['code_http' => $code, 'octets' => is_string($body) ? strlen($body) : 0,
+        'magie' => is_string($body) ? substr(bin2hex(substr($body, 0, 12)), 0, 24) : ''], $pdo);
     if ($code === 0) throw new RuntimeException('téléchargement impossible (réseau/proxy).');
     if ($code === 410) throw new RuntimeException('déjà téléchargé (410 — un seul accès).');
     if ($code >= 400) throw new RuntimeException('HTTP ' . $code . '.');
@@ -992,7 +1033,11 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
         }
     } catch (Throwable $e) {}
 
-    if ($row && $row['streams'] !== null) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; return; }
+    if ($row && $row['streams'] !== null) {
+        $res['skipped'] = ($res['skipped'] ?? 0) + 1;
+        garmin_file_log('streams ignorés (déjà présents)', ['seance' => $row['id'], 'points' => $n], $pdo);
+        return;
+    }
 
     if (!$row) {
         $row = [
@@ -1013,6 +1058,8 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
             ->execute([$row['id'], $row['date'], $row['type'], $row['sport'], $row['name'], $row['duration'],
                        $row['distance'], $row['elev'], $row['avg_hr'], $row['max_hr'], $row['avg_speed'], 0]);
         $res['activities'] = ($res['activities'] ?? 0) + 1;
+        garmin_file_log('séance créée depuis le FIT', ['seance' => $row['id'], 'nom' => $name, 'sport' => $sport,
+            'points' => $n, 'duree_s' => $n, 'distance_m' => round($dist)], $pdo);
     }
 
     /* tours appareil du fichier si la séance n'en a pas déjà (définitions, pas les stats) */
@@ -1026,8 +1073,12 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
     try {
         garmin_analyze_row($pdo, $row);            /* NP, IF, TSS, zones, MMP, tours, W'bal… comme une séance ICU */
         $res['files'] = ($res['files'] ?? 0) + 1;
+        garmin_file_log('FIT importé', ['seance' => $row['id'], 'points' => $n,
+            'flux' => implode(',', array_map(fn($k, $v) => $k . ':' . count($v), array_keys($S), $S)),
+            'tours' => is_array($lapDefs) ? count($lapDefs) : 0], $pdo);
     } catch (Throwable $e) {
         $res['errors'][] = 'Analyse ' . $row['id'] . ' : ' . $e->getMessage();
+        garmin_file_log('erreur analyse séance', ['seance' => $row['id'], 'msg' => $e->getMessage()], $pdo);
         $res['files'] = ($res['files'] ?? 0) + 1;
     }
 }
@@ -1039,10 +1090,11 @@ function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
     if ($url === '' || $sid === '') return;
     /* callback téléchargeable UNE fois : mémorise les summaryId traités pour ne pas retenter en boucle */
     try { $done = json_decode((string)garmin_cfg_get($pdo, 'garmin_files_imported', '[]'), true) ?: []; } catch (Throwable $e) { $done = []; }
-    if (in_array($sid, $done, true)) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; return; }
+    if (in_array($sid, $done, true)) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; garmin_file_log('fichier déjà traité (summaryId connu)', ['summary' => $sid], $pdo); return; }
 
-    try { $bin = garmin_fetch_activity_file($url); }
-    catch (Throwable $e) { $res['errors'][] = 'Fichier ' . $sid . ' : ' . $e->getMessage(); return; }
+    garmin_file_log('réception fichier FIT', ['summary' => $sid, 'type' => (string)($it['fileType'] ?? 'FIT')], $pdo);
+    try { $bin = garmin_fetch_activity_file($url, $pdo); }
+    catch (Throwable $e) { $res['errors'][] = 'Fichier ' . $sid . ' : ' . $e->getMessage(); garmin_file_log('échec téléchargement FIT', ['summary' => $sid, 'msg' => $e->getMessage()], $pdo); return; }
 
     $ftype = strtoupper((string)($it['fileType'] ?? 'FIT'));
     try {
@@ -1051,8 +1103,8 @@ function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
             'GPX' => gpx_parse_streams($bin),
             default => fit_parse_streams($bin),
         };
-    } catch (Throwable $e) { $res['errors'][] = 'Parse ' . $ftype . ' ' . $sid . ' : ' . $e->getMessage(); return; }
-    if (stream_length($S) < 5) { $res['errors'][] = 'Fichier ' . $sid . ' (' . $ftype . ') : aucune donnée exploitable.'; return; }
+    } catch (Throwable $e) { $res['errors'][] = 'Parse ' . $ftype . ' ' . $sid . ' : ' . $e->getMessage(); garmin_file_log('erreur parse ' . $ftype, ['summary' => $sid, 'msg' => $e->getMessage()], $pdo); return; }
+    if (stream_length($S) < 5) { $res['errors'][] = 'Fichier ' . $sid . ' (' . $ftype . ') : aucune donnée exploitable.'; garmin_file_log('fichier sans donnée exploitable', ['summary' => $sid, 'type' => $ftype, 'octets' => strlen($bin)], $pdo); return; }
 
     $meta = $it;
     $meta['_fit'] = $ftype === 'FIT';

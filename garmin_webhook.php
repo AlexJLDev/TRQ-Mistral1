@@ -35,6 +35,7 @@ function garmin_wh_fail(int $code, string $msg): void {
     /* Tout rejet est journalisé (config globale) : visible dans « Dernière réception » de la carte Garmin. */
     try { gcfg_set('garmin_webhook_last', json_encode(['when' => time(), 'error' => 'HTTP ' . $code . ' — ' . $msg], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e) {}
     garmin_wh_ring('rejet HTTP ' . $code, ['msg' => $msg]);
+    garmin_file_log('rejet HTTP ' . $code, ['msg' => $msg]);
     http_response_code($code);
     echo json_encode(['ok' => false, 'error' => $msg]);
     exit;
@@ -78,6 +79,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     if (!$valid) { try { $valid = garmin_db_for_webhook_token($pingTok) !== null; } catch (Throwable $e) {} }
     http_response_code($valid ? 200 : 403);
     garmin_wh_ring('auto-test GET', ['msg' => $valid ? 'token valide' : 'token invalide']);
+    garmin_file_log('auto-test GET', ['msg' => $valid ? 'token valide' : 'token invalide']);
     echo json_encode(['ok' => $valid, 'token' => $valid ? 'valide' : 'invalide', 'endpoint' => 'garmin_webhook', 'version' => 3, 'php' => PHP_VERSION, 'build' => date('d/m H:i', (int)@filemtime(__FILE__))]);
     exit;
 }
@@ -125,6 +127,7 @@ function garmin_wh_handle_dereg(array $j): void {
             if ($db) $db->exec("DELETE FROM settings WHERE k LIKE 'garmin_%'");
         } catch (Throwable $e) {}
         garmin_wh_ring('dérégistration Garmin — ' . ($db ? 'compte TRQ déconnecté' : 'aucun compte TRQ lié'), ['uid' => $u === '' ? '?' : substr($u, 0, 8) . '…']);
+        garmin_file_log('dérégistration Garmin', ['uid' => $u === '' ? '?' : substr($u, 0, 8) . '…', 'msg' => $db ? 'compte TRQ déconnecté' : 'aucun compte TRQ lié'], $db);
     }
     echo json_encode(['response' => 'ACKNOWLEDGED', 'deregistration' => true]);
     exit;
@@ -135,6 +138,7 @@ function garmin_wh_handle_dereg(array $j): void {
    qu'on ne saura de toute façon jamais traiter. */
 function garmin_wh_ack_unknown(array $j): void {
     garmin_wh_ring('type de payload non reconnu — ACK', ['msg' => 'clés : ' . implode(', ', array_slice(array_keys($j), 0, 8))]);
+    garmin_file_log('type de payload non reconnu — ACK', ['msg' => 'clés : ' . implode(', ', array_slice(array_keys($j), 0, 8))]);
     echo json_encode(['response' => 'ACKNOWLEDGED', 'unknown' => true]);
     exit;
 }
@@ -189,7 +193,7 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
     $pdo = garmin_find_db_or_adopt($guserId);
     if (!$pdo) {
         garmin_wh_pending_uid($guserId);
-        if ($isPing) { garmin_wh_ring('ping ACK — attribution en cours', ['msg' => (string)($GLOBALS['garmin_adopt_err'] ?? ''), 'uid' => substr($guserId, 0, 8) . '…']); echo json_encode(['response' => 'ACKNOWLEDGED', 'pending' => true]); exit; }
+        if ($isPing) { garmin_wh_ring('ping ACK — attribution en cours', ['msg' => (string)($GLOBALS['garmin_adopt_err'] ?? ''), 'uid' => substr($guserId, 0, 8) . '…']); garmin_file_log('ping ACK — attribution en cours', ['uid' => substr($guserId, 0, 8) . '…', 'msg' => (string)($GLOBALS['garmin_adopt_err'] ?? '')]); echo json_encode(['response' => 'ACKNOWLEDGED', 'pending' => true]); exit; }
         garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé'));
     }
 } else {
@@ -207,12 +211,13 @@ if ($gtok !== '' && $tok !== '' && hash_equals($gtok, $tok)) {
             garmin_wh_fail(400, 'Payload JSON invalide.');
         }
         garmin_wh_ring('push sans token/signature — accepté (userId ' . substr($guserId, 0, 8) . '…)', ['body' => mb_substr($raw, 0, 400)]);
+        garmin_file_log('push sans token/signature — accepté', ['uid' => substr($guserId, 0, 8) . '…', 'body' => mb_substr($raw, 0, 300)]);
         $pdo = garmin_find_db_or_adopt($guserId);
         if (!$pdo) {
             garmin_wh_pending_uid($guserId);
             /* Ping : TOUJOURS ACK 200 (doc §8 — un ping non-200 est retenté chaque heure pendant 7 j).
                L'appariement se fera au push suivant (backfill déclenché côté garmin_find_db_or_adopt). */
-            if ($isPing) { garmin_wh_ring('ping ACK — attribution en cours', ['msg' => (string)($GLOBALS['garmin_adopt_err'] ?? ''), 'uid' => substr($guserId, 0, 8) . '…']); echo json_encode(['response' => 'ACKNOWLEDGED', 'pending' => true]); exit; }
+            if ($isPing) { garmin_wh_ring('ping ACK — attribution en cours', ['msg' => (string)($GLOBALS['garmin_adopt_err'] ?? ''), 'uid' => substr($guserId, 0, 8) . '…']); garmin_file_log('ping ACK — attribution en cours', ['uid' => substr($guserId, 0, 8) . '…', 'msg' => (string)($GLOBALS['garmin_adopt_err'] ?? '')], $pdo); echo json_encode(['response' => 'ACKNOWLEDGED', 'pending' => true]); exit; }
             garmin_wh_fail(403, 'Aucun compte TRQ lié à cet utilisateur Garmin (' . substr($guserId, 0, 8) . '…) — ' . (string)($GLOBALS['garmin_adopt_err'] ?? 'compte Garmin non trouvé'));
         }
     }
@@ -228,11 +233,13 @@ try {
 try {
     $whRes = garmin_webhook_process($pdo, $raw);
     garmin_wh_ring('push traité', ['res' => $whRes, 'body' => mb_substr($raw, 0, 300)]);
+    garmin_file_log('push traité', ['res' => $whRes, 'body' => mb_substr($raw, 0, 300)], $pdo);
 } catch (Throwable $e) {
     /* ACK quand même : si Garmin ne reçoit pas d'ack, il redirigera le payload en boucle.
        L'erreur est journalisée dans garmin_webhook_last pour la carte Paramètres. */
     try { garmin_cfg_set($pdo, 'garmin_webhook_last', json_encode(['when' => time(), 'error' => $e->getMessage()], JSON_UNESCAPED_UNICODE)); } catch (Throwable $e2) {}
     garmin_wh_ring('erreur traitement', ['msg' => $e->getMessage(), 'body' => mb_substr($raw, 0, 300)]);
+    garmin_file_log('erreur traitement', ['msg' => $e->getMessage(), 'body' => mb_substr($raw, 0, 300)], $pdo);
     echo GARMIN_WEBHOOK_ACK;
     exit;
 }
