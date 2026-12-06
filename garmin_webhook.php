@@ -231,7 +231,24 @@ try {
 } catch (Throwable $e) {}
 
 try {
-    $whRes = garmin_webhook_process($pdo, $raw);
+    /* Les pushs Garmin (résumé + ping FIT) arrivent souvent en parallèle sur la même base SQLite :
+       en cas de « database is locked » (exception ou erreur remontée dans res.errors), on retente —
+       le résumé est un upsert idempotent et le FIT est en cache, un retry est sans risque. */
+    $whRes = null;
+    for ($whTry = 0; $whTry < 3; $whTry++) {
+        try {
+            $whRes = garmin_webhook_process($pdo, $raw);
+        } catch (Throwable $e) {
+            if ($whTry === 2 || !str_contains($e->getMessage(), 'database is locked')) throw $e;
+            garmin_file_log('base verrouillée — nouvelle tentative du push', ['essai' => $whTry + 2], $pdo);
+            sleep(2);
+            continue;
+        }
+        $whLocked = array_filter((array)($whRes['errors'] ?? []), fn($x) => str_contains((string)$x, 'database is locked'));
+        if (!$whLocked || $whTry === 2) break;
+        garmin_file_log('base verrouillée — nouvelle tentative du push', ['essai' => $whTry + 2], $pdo);
+        sleep(2);
+    }
     garmin_wh_ring('push traité', ['res' => $whRes, 'body' => mb_substr($raw, 0, 300)]);
     garmin_file_log('push traité', ['res' => $whRes, 'body' => mb_substr($raw, 0, 300)], $pdo);
 } catch (Throwable $e) {

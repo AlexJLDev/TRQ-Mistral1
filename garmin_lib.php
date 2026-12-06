@@ -1121,7 +1121,21 @@ function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
     if ($url === '' || $sid === '') return;
     /* callback téléchargeable UNE fois : mémorise les summaryId traités pour ne pas retenter en boucle */
     try { $done = json_decode((string)garmin_cfg_get($pdo, 'garmin_files_imported', '[]'), true) ?: []; } catch (Throwable $e) { $done = []; }
-    if (in_array($sid, $done, true)) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; garmin_file_log('fichier déjà traité (summaryId connu)', ['summary' => $sid], $pdo); return; }
+    if (in_array($sid, $done, true)) {
+        /* La séance a peut-être été supprimée depuis (ou réimportée sans courbes) : on ne saute le
+           fichier que si elle existe TOUJOURS avec des streams. Sinon on réimporte — la callbackURL
+           du ping courant est fraîche (Garmin régénère le token) et/ou le binaire est en cache. */
+        $aid = (string)($it['activityId'] ?? '');
+        $cands = array_values(array_unique(array_filter([$aid !== '' ? 'g-' . $aid : '', 'g-' . str_replace('-file', '', $sid)])));
+        $ok = false;
+        try {
+            $q = $pdo->prepare('SELECT streams FROM activities WHERE id = ?');
+            foreach ($cands as $c) { $q->execute([$c]); $st = $q->fetchColumn(); if ($st !== false && $st !== null) { $ok = true; break; } }
+        } catch (Throwable $e) {}
+        if ($ok) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; garmin_file_log('fichier déjà traité (summaryId connu)', ['summary' => $sid], $pdo); return; }
+        garmin_file_log('séance supprimée ou sans courbes — réimport du FIT', ['summary' => $sid], $pdo);
+        $done = array_values(array_diff($done, [$sid]));
+    }
 
     $ftype = strtoupper((string)($it['fileType'] ?? 'FIT'));
     $cache = garmin_file_cache($pdo, $sid, $ftype);
