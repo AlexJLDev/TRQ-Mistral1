@@ -216,6 +216,7 @@ if ($p === 'wellness' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 /* ---------- Icônes SVG monochromes (remplacent les emojis, suivent la couleur du thème) ---------- */
 function ico(string $name, string $cls = 'inline-block size-4 shrink-0 align-[-2px]'): string {
     static $P = [
+        'help'        => '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
         'bolt'        => '<path d="M13 2 4.5 13.5H11l-1 8.5L18.5 10H12l1-8Z"/>',
         'check'       => '<path d="M20 6 9 17l-5-5"/>',
         'plus'        => '<path d="M5 12h14"/><path d="M12 5v14"/>',
@@ -812,6 +813,12 @@ if (coach_enabled() && coach_is_coach()) $groups[t('Pilotage')] = ['coach'];   /
       <?php endforeach; ?>
     </section>
     <footer>
+      <a href="https://trq-training-app.fr/trq-centre-aide.html" target="_blank" rel="noopener"
+         class="mb-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition hover:bg-muted hover:text-foreground"
+         title="Centre d'aide TRQ">
+        <?= ico('help', 'inline-block size-3.5 shrink-0') ?>
+        <span>Centre d'aide</span>
+      </a>
       <?php $cu = current_user(); $ini = mb_strtoupper(mb_substr(trim((string)($cu['name'] ?? '?')) ?: '?', 0, 1)); $av = avatar_info(); ?>
       <div class="flex items-center gap-2 px-2 py-1">
         <a href="?p=settings" class="flex min-w-0 flex-1 items-center gap-2 -m-1 rounded-md p-1 transition hover:bg-muted" title="Mes paramètres">
@@ -915,6 +922,12 @@ function foot(): void { ?>
       </ul>
     </div>
     <?php endforeach; ?>
+    <div class="trq-sheet-group">
+      <h3 class="trq-sheet-group-label">Aide</h3>
+      <ul>
+        <li><a href="https://trq-training-app.fr/trq-centre-aide.html" target="_blank" rel="noopener" class="trq-sheet-item"><?= ico('help') ?><span>Centre d'aide</span></a></li>
+      </ul>
+    </div>
     <?php if (auth_enabled()): ?>
     <form method="post" action="login.php?a=logout" class="mt-4 border-t pt-3">
       <button type="submit" class="btn w-full" data-variant="outline">Se déconnecter</button>
