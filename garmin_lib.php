@@ -960,23 +960,44 @@ function garmin_ingest_activity(PDO $pdo, array $it, string $sid, array &$res): 
    process_activity()/analyze() (NP, IF, TSS, zones, MMP, tours, W'bal…).
    activityDetails (§6.3) = repli : échantillons 1 Hz JSON (FC, vitesse, puissance…). */
 
-/** Télécharge un fichier d'activité Garmin depuis son callbackURL (sans auth, le token est dans l'URL). */
+/** Télécharge un fichier d'activité Garmin depuis son callbackURL. La doc dit « token dans l'URL »,
+    mais Garmin répondait 400 {"errorMessage":…} sans en-tête d'authentification : on tente d'abord avec
+    le Bearer de l'utilisateur (même mécanisme que les endpoints pull), puis en repli sans Authorization.
+    Le corps d'erreur est journalisé (la doc : « 400 — see error message in the response body »). */
 function garmin_fetch_activity_file(string $url, ?PDO $pdo = null): string {
-    $ch = curl_init($url);
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT        => 90,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_HTTPHEADER     => ['Accept: application/octet-stream, */*'],
-    ]);
-    $body = curl_exec($ch);
-    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    curl_close($ch);
-    garmin_file_log('téléchargement FIT', ['code_http' => $code, 'octets' => is_string($body) ? strlen($body) : 0,
-        'magie' => is_string($body) ? substr(bin2hex(substr($body, 0, 12)), 0, 24) : ''], $pdo);
+    $tok = $pdo !== null ? garmin_db_setting($pdo, 'garmin_access_token') : '';
+    $attempt = function (array $hdrs, string $label) use ($url, $pdo): array {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 90,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_HTTPHEADER     => $hdrs,
+        ]);
+        $body = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        $bad = $code === 0 || $code >= 400 || (string)$body === '';
+        garmin_file_log('téléchargement FIT (' . $label . ')', array_merge(['code_http' => $code,
+            'octets' => is_string($body) ? strlen($body) : 0,
+            'magie' => is_string($body) ? substr(bin2hex(substr($body, 0, 12)), 0, 24) : ''],
+            $bad ? ['reponse' => is_string($body) ? mb_substr($body, 0, 200) : ''] : []), $pdo);
+        return [(string)$body, $code];
+    };
+    [$body, $code] = $attempt($tok !== ''
+        ? ['Accept: application/octet-stream, */*', 'Authorization: Bearer ' . $tok]
+        : ['Accept: application/octet-stream, */*'], $tok !== '' ? 'avec Bearer' : 'sans auth');
+    if ($code >= 400 && $code !== 410 && $tok !== '') {
+        /* Repli sans Authorization : le endpoint historique n'accepte peut-être pas le Bearer */
+        [$body, $code] = $attempt(['Accept: application/octet-stream, */*'], 'repli sans auth');
+    }
     if ($code === 0) throw new RuntimeException('téléchargement impossible (réseau/proxy).');
     if ($code === 410) throw new RuntimeException('déjà téléchargé (410 — un seul accès).');
-    if ($code >= 400) throw new RuntimeException('HTTP ' . $code . '.');
+    if ($code >= 400) {
+        $em = '';
+        try { $em = (string)(json_decode((string)$body, true)['errorMessage'] ?? ''); } catch (Throwable $e) {}
+        throw new RuntimeException('HTTP ' . $code . ($em !== '' ? ' — ' . $em : '') . '.');
+    }
     if ((string)$body === '') throw new RuntimeException('fichier vide.');
     return (string)$body;
 }
