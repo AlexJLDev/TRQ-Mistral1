@@ -1097,9 +1097,14 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
     try {
         garmin_analyze_row($pdo, $row);            /* NP, IF, TSS, zones, MMP, tours, W'bal… comme une séance ICU */
         $res['files'] = ($res['files'] ?? 0) + 1;
-        garmin_file_log('FIT importé', ['seance' => $row['id'], 'points' => $n,
+        /* Stats altitude : les trous du stream sont des null (comptés par « flux »), seules les
+           valeurs réelles comptent pour le D+ — alt:0 valeur = D+ 0 garanti. */
+        $altV = array_values(array_filter($S['altitude'] ?? [], fn($x) => $x !== null));
+        garmin_file_log('FIT importé', array_merge(['seance' => $row['id'], 'points' => $n,
             'flux' => implode(',', array_map(fn($k, $v) => $k . ':' . count($v), array_keys($S), $S)),
-            'tours' => is_array($lapDefs) ? count($lapDefs) : 0], $pdo);
+            'tours' => is_array($lapDefs) ? count($lapDefs) : 0,
+            'dplus' => $elevG],
+            $altV ? ['altitude' => count($altV) . ' val, ' . round(min($altV)) . '–' . round(max($altV)) . ' m'] : ['altitude' => 'AUCUNE valeur']), $pdo);
     } catch (Throwable $e) {
         $res['errors'][] = 'Analyse ' . $row['id'] . ' : ' . $e->getMessage();
         garmin_file_log('erreur analyse séance', ['seance' => $row['id'], 'msg' => $e->getMessage()], $pdo);
