@@ -69,6 +69,9 @@ function db(): PDO {
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]);
         $pdo->exec('PRAGMA journal_mode=WAL');
+        /* Les pushs Garmin (résumé + ping FIT) arrivent souvent en parallèle sur la même base :
+           sans timeout d'attente, le 2e process explose en « database is locked » au lieu d'attendre. */
+        $pdo->exec('PRAGMA busy_timeout=15000');
         $pdo->exec("
         CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
         

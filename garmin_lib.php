@@ -560,7 +560,7 @@ function garmin_open_db(string $path): ?PDO {
             PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]);
-        $pdo->exec('PRAGMA busy_timeout=5000');
+        $pdo->exec('PRAGMA busy_timeout=15000');   // pushs Garmin parallèles (résumé + ping FIT)
         $pdo->exec('PRAGMA journal_mode=WAL');
         return $pdo;
     } catch (Throwable $e) { return null; }
@@ -1104,6 +1104,13 @@ function garmin_attach_streams(PDO $pdo, array $meta, array $S, array $lapDefs, 
     }
 }
 
+/** Cache disque des fichiers d'activité téléchargés (la callbackURL est à usage unique : sans cache,
+    un échec d'import après téléchargement perd le fichier définitivement). data/users/garmin_files/. */
+function garmin_file_cache(?PDO $pdo, string $sid, string $ftype): string {
+    return dirname(garmin_log_path($pdo)) . '/garmin_files/'
+        . preg_replace('/[^A-Za-z0-9._-]/', '_', $sid) . '.' . strtolower($ftype === '' ? 'fit' : $ftype);
+}
+
 /** Push « activityFiles » : téléchargement + parse + import complet du fichier. */
 function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
     $url = trim((string)($it['callbackURL'] ?? ''));
@@ -1113,11 +1120,20 @@ function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
     try { $done = json_decode((string)garmin_cfg_get($pdo, 'garmin_files_imported', '[]'), true) ?: []; } catch (Throwable $e) { $done = []; }
     if (in_array($sid, $done, true)) { $res['skipped'] = ($res['skipped'] ?? 0) + 1; garmin_file_log('fichier déjà traité (summaryId connu)', ['summary' => $sid], $pdo); return; }
 
-    garmin_file_log('réception fichier FIT', ['summary' => $sid, 'type' => (string)($it['fileType'] ?? 'FIT')], $pdo);
-    try { $bin = garmin_fetch_activity_file($url, $pdo); }
-    catch (Throwable $e) { $res['errors'][] = 'Fichier ' . $sid . ' : ' . $e->getMessage(); garmin_file_log('échec téléchargement FIT', ['summary' => $sid, 'msg' => $e->getMessage()], $pdo); return; }
-
     $ftype = strtoupper((string)($it['fileType'] ?? 'FIT'));
+    $cache = garmin_file_cache($pdo, $sid, $ftype);
+    $bin = false;
+    if (is_file($cache) && filesize($cache) > 0) {
+        $bin = (string)@file_get_contents($cache);
+        garmin_file_log('FIT relu depuis le cache disque', ['summary' => $sid, 'octets' => strlen($bin)], $pdo);
+    } else {
+        garmin_file_log('réception fichier FIT', ['summary' => $sid, 'type' => $ftype], $pdo);
+        try { $bin = garmin_fetch_activity_file($url, $pdo); }
+        catch (Throwable $e) { $res['errors'][] = 'Fichier ' . $sid . ' : ' . $e->getMessage(); garmin_file_log('échec téléchargement FIT', ['summary' => $sid, 'msg' => $e->getMessage()], $pdo); return; }
+        /* sauvegardé AVANT le parse/import : un échec SQL ne doit jamais perdre le binaire */
+        try { @mkdir(dirname($cache), 0775, true); @file_put_contents($cache, $bin, LOCK_EX); } catch (Throwable $e) {}
+    }
+
     try {
         [$S, $lapDefs] = match ($ftype) {
             'TCX' => tcx_parse_streams($bin),
@@ -1129,7 +1145,19 @@ function garmin_ingest_activity_file(PDO $pdo, array $it, array &$res): void {
 
     $meta = $it;
     $meta['_fit'] = $ftype === 'FIT';
-    garmin_attach_streams($pdo, $meta, $S, $lapDefs, $res, $sid);
+    /* Les pushs Garmin (résumé + ping) arrivent souvent en parallèle : si la base est verrouillée
+       malgré le busy_timeout, on retente (le fichier est en cache, un retry ne coûte rien). */
+    $lastErr = null;
+    for ($try = 0; $try < 3; $try++) {
+        try { garmin_attach_streams($pdo, $meta, $S, $lapDefs, $res, $sid); $lastErr = null; break; }
+        catch (Throwable $e) {
+            $lastErr = $e;
+            if (!str_contains($e->getMessage(), 'database is locked') && !str_contains($e->getMessage(), 'database table is locked')) break;
+            garmin_file_log('base verrouillée — nouvelle tentative', ['summary' => $sid, 'essai' => $try + 2], $pdo);
+            sleep(2);
+        }
+    }
+    if ($lastErr !== null) { $res['errors'][] = 'callback fichier : ' . $lastErr->getMessage(); garmin_file_log('échec import FIT (base verrouillée)', ['summary' => $sid, 'msg' => $lastErr->getMessage(), 'cache' => $cache], $pdo); return; }
 
     $done[] = $sid;
     if (count($done) > 500) $done = array_slice($done, -500);
