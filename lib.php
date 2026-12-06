@@ -921,15 +921,19 @@ function analyze(array $a, array $S): array {
     // Calculs avancés WKO5 & TrainingPeaks
     $wko = [];
 
-    // Altimétrie D+ et D-
+    // Altimétrie D+ et D- — fenêtre de 5 s (même algorithme que garmin_elev_gain) : au 1 Hz
+    // barométrique brut d'un FIT, la diff d'UN échantillon sur une pente graduale reste sous le
+    // seuil 0,15 m (Toutencourt : ~0,07 m/s de montée moyenne) et le D+ tombait à 0 alors que
+    // Garmin/le testeur voyaient 648 m. La fenêtre 5 s lisse le bruit barométrique et garde les
+    // pentes douces ; climbTime compte les secondes de montée (5 par fenêtre) pour le VAM.
     $elevGain = 0.0;
     $elevLoss = 0.0;
     $climbTime = 0;
-    if ($alt && count($alt) > 1) {
-        for ($i = 1; $i < count($alt); $i++) {
-            $diff = $alt[$i] - $alt[$i-1];
-            if ($diff > 0.15) { $elevGain += $diff; $climbTime++; }
-            elseif ($diff < -0.15) { $elevLoss += abs($diff); }
+    if ($alt && count($alt) > 5) {
+        for ($i = 5; $i < count($alt); $i += 5) {
+            $dz = $alt[$i] - $alt[$i - 5];
+            if ($dz > 0) { $elevGain += $dz; $climbTime += 5; }
+            elseif ($dz < 0) { $elevLoss += abs($dz); }
         }
     } else {
         $elevGain = (float)($a['elev'] ?? 0);
