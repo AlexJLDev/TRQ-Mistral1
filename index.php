@@ -3937,6 +3937,61 @@ if ($p === 'activity') {
         </div>
       <?php endif; ?>
 
+      <?php /* Secteurs de côtes (V3) : détection à l'affichage depuis les courbes (pente lissée
+         > 4 %, ≥ 60 s) — rien à synchroniser. Yield = D+ / énergie (m par kJ dépensé). */
+      try { $climbSectors = (!empty($S['grade']) || !empty($S['altitude'])) ? climb_sectors($S) : []; } catch (Throwable $e) { $climbSectors = []; }
+      if ($climbSectors): ?>
+        <div class="card">
+          <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 class="text-base font-semibold"><?= ico('mountain') ?> Secteurs de côtes</h3>
+              <p class="text-xs text-muted-foreground"><?= count($climbSectors) ?> montée(s) de plus de 60 s à plus de 4 % détectée(s) automatiquement · yield = D+ ÷ énergie (m/kJ)</p>
+            </div>
+            <span class="badge" data-variant="secondary">Détection auto</span>
+          </header>
+          <section class="p-0">
+            <div class="table-container border-0 rounded-none">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>À</th>
+                    <th>Durée</th>
+                    <th>Pente moy.</th>
+                    <th>D+</th>
+                    <th>Énergie</th>
+                    <th>Yield</th>
+                    <th>P moy</th>
+                    <th>FC moy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <?php foreach ($climbSectors as $csi => $cs):
+                      $csYield = $cs['yield'];
+                      $csYCls = $csYield === null ? '' : ($csYield >= 8 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                                                          : ($csYield >= 5 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                                                                          : 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30'));
+                  ?>
+                  <tr>
+                    <td class="font-medium tabular-nums"><?= fmt_dur((int)$cs['t0']) ?></td>
+                    <td class="tabular-nums"><?= fmt_dur((int)$cs['dur']) ?></td>
+                    <td class="tabular-nums"><?= n($cs['grade'], 1) ?> %</td>
+                    <td class="tabular-nums">+<?= n((float)$cs['dplus']) ?> m</td>
+                    <td class="tabular-nums"><?= n((float)$cs['kj']) ?> kJ</td>
+                    <td><?= $csYield !== null ? '<span class="badge ' . $csYCls . '">' . n($csYield, 2) . ' m/kJ</span>' : '–' ?></td>
+                    <td class="tabular-nums"><?= $cs['p'] !== null ? n((float)$cs['p']) . ' W' : '–' ?></td>
+                    <td class="tabular-nums"><?= $cs['hr'] !== null ? n((float)$cs['hr']) . ' bpm' : '–' ?></td>
+                  </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <footer class="border-t px-4 py-3 text-[11px] leading-relaxed text-muted-foreground">
+            Le <strong>yield</strong> (m/kJ) mesure combien de mètres tu grimpes pour chaque kilojoule dépensé : un yield élevé et régulier entre les côtes = montée efficace (allure régulière, pas d'attaque inutile). Un yield faible sur une côte courte indique souvent un démarrage trop violent. Calculé à l'affichage depuis les courbes — aucune synchronisation nécessaire.
+          </footer>
+        </div>
+      <?php endif; ?>
+
       </div>
       <?php endif; ?>
 

@@ -1555,6 +1555,77 @@ function auto_insights(): array {
     return array_slice($out, 0, 6);
 }
 
+/**
+ * Secteurs de côtes : détection à l'affichage — pente lissée 5 s, segments continus > 4 %
+ * d'au moins 60 s (trous ≤ 15 s tolérés), max 20. Repli si pas de flux grade : pente
+ * recalculée depuis altitude + distance. Par secteur : position, durée, pente, D+ (fenêtre
+ * 5 s), énergie kJ, P moy, FC moy et « yield » = D+/kJ (m par kJ dépensé).
+ */
+function climb_sectors(array $S): array {
+    $gr = clean($S['grade'] ?? []);
+    $alt = clean($S['altitude'] ?? []);
+    $w = clean($S['watts'] ?? []);
+    $hr = clean($S['heartrate'] ?? []);
+    $n = count($gr);
+    if ($n < 120) {
+        /* repli : pente depuis altitude + distance (FIT sans champ grade) */
+        $dist = clean($S['distance'] ?? []);
+        if (count($alt) < 120 || count($dist) < 120) return [];
+        $gr = [];
+        for ($i = 0; $i < count($alt); $i++) {
+            $p = max(0, $i - 5);
+            $dd = (float)$dist[$i] - (float)$dist[$p];
+            $gr[$i] = $dd >= 10 ? ((float)$alt[$i] - (float)$alt[$p]) / $dd : 0.0;
+        }
+        $n = count($gr);
+    }
+    if ($n < 120 || count($alt) < 120) return [];
+    /* lissage 5 s de la pente */
+    $sm = [];
+    for ($i = 0; $i < $n; $i++) {
+        $a0 = max(0, $i - 2); $a1 = min($n - 1, $i + 2);
+        $sm[$i] = array_sum(array_slice($gr, $a0, $a1 - $a0 + 1)) / ($a1 - $a0 + 1);
+    }
+    /* segments montants continus (trous ≤ 15 s tolérés, ≥ 60 s retenus) */
+    $segs = []; $inC = false; $s0 = 0; $gap = 0;
+    for ($i = 0; $i <= $n; $i++) {
+        $up = $i < $n && $sm[$i] > 0.04;
+        if ($up) { if (!$inC) { $inC = true; $s0 = $i; } $gap = 0; }
+        elseif ($inC) {
+            $gap++;
+            if ($i >= $n || $gap > 15) {
+                $e = $i - $gap;
+                if ($e - $s0 + 1 >= 60) $segs[] = [$s0, $e];
+                $inC = false; $gap = 0;
+            }
+        }
+    }
+    $out = [];
+    foreach (array_slice($segs, 0, 20) as [$s0, $e]) {
+        $dur = $e - $s0 + 1;
+        if ($dur < 60) continue;
+        $gAvg = array_sum(array_slice($sm, $s0, $dur)) / $dur;
+        /* D+ local : somme des diffs positifs sur fenêtre 5 s */
+        $dp = 0.0;
+        for ($i = $s0 + 5; $i <= $e && $i < count($alt); $i += 5) { $dz = $alt[$i] - $alt[$i - 5]; if ($dz > 0) $dp += $dz; }
+        $kj = 0.0; $pn = 0; $pw = 0.0; $hn = 0; $hw = 0.0;
+        for ($i = $s0; $i <= $e; $i++) {
+            if ($i < count($w)) { $kj += $w[$i]; if ($w[$i] > 0) { $pw += $w[$i]; $pn++; } }
+            if ($i < count($hr) && $hr[$i] > 30) { $hw += $hr[$i]; $hn++; }
+        }
+        $kj /= 1000;
+        $out[] = [
+            't0' => $s0, 'dur' => $dur, 'grade' => round($gAvg * 100, 1), 'dplus' => round($dp),
+            'kj' => round($kj),
+            'p' => $pn ? round($pw / $pn) : null,
+            'hr' => $hn ? round($hw / $hn) : null,
+            'yield' => $kj > 0 ? round($dp / $kj, 2) : null,
+        ];
+    }
+    return $out;
+}
+
+
 /* ---------- GPS / carte ---------- */
 
 /** Normalise le flux latlng d'intervals.icu (data = latitudes, data2 = longitudes, ou paires) en [[lat,lng],...] aligné sur le temps. */
