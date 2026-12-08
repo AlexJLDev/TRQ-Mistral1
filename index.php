@@ -1703,6 +1703,22 @@ if ($p === 'dashboard') {
           <p class="mt-1 text-[11px] text-muted-foreground">
             <?= $fs['mix'] ? '60 % fraîcheur (TSB ' . n($fs['tsb'], 1) . ') · 40 % readiness' : 'Fraîcheur (TSB ' . n($fs['tsb'], 1) . ') seule — enregistre ton Wellness pour affiner le score' ?>
           </p>
+          <?php /* Récit « Ta forme du jour » (form_narrative) intégré à la card — l'ancienne
+             card séparée est supprimée : le score et sa lecture vont ensemble. */
+          $fsForm = form_narrative($sport); if ($fsForm): ?>
+          <div class="mt-2 border-t pt-2 text-left">
+            <p class="text-sm leading-snug">
+              <span class="mr-1.5 inline-block size-2 rounded-full align-middle" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$fsForm['level']] ?? 'var(--primary)' ?>"></span>
+              <span class="text-xs font-medium text-muted-foreground">Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?> :</span>
+              <?= h($fsForm['main']) ?>
+            </p>
+            <details class="mt-1">
+              <summary class="cursor-pointer list-none text-[11px] font-medium text-muted-foreground hover:text-foreground">En savoir plus ▾</summary>
+              <p class="mt-1.5 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($fsForm['simple']) ?></p>
+              <p class="mt-1 text-[10px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
+            </details>
+          </div>
+          <?php endif; ?>
         </div>
       </div>
     </div>
@@ -1788,33 +1804,6 @@ if ($p === 'dashboard') {
       }
       ?>
     </div>-->
-
-    <?php $form = form_narrative($sport); if ($form): ?>
-      
-      <section class="accordion">
-  <details >
-    <summary style="padding:10px">
-      
-        <p class="mt-1.5 text-base font-medium leading-snug"> <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"> </span>  <span class="text-xs font-medium text-muted-foreground"  >Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?> </span><br><?= h($form['main']) ?></p>
-      <svg class="lucide lucide-chevron-down" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
-    </summary>
-    <section><p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($form['simple']) ?></p>
-        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p></section>
-  </details>
-
-</section>
-    <!--   <div class="card" id="formCard">
-      <section class="p-5">
-        <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <span class="inline-block size-2 rounded-full" style="background:<?= ['#10b981', 'var(--primary)', '#f59e0b'][$form['level']] ?? 'var(--primary)' ?>"></span>
-          Ta forme du jour<?= $sport ? ' — ' . ($sport === 'ride' ? 'vélo' : 'course') : '' ?>
-        </div>
-        <p class="mt-1.5 text-base font-medium leading-snug"><?= h($form['main']) ?></p>
-        <p class="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><?= h($form['simple']) ?></p>
-        <p class="mt-2 text-[11px] text-muted-foreground">Lecture automatique de tes indicateurs PMC (forme, fatigue, fraîcheur), de ta charge sur 7 jours et de ta récupération (HRV, sommeil) — indicatif, pas un diagnostic médical.</p>
-      </section>
-    </div>-->
-    <?php endif; ?>
 
     <?php /* Mon prochain entraînement (style TrainingPeaks) — une séance déjà réalisée (rattachée à une sortie, lien manuel ou appariement du jour) est sautée */
     $nextPlan = null;
