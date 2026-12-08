@@ -885,25 +885,42 @@ function hr_lag_seconds(array $w, array $hr, int $maxLag = 120): ?int {
 function hr_recovery(array $w, array $hr, float $ftp): ?array {
     $n = min(count($w), count($hr));
     if ($n < 60) return null;
+    $fcAt = function (int $t) use ($hr, $n): ?float {
+        $v = array_values(array_filter(array_slice($hr, max(0, $t - 2), 5), fn($x) => $x > 30));
+        return $v ? array_sum($v) / count($v) : null;
+    };
     $thr = $ftp > 0 ? $ftp * 0.6 : 150.0;                 // seuil « vrai effort »
     $endEff = -1;
     for ($i = $n - 1; $i >= 0; $i--) {
         if ($w[$i] > 0 && $w[$i] >= $thr) { $endEff = $i; break; }
     }
-    if ($endEff < 0 || $endEff > $n - 16) return null;    // pas de données après l'effort
-    $fcAt = function (int $t) use ($hr, $n): ?float {
-        $v = array_values(array_filter(array_slice($hr, max(0, $t - 2), 5), fn($x) => $x > 30));
-        return $v ? array_sum($v) / count($v) : null;
-    };
-    $fcEnd = $fcAt($endEff);
-    if ($fcEnd === null) return null;
-    foreach ([60, 30] as $win) {
-        if ($endEff + $win + 2 >= $n) continue;
-        $fcAfter = $fcAt($endEff + $win);
-        if ($fcAfter === null) continue;
-        $drop = $fcEnd - $fcAfter;
-        if ($drop <= 0) return ['bpm' => 0, 'rate' => 0.0, 'fc_end' => round($fcEnd), 'after' => $win];
-        return ['bpm' => round($drop), 'rate' => round($drop / $win * 60, 1), 'fc_end' => round($fcEnd), 'after' => $win];
+    /* Chemin principal : un vrai effort suivi d'au moins 16 s d'enregistrement */
+    if ($endEff >= 0 && $endEff <= $n - 16) {
+        $fcEnd = $fcAt($endEff);
+        if ($fcEnd !== null) {
+            foreach ([60, 30] as $win) {
+                if ($endEff + $win + 2 >= $n) continue;
+                $fcAfter = $fcAt($endEff + $win);
+                if ($fcAfter === null) continue;
+                $drop = $fcEnd - $fcAfter;
+                if ($drop <= 0) return ['bpm' => 0, 'rate' => 0.0, 'fc_end' => round($fcEnd), 'after' => $win];
+                return ['bpm' => round($drop), 'rate' => round($drop / $win * 60, 1), 'fc_end' => round($fcEnd), 'after' => $win];
+            }
+        }
+    }
+    /* Repli : sortie entièrement sous le seuil (Z2 calme, ou FTP non configurée) — aucun
+       « effort » >= 60 % FTP n'existe, le chemin principal renvoyait null. On mesure la
+       chute de FC sur les 60 dernières secondes de l'enregistrement, qui doivent être un
+       refroidissement pour être significatives (sinon la chute sera ~0 et l'UI affichera
+       « FC ne redescend pas »). */
+    if ($n >= 90) {
+        $fcEnd = $fcAt($n - 61);
+        $fcAfter = $fcAt($n - 1);
+        if ($fcEnd !== null && $fcAfter !== null) {
+            $drop = $fcEnd - $fcAfter;
+            if ($drop <= 0) return ['bpm' => 0, 'rate' => 0.0, 'fc_end' => round($fcEnd), 'after' => 60];
+            return ['bpm' => round($drop), 'rate' => round((float)$drop, 1), 'fc_end' => round($fcEnd), 'after' => 60];
+        }
     }
     return null;
 }
