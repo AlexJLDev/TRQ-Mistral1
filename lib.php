@@ -911,20 +911,41 @@ function gear_analyze(array $S): ?array {
     sort($frontVals); sort($rearVals);
     $mode = ($frontVals && max($frontVals) <= 3) ? 'index' : 'teeth';
 
-    /* temps engagé par combo (plateau x pignon) */
-    $comboSec = []; $totalSec = 0;
+    /* temps engagé + énergie par combo (plateau x pignon) — 1 W pendant 1 s = 1 J,
+       le flux watts est échantillonné à la même seconde que le braquet engagé */
+    $comboSec = []; $comboJ = []; $totalSec = 0; $totalJ = 0.0;
+    $rearSec = []; $rearJ = []; $frontJ = [];
     for ($i = 0; $i < $n; $i++) {
         if ($fArr[$i] <= 0 || $rArr[$i] <= 0) continue;
         $k = (int)$fArr[$i] . 'x' . (int)$rArr[$i];
         $comboSec[$k] = ($comboSec[$k] ?? 0) + 1;
         $totalSec++;
+        $j = ($i < count($w) && $w[$i] > 0) ? (float)$w[$i] : 0.0;
+        $comboJ[$k] = ($comboJ[$k] ?? 0) + $j;
+        $totalJ += $j;
+        $rI = (int)$rArr[$i];
+        $rearSec[$rI] = ($rearSec[$rI] ?? 0) + 1;
+        $rearJ[$rI] = ($rearJ[$rI] ?? 0) + $j;
+        $fI = (int)$fArr[$i];
+        $frontJ[$fI] = ($frontJ[$fI] ?? 0) + $j;
     }
     arsort($comboSec);
     $combos = [];
     foreach (array_slice($comboSec, 0, 8, true) as $k => $s) {
         [$f, $r] = explode('x', (string)$k);
-        $combos[] = ['f' => (int)$f, 'r' => (int)$r, 'sec' => $s, 'pct' => $totalSec ? round($s / $totalSec * 100, 1) : 0];
+        $combos[] = ['f' => (int)$f, 'r' => (int)$r, 'sec' => $s, 'pct' => $totalSec ? round($s / $totalSec * 100, 1) : 0,
+                     'kj' => isset($comboJ[$k]) ? round($comboJ[$k] / 1000) : 0];
     }
+
+    /* positions : répartition du temps et de l'énergie par pignon (où tu vis sur la cassette)
+       et par plateau (grand vs petit) */
+    $rearTime = []; $rearKj = []; $frontKj = [];
+    foreach ($rearSec as $r => $s) $rearTime[(string)$r] = $totalSec ? round($s / $totalSec * 100, 1) : 0.0;
+    ksort($rearTime);
+    foreach ($rearJ as $r => $j) $rearKj[(string)$r] = round($j / 1000);
+    ksort($rearKj);
+    foreach ($frontJ as $f => $j) $frontKj[(string)$f] = round($j / 1000);
+    ksort($frontKj);
 
     /* passages de vitesse + passages sous la cadence habituelle (médiane des cadences > 40) */
     $cadVals = array_values(array_filter($cad, fn($v) => $v > 40));
@@ -1039,6 +1060,8 @@ function gear_analyze(array $S): ?array {
         'shifts_low_cad' => $lowCad,
         'cad_by_rear' => $cadByRear,
         'gaps' => $gaps,
+        'kj' => round($totalJ / 1000),
+        'rear_time' => $rearTime, 'rear_kj' => $rearKj, 'front_kj' => $frontKj,
         'climbs' => $climbOut,
     ];
 }

@@ -3105,14 +3105,29 @@ if ($p === 'activity') {
         </section>
         <?php if (!empty($G['combos'])): ?>
         <section class="px-4 pb-4">
-          <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Temps engagé par braquet (top <?= min(5, count($G['combos'])) ?>)</p>
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Temps et énergie par braquet (top <?= min(5, count($G['combos'])) ?>)</p>
           <?php foreach (array_slice($G['combos'], 0, 5) as $c): ?>
             <div class="flex items-center gap-2 mb-1.5 text-xs">
               <span class="w-14 shrink-0 font-semibold tabular-nums"><?= (int)$c['f'] ?>×<?= (int)$c['r'] ?></span>
               <div class="flex-1 h-2 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full bg-lime-500" style="width:<?= min(100, (float)$c['pct'] * 2.5) ?>%"></div></div>
-              <span class="w-28 shrink-0 text-right text-muted-foreground tabular-nums"><?= n((float)$c['pct'], 1) ?> % · <?= fmt_dur_full((int)$c['sec']) ?></span>
+              <span class="w-40 shrink-0 text-right text-muted-foreground tabular-nums"><?= n((float)$c['pct'], 1) ?> % · <?= fmt_dur_full((int)$c['sec']) ?><?= !empty($c['kj']) ? ' · ' . (int)$c['kj'] . ' kJ' : '' ?></span>
             </div>
           <?php endforeach; ?>
+        </section>
+        <?php endif; ?>
+        <?php if (!empty($G['rear_time'])): ?>
+        <section class="px-4 pb-4">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Positions sur la cassette — temps et énergie par pignon</p>
+          <?php foreach ($G['rear_time'] as $r => $pct): ?>
+            <div class="flex items-center gap-2 mb-1.5 text-xs">
+              <span class="w-14 shrink-0 font-semibold tabular-nums"><?= $G['mode'] === 'teeth' ? (int)$r . ' dents' : 'P' . (int)$r ?></span>
+              <div class="flex-1 h-2 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full bg-sky-500" style="width:<?= min(100, (float)$pct * 2.5) ?>%"></div></div>
+              <span class="w-40 shrink-0 text-right text-muted-foreground tabular-nums"><?= n((float)$pct, 1) ?> %<?= !empty($G['rear_kj'][$r]) ? ' · ' . (int)$G['rear_kj'][$r] . ' kJ' : '' ?></span>
+            </div>
+          <?php endforeach; ?>
+          <?php if (!empty($G['front_kj'])): $totKj = array_sum($G['front_kj']); if ($totKj > 0): ?>
+          <p class="mt-2 text-[11px] text-muted-foreground">Énergie par plateau : <?= implode(' · ', array_map(fn($f, $kj) => h('plateau ' . $f) . ' : ' . (int)$kj . ' kJ (' . round($kj / $totKj * 100) . ' %)', array_keys($G['front_kj']), array_values($G['front_kj']))) ?><?= !empty($G['kj']) ? ' — total ' . (int)$G['kj'] . ' kJ' : '' ?></p>
+          <?php endif; endif; ?>
         </section>
         <?php endif; ?>
         <?php if (!empty($G['climbs'])): ?>
