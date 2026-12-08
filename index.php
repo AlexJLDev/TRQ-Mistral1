@@ -3881,21 +3881,23 @@ if ($p === 'activity') {
           <section class="p-0">
             <?php foreach ($laps as $li => $iv): $lx = $lapExtra[$li] ?? []; $ivW = !empty($iv['is_work']); ?>
             <details class="lap-details border-b last:border-0 <?= $ivW ? 'bg-primary/5' : '' ?>" data-lap="<?= (int)($iv['id'] ?? 0) ?>">
-              <summary class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 cursor-pointer select-none list-none hover:bg-muted/50 [&::-webkit-details-marker]:hidden">
-                <span class="w-7 shrink-0 text-xs font-bold tabular-nums text-muted-foreground"><?= $iv['id'] ?? 1 ?></span>
-                <span class="badge <?= $ivW ? 'bg-primary/15 text-primary font-semibold' : '' ?>" data-variant="<?= $ivW ? 'outline' : 'secondary' ?>"><?= !empty($iv['label']) ? h($iv['label']) : ($ivW ? 'Effort' : 'Récup') ?></span>
-                <span class="w-14 shrink-0 text-xs tabular-nums text-muted-foreground"><?= fmt_dur($iv['duration'] ?? 0) ?></span>
-                <span class="text-lg font-bold tabular-nums leading-none <?= $ivW ? 'text-cyan-600 dark:text-cyan-400' : 'text-muted-foreground' ?>"><?= !empty($iv['avg_w']) ? n($iv['avg_w']) . '<span class="ml-0.5 text-xs font-medium">W</span>' : '–' ?></span>
-                <span class="badge" data-variant="outline"><?= h($iv['zone'] ?? 'Z1') ?></span>
-                <?php if (!empty($lx['dplus'])): ?><span class="text-xs tabular-nums text-muted-foreground"><?= ico('mountain', 'size-3.5') ?> +<?= n((float)$lx['dplus']) ?> m</span><?php endif; ?>
-                <?php if (isset($lx['reg'])): $ar = abs((float)$lx['reg']); ?>
-                <span class="badge <?= $ar <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ar <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>" title="Écart à la moyenne des tours de travail"><?= $lx['reg'] > 0 ? '+' : '' ?><?= n((float)$lx['reg'], 1) ?> %</span>
-                <?php endif; ?>
-                <?php if ($hasPlanPwr && isset($lx['plan_d'])): $pd = (float)$lx['plan_d']; $ad = abs($pd); ?>
-                <span class="badge <?= $ad <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ad <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>" title="Écart vs cible du plan lié">Plan <?= $pd > 0 ? '+' : '' ?><?= n($pd, 1) ?> %</span>
-                <?php endif; ?>
-                <?php if ($lapSource === 'manual'): ?><button type="button" class="btn ml-auto" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="event.preventDefault(); deleteLap(<?= (int)$iv['id'] ?>)"><?= ico('trash') ?></button><?php endif; ?>
-                <svg class="lap-chev ml-auto shrink-0 text-muted-foreground transition-transform" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <summary class="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 cursor-pointer select-none list-none hover:bg-muted/50 [&::-webkit-details-marker]:hidden">
+                <span class="w-6 shrink-0 text-[11px] font-bold tabular-nums text-muted-foreground"><?= $iv['id'] ?? 1 ?></span>
+                <span class="badge text-[10px] <?= $ivW ? 'bg-primary/15 text-primary font-semibold' : '' ?>" data-variant="<?= $ivW ? 'outline' : 'secondary' ?>"><?= !empty($iv['label']) ? h($iv['label']) : ($ivW ? 'Effort' : 'Récup') ?></span>
+                <span class="w-12 shrink-0 text-[11px] tabular-nums text-muted-foreground"><?= fmt_dur($iv['duration'] ?? 0) ?></span>
+                <span class="w-16 shrink-0 text-sm font-semibold tabular-nums leading-none <?= $ivW ? 'text-cyan-600 dark:text-cyan-400' : 'text-muted-foreground' ?>"><?= !empty($iv['avg_w']) ? n($iv['avg_w']) . '<span class="ml-0.5 text-[10px] font-medium">W</span>' : '–' ?></span>
+                <span class="badge text-[10px]" data-variant="outline"><?= h($iv['zone'] ?? 'Z1') ?></span>
+                <span class="ml-auto flex items-center gap-x-1.5 shrink-0">
+                  <?php if (!empty($lx['dplus'])): ?><span class="text-[11px] tabular-nums text-muted-foreground"><?= ico('mountain', 'size-3') ?> +<?= n((float)$lx['dplus']) ?> m</span><?php endif; ?>
+                  <?php if (isset($lx['reg'])): $ar = abs((float)$lx['reg']); ?>
+                  <span class="badge text-[10px] <?= $ar <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ar <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>" title="Écart à la moyenne des tours de travail"><?= $lx['reg'] > 0 ? '+' : '' ?><?= n((float)$lx['reg'], 1) ?> %</span>
+                  <?php endif; ?>
+                  <?php if ($hasPlanPwr && isset($lx['plan_d'])): $pd = (float)$lx['plan_d']; $ad = abs($pd); ?>
+                  <span class="badge text-[10px] <?= $ad <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ad <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>" title="Écart vs cible du plan lié">Plan <?= $pd > 0 ? '+' : '' ?><?= n($pd, 1) ?> %</span>
+                  <?php endif; ?>
+                  <?php if ($lapSource === 'manual'): ?><button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="event.preventDefault(); deleteLap(<?= (int)$iv['id'] ?>)"><?= ico('trash') ?></button><?php endif; ?>
+                  <svg class="lap-chev shrink-0 text-muted-foreground transition-transform" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                </span>
               </summary>
               <div class="grid grid-cols-2 gap-2 border-t bg-muted/30 p-3 sm:grid-cols-4 lg:grid-cols-6">
                 <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Distance</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['distance']) ? n($iv['distance'] / 1000, 2) . ' km' : '–' ?></p></div>
