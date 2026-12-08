@@ -20,8 +20,10 @@
      7 puissance, 9 pente (×100 %), 13 température, 73 vitesse enrichie,
      78 altitude enrichie, 253 timestamp ;
    - message event = 21 : changements de vitesse Di2 — events 42 (front_gear_change) /
-     43 (rear_gear_change), data uint32 « gear_change_data » = front_gear (bits 0-7),
-     front_gear_num (8-15), rear_gear (16-23), rear_gear_num (24-31) ; certains appareils
+     43 (rear_gear_change), data uint32 « gear_change_data » = rear_gear_num (bits 0-7),
+     rear_gear/dents (8-15), front_gear_num (16-23), front_gear/dents (24-31) — layout
+     officiel FIT SDK (ex. 604050948 → rear_gear_num 4, rear_gear 22, front_gear_num 1,
+     front_gear 36) ; l'Edge sans transmission déclarée n'écrit QUE les numéros ; certains appareils
      (ex. Edge + app Connect IQ « Shifting ») les écrivent aussi en champs développeur
      (message 206 + définitions avec flag dev, champ nommé front_gear/rear_gear).
    ================================================================================ */
@@ -203,9 +205,14 @@ function fit_parse_streams(string $bin): array {
             $ev = $vals[0] ?? null;
             if ($ev !== null) $evSeen[(int)$ev] = ($evSeen[(int)$ev] ?? 0) + 1;
             /* 42 = front_gear_change, 43 = rear_gear_change (Event enum) : le data uint32
-               (field 3, « gear_change_data ») porte l'état complet — front_gear bits 0-7,
-               front_gear_num bits 8-15, rear_gear bits 16-23, rear_gear_num bits 24-31.
-               Les deux dents sont donc écrites quel que soit l'event reçu. */
+               (field 3, « gear_change_data ») porte l'état complet — layout OFFICIEL (FIT SDK,
+               ex. 604050948 = 0x24011604 : rear_gear_num 4, rear_gear 22 dents,
+               front_gear_num 1, front_gear 36 dents) : bits 0-7 rear_gear_num, 8-15 rear_gear
+               (dents), 16-23 front_gear_num, 24-31 front_gear (dents). L'ancien mapping
+               (0-7 « front », 16-23 « rear ») INVERSAIT les deux canaux — d'où des combos
+               « 6x2 » absurdes à la place de 2x6. L'Edge 1030 sans transmission déclarée
+               n'écrit que les numéros (dents = 0) : on retombe alors sur les positions, et
+               l'analyse bascule toute seule en mode « index ». */
             if ($ev === 42 || $ev === 43) {
                 $d32 = $vals[3] ?? null;
                 $d16 = $vals[2] ?? null;
@@ -213,7 +220,12 @@ function fit_parse_streams(string $bin): array {
                 $i = max(0, $ts - $t0);
                 if ($i <= 90000) {
                     if ($d32 !== null && $d32 > 0) {
-                        $fg = $d32 & 0xFF; $rg = ($d32 >> 16) & 0xFF;
+                        $rgNum = $d32 & 0xFF;         $rgDents = ($d32 >> 8) & 0xFF;
+                        $fgNum = ($d32 >> 16) & 0xFF; $fgDents = ($d32 >> 24) & 0xFF;
+                        /* dents retenues si les DEUX canaux en portent de plausibles
+                           (plateau >= 20, pignon >= 9) ; sinon positions d'index */
+                        if ($fgDents >= 20 && $fgDents < 255 && $rgDents >= 9 && $rgDents < 255) { $fg = $fgDents; $rg = $rgDents; }
+                        else { $fg = $fgNum; $rg = $rgNum; }
                         if ($fg > 0 && $fg < 255) fit_stream_put($S, 'front_gear', $i, (float)$fg, 0);
                         if ($rg > 0 && $rg < 255) fit_stream_put($S, 'rear_gear', $i, (float)$rg, 0);
                     } elseif ($d16 !== null && $d16 > 0) {

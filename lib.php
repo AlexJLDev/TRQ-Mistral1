@@ -881,8 +881,10 @@ function hr_lag_seconds(array $w, array $hr, int $maxLag = 120): ?int {
    Analyse des braquets engagés seconde par seconde : temps par combo, passages de vitesse,
    chaîne croisée, cadence par pignon, pignons probablement jamais utilisés, et côtes
    (pente moy > 4 % pendant >= 1 min) avec braquet dominant + habitudes historiques.
-   Les valeurs FIT sont des DENTS (gear_change_data bits front/rear) ; par prudence on
-   bascule en mode « index » si toutes les valeurs avant sont <= 3. */
+   Les valeurs FIT sont des DENTS quand l'appareil les connaît (transmission déclarée),
+   sinon des POSITIONS d'index Di2 (Edge 1030 sans config : dents = 0 dans
+   gear_change_data) — le parser retombe alors sur les numéros, et on bascule en mode
+   « index » si toutes les valeurs avant sont <= 3 (impossible d'avoir <= 3 dents). */
 function gear_analyze(array $S): ?array {
     $fgRaw = isset($S['front_gear']) && is_array($S['front_gear']) ? $S['front_gear'] : [];
     $rgRaw = isset($S['rear_gear']) && is_array($S['rear_gear']) ? $S['rear_gear'] : [];

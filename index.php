@@ -3100,7 +3100,7 @@ if ($p === 'activity') {
           <div>
             <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Pignons peu servis</p>
             <p class="mt-0.5 text-lg font-semibold tabular-nums"><?= !empty($G['gaps']) ? h(implode(' · ', array_map('strval', $G['gaps']))) : '–' ?></p>
-            <p class="text-[11px] text-muted-foreground"><?= !empty($G['gaps']) ? 'dents jamais engagées (probable)' : 'cassette bien couverte' ?></p>
+            <p class="text-[11px] text-muted-foreground"><?= !empty($G['gaps']) ? ($G['mode'] === 'teeth' ? 'dents jamais engagées (probable)' : 'positions jamais engagées (probable)') : 'cassette bien couverte' ?></p>
           </div>
         </section>
         <?php if (!empty($G['combos'])): ?>
@@ -3516,7 +3516,7 @@ if ($p === 'activity') {
                   <input type="checkbox" id="chk-torque" checked onchange="toggleDataset(<?= 6 + ($wb ? 1 : 0) + (!empty($gradeSeries) ? 1 : 0) + (!empty($tempSeries) ? 1 : 0) ?>, this.checked)"> Couple
                 </label>
               <?php endif; ?>
-              <?php if (!empty($frontGearSeries) && !empty($rearGearSeries) && !empty($cadSeries)): ?>
+              <?php if (!empty($frontGearSeries) && !empty($rearGearSeries) && !empty($cadSeries) && (($wko['gear']['mode'] ?? '') === 'teeth')): ?>
                 <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/60 cursor-pointer text-purple-600 dark:text-purple-400 font-semibold border border-purple-500/20 text-[11px]">
                   <input type="checkbox" id="chk-theo" onchange="toggleDataset(<?= 6 + ($wb ? 1 : 0) + (!empty($gradeSeries) ? 1 : 0) + (!empty($tempSeries) ? 1 : 0) + (!empty($torqueSeries) ? 1 : 0) ?>, this.checked)"> Vitesse théo.
                 </label>
@@ -4333,9 +4333,11 @@ if ($p === 'activity') {
     const gearRearData = <?= json_encode($rearGearSeries ?? []) ?>;
     /* Vitesse théorique (km/h) = (dents avant / dents arrière) × circonférence roue (m) × cadence (rpm) × 60/1000.
        Comparée à la vitesse réelle (dataset « Vitesse ») : le fossé entre les deux montre quand tu mouline
-       en chaîne croisée, roues libres, ou quand le capteur vitesse diverge du braquet engagé. */
+       en chaîne croisée, roues libres, ou quand le capteur vitesse diverge du braquet engagé.
+       Uniquement en mode « dents » : en mode « index », 2/6 n'est pas un ratio mais deux positions. */
     const wheelCirc = <?= json_encode((float)(cfg('wheel_circ', 2.105) ?: 2.105)) ?>;
-    const theoSpeedData = (gearFrontData.length && gearRearData.length) ? gearFrontData.map((f, i) => {
+    const gearTeethMode = <?= json_encode((($wko['gear']['mode'] ?? '') === 'teeth')) ?>;
+    const theoSpeedData = (gearTeethMode && gearFrontData.length && gearRearData.length) ? gearFrontData.map((f, i) => {
         const r = gearRearData[i] ?? 0, c = cadData[i] ?? 0;
         return (f > 0 && r > 0 && c > 0) ? +(f / r * wheelCirc * c * 0.06).toFixed(1) : null;
     }) : [];
@@ -5106,8 +5108,8 @@ if ($p === 'activity') {
         const elGear = document.getElementById('stkGear');
         if (elGear && (gearFrontData.length || gearRearData.length)) {
             const gearSets = [];
-            if (gearFrontData.length) gearSets.push({ label: 'Avant (dents)', data: gearFrontData, borderColor: '#84cc16', stepped: true, borderWidth: 1.4, pointRadius: 0 });
-            if (gearRearData.length) gearSets.push({ label: 'Arrière (dents)', data: gearRearData, borderColor: '#94a3b8', stepped: true, borderWidth: 1.2, pointRadius: 0 });
+            if (gearFrontData.length) gearSets.push({ label: '<?= (($wko['gear']['mode'] ?? '') === 'index') ? 'Plateau (position)' : 'Avant (dents)' ?>', data: gearFrontData, borderColor: '#84cc16', stepped: true, borderWidth: 1.4, pointRadius: 0 });
+            if (gearRearData.length) gearSets.push({ label: '<?= (($wko['gear']['mode'] ?? '') === 'index') ? 'Pignon (position)' : 'Arrière (dents)' ?>', data: gearRearData, borderColor: '#94a3b8', stepped: true, borderWidth: 1.2, pointRadius: 0 });
             stackedCharts.push(new Chart(elGear, {
                 type: 'line',
                 data: { labels: labels, datasets: gearSets },
