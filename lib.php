@@ -655,6 +655,9 @@ function detect_intervals(array $watts, array $hr = [], array $speed = [], array
             if ($stillLow) {
                 if (($i - $start) >= 20) {
                     $blocks[] = ['start' => $start, 'end' => $i - 1, 'is_work' => 1];
+                } else {
+                    /* fausse alerte (pic < 20 s) : sans ça, $start reste sur le début du pic et
+                       la prochaine récupération enregistre le pic + le dip comme « récupération » */
                     $start = $i;
                 }
                 $inWork = false;
@@ -667,16 +670,50 @@ function detect_intervals(array $watts, array $hr = [], array $speed = [], array
         $blocks[] = ['start' => $start, 'end' => $n - 1, 'is_work' => 0];
     }
 
-    if (count(array_filter($blocks, fn($b) => $b['is_work'] == 1)) < 2) {
-        $blocks = [];
-        $lap = 600; // 10 min
-        for ($i = 0; $i < $n; $i += $lap) {
-            $end = min($n - 1, $i + $lap - 1);
-            if ($end - $i >= 60) {
-                $blocks[] = ['start' => $i, 'end' => $end, 'is_work' => 1];
+    /* ---- Post-traitement : pas de tours pour rien ----
+       1) les récupérations courtes entre deux blocs de travail sont avalées : un micro-dip
+          de quelques secondes ne doit pas couper un intervalle en deux. Fusion large (< 20 s)
+          ou ciblée (< 30 s si les deux blocs ont une intensité similaire ± 10 % — micro-pause
+          au milieu d'une série) ;
+       2) les blocs de travail < 25 s sont supprimés sauf vrais sprints (moyenne > 120 % FTP) ;
+       3) les récupérations résiduelles < 30 s (fragments) sont supprimées ;
+       4) moins de 2 blocs de travail réels → séance continue (endurance) : on ne renvoie
+          RIEN. L'ancien repli découpait la sortie en tranches de 10 min marquées « Effort »
+          — des tours pour rien. */
+    $blocks = array_values($blocks);
+    $avgOf = fn($b) => array_sum(array_slice($watts, $b['start'], $b['end'] - $b['start'] + 1))
+                       / max(1, $b['end'] - $b['start'] + 1);
+    $merged = [];
+    foreach ($blocks as $b) {
+        $cnt = count($merged);
+        if ($b['is_work'] == 1 && $cnt >= 2 && $merged[$cnt - 1]['is_work'] == 0 && $merged[$cnt - 2]['is_work'] == 1) {
+            $gapLen = $merged[$cnt - 1]['end'] - $merged[$cnt - 1]['start'] + 1;
+            $ref = $avgOf($merged[$cnt - 2]);
+            $similar = $ref > 0 && abs($avgOf($b) - $ref) / $ref <= 0.10;
+            if ($gapLen < 20 || ($gapLen < 30 && $similar)) {
+                $merged[$cnt - 2]['end'] = $b['end'];   // l'intervalle continue par-dessus la pause
+                array_pop($merged);
+                continue;
             }
         }
+        $merged[] = $b;
     }
+    $blocks = $merged;
+
+    /* faux efforts : trop courts et pas assez intenses (une bosse, une accélération) */
+    $blocks = array_values(array_filter($blocks, function ($b) use ($watts, $ftp) {
+        if ($b['is_work'] != 1) return true;
+        $len = $b['end'] - $b['start'] + 1;
+        if ($len >= 25) return true;
+        $s = array_slice($watts, $b['start'], $len);
+        return $s && (array_sum($s) / $len) > 1.2 * $ftp;
+    }));
+
+    /* fragments de récupération sans intérêt */
+    $blocks = array_values(array_filter($blocks, fn($b) => $b['is_work'] == 1 || ($b['end'] - $b['start'] + 1) >= 30));
+
+    /* séance continue (endurance, ballade) : aucun tour inventé */
+    if (count(array_filter($blocks, fn($b) => $b['is_work'] == 1)) < 2) return [];
 
     $res = [];
     $idx = 1;
