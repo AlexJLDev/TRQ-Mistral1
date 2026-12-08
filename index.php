@@ -3142,14 +3142,7 @@ if ($p === 'activity') {
         </section>
         <?php endif; ?>
       </div>
-
-
-
-
-
-
-
-
+      <?php endif; /* fin carte Transmission (if !empty($wko['gear'])) */ ?>
 
       
       <nav id="actAnchorBar" aria-label="Sommaire de la séance" class="sticky top-14 z-30 flex items-center gap-1 overflow-x-auto rounded-lg border bg-background/95 px-1.5 py-1.5 shadow-xs backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
