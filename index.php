@@ -3882,7 +3882,7 @@ if ($p === 'activity') {
             <?php foreach ($laps as $li => $iv): $lx = $lapExtra[$li] ?? []; $ivW = !empty($iv['is_work']); ?>
             <details class="lap-details border-b last:border-0 <?= $ivW ? 'bg-primary/5' : '' ?>" data-lap="<?= (int)($iv['id'] ?? 0) ?>">
               <summary class="block px-3 py-2 cursor-pointer select-none list-none hover:bg-muted/50 [&::-webkit-details-marker]:hidden sm:flex sm:items-center sm:gap-x-2 sm:px-3 sm:py-1.5">
-                <div class="flex items-center gap-x-2">
+                <div class="flex flex-1 items-center gap-x-2">
                   <span class="w-6 shrink-0 text-[11px] font-bold tabular-nums text-muted-foreground"><?= $iv['id'] ?? 1 ?></span>
                   <span class="badge text-[10px] <?= $ivW ? 'bg-primary/15 text-primary font-semibold' : '' ?>" data-variant="<?= $ivW ? 'outline' : 'secondary' ?>"><?= !empty($iv['label']) ? h($iv['label']) : ($ivW ? 'Effort' : 'Récup') ?></span>
                   <span class="w-12 shrink-0 text-[11px] tabular-nums text-muted-foreground"><?= fmt_dur($iv['duration'] ?? 0) ?></span>
