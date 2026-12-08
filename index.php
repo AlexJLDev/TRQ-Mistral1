@@ -1470,7 +1470,14 @@ async function runSync(days = 365, recompute = false) {
             j = await call('process');
             stall = j.remaining < last ? 0 : stall + 1;
             last = j.remaining;
-            if (stall >= 5) throw new Error('des séances résistent au traitement (rate-limit intervals.icu ou données manquantes) — réessaie plus tard ou resynchronise la séance concernée depuis son détail');
+            if (stall >= 5) {
+                let detail = '';
+                try {
+                    const s = await call('stuck');
+                    if (s.stuck && s.stuck.length) detail = ' — séances concernées : ' + s.stuck.map(x => (x.name || x.id) + ' (' + x.d + ')').join(', ');
+                } catch (e2) {}
+                throw new Error('des séances résistent au traitement (rate-limit intervals.icu ou données manquantes)' + detail + ' — réessaie plus tard ou resynchronise la séance concernée depuis son détail');
+            }
         }
         const tail = !recompute && j.created ? ` — ${j.created} nouvelle${j.created > 1 ? 's' : ''} séance${j.created > 1 ? 's' : ''}` : '';
         msg.textContent = 'Synchronisation terminée avec succès !' + tail;

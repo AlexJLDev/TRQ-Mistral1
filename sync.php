@@ -100,6 +100,13 @@ try {
         if ($rem === 0) { try { coach_snapshot_refresh(current_uid()); } catch (Throwable $e) {} }   // module coach : flux terminés, snapshot à jour
         echo json_encode(['ok' => true, 'remaining' => $rem]);
 
+    } elseif ($action === 'stuck') {
+        /* Diagnostic : quelles séances restent dans la file du « process » (synced=0) —
+           affichées par le stall-watchdog de la synchro globale pour nommer les récalcitrantes
+           au lieu d'un message générique « rate-limit ou données manquantes ». */
+        $rows = $pdo->query('SELECT id, substr(date,1,10) AS d, name, source FROM activities WHERE synced=0 ORDER BY date DESC LIMIT 12')->fetchAll();
+        echo json_encode(['ok' => true, 'stuck' => $rows]);
+
     } elseif ($action === 'recompute') {
         // Recalcul local après changement de FTP / seuils physiologiques
         $pdo->exec('UPDATE activities SET synced=0');

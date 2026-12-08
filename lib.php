@@ -2113,9 +2113,17 @@ function process_activity(array $row): void {
     }
 } else {
     /* Séance sans flux stockés : récupération complète des streams intervals.icu — sans ce bloc,
-       $blob et $S restent vides et l'UPDATE écrase la séance avec des valeurs nulles. */
+       $blob et $S restent vides et l'UPDATE écrase la séance avec des valeurs nulles.
+       SAUF pour les séances qui ne peuvent JAMAIS exister côté ICU : id g-… (Garmin « résumé
+       seul », FIT jamais reçu — typiquement toutes les séances Garmin antérieures à l'activation
+       d'Activity Files sur le portail) et saisies manuelles. Pour elles, icu_get échouait
+       (404/400) → throw → la séance restait synced=0 pour toujours, et le stall-watchdog de la
+       synchro globale avortait en boucle avec « des séances résistent au traitement », même
+       après plusieurs relances : aucune séance de la file ne pouvait aboutir. */
     $blob = null;
-    try {
+    $icuPossible = !str_starts_with((string)$row['id'], 'g-')
+        && !in_array((string)($row['source'] ?? ''), ['garmin', 'manual'], true);
+    if ($icuPossible) try {
         $types = ['time', 'watts', 'heartrate', 'velocity_smooth', 'cadence', 'altitude', 'distance', 'grade_smooth', 'temp', 'torque', 'latlng'];
         $raw = null;
         $tries = 0;
@@ -2161,8 +2169,10 @@ function process_activity(array $row): void {
             $m['decoupling'], $m['kj'], $m['cadence'], $m['mmp'], $m['zones'], $m['hr_zones'],
             $m['intervals'], $m['wko_metrics'], $lapsJson, $cusJson, $blob,
             /* D+ recalculé depuis le flux altitude (filtre 0,15 m/échantillon) ; sans altitude, analyze
-               renvoie l'ancienne valeur — un résumé Garmin sans D+ ne laisse plus la séance à 0. */
-            $m['elev_gain'] ?? 0,
+               renvoie l'ancienne valeur — un résumé Garmin sans D+ ne laisse plus la séance à 0.
+               Sans flux du tout (Garmin « résumé seul » / saisie manuelle), on garde le D+ existant
+               de la ligne : analyze ne peut rien recalculer et 0 écraserait une valeur utile. */
+            ($S ? ($m['elev_gain'] ?? 0) : (float)($row['elev'] ?? 0)),
             /* CRUCIAL : sans synced=1, la séance reste dans la file du « process » pour toujours —
                la synchro globale affiche « des séances résistent au traitement » (stall) et le
                vérificateur de activity_resync échoue même quand tout a réussi. Régression introduite
