@@ -3753,11 +3753,55 @@ if ($p === 'activity') {
 
       <!-- Analyse des intervalles & Laps (Tableau) -->
       <?php if (!empty($laps)): ?>
+      <?php
+      /* Enrichissement par tour : P max, D+, régularité (écart à la moyenne des tours de
+         travail, inspiration e-FORT : « Lap 1 : 328 W, Lap 7 : 269 W » se lit en un clin
+         d'œil) et écart vs plan pour les séances structurées liées (cible = moyenne des
+         bornes lo/hi du plan sur la fenêtre du tour). Fenêtres : indices start/end quand
+         les tours en portent (FIT, détectés, personnalisés), sinon reconstruits par durée
+         cumulée — les tours sont consécutifs. */
+      $hasPlanPwr = !empty($planPwrLo) && !empty($planPwrHi) && (float)$ftp > 0;
+      $lapExtra = [];
+      try {
+          $wAll = isset($S['watts']) ? clean($S['watts']) : [];
+          $altAll = isset($S['altitude']) ? clean($S['altitude']) : [];
+          $cum = 0;
+          foreach ($laps as $li => $iv) {
+              $hasIdx = isset($iv['start'], $iv['end']) && (int)$iv['end'] > (int)$iv['start'];
+              $s0 = $hasIdx ? (int)$iv['start'] : $cum;
+              $e0 = $hasIdx ? (int)$iv['end'] : $cum + (int)($iv['duration'] ?? 0);
+              $cum = max($cum, $e0);
+              $ex = [];
+              $pwNz = array_filter(array_slice($wAll, $s0, max(0, $e0 - $s0)), fn($x) => $x > 0);
+              $ex['pmax'] = $pwNz ? round(max($pwNz)) : null;
+              $al = array_slice($altAll, $s0, max(0, $e0 - $s0));
+              $dp = 0.0;
+              if (count($al) > 10) { $prevA = $al[0]; for ($i = 5; $i < count($al); $i += 5) { $dz = $al[$i] - $prevA; if ($dz > 0) $dp += $dz; $prevA = $al[$i]; } }
+              $ex['dplus'] = round($dp);
+              if ($hasPlanPwr) {
+                  $i0 = max(0, (int)floor($s0 / $step)); $i1 = min(count($planPwrLo) - 1, (int)floor($e0 / $step));
+                  $tg = [];
+                  for ($i = $i0; $i <= $i1; $i++) {
+                      if (isset($planPwrLo[$i], $planPwrHi[$i]) && $planPwrLo[$i] !== null && $planPwrHi[$i] !== null) $tg[] = ((float)$planPwrLo[$i] + (float)$planPwrHi[$i]) / 2;
+                  }
+                  $ex['plan_t'] = $tg ? round(array_sum($tg) / count($tg)) : null;
+                  $ex['plan_d'] = ($ex['plan_t'] && !empty($iv['avg_w'])) ? round(((float)$iv['avg_w'] - $ex['plan_t']) / $ex['plan_t'] * 100, 1) : null;
+              }
+              $lapExtra[$li] = $ex;
+          }
+          $workW = [];
+          foreach ($laps as $li => $iv) if (!empty($iv['is_work']) && !empty($iv['avg_w'])) $workW[$li] = (float)$iv['avg_w'];
+          if (count($workW) >= 2) {
+              $meanW = array_sum($workW) / count($workW);
+              foreach ($workW as $li => $aw) $lapExtra[$li]['reg'] = $meanW > 0 ? round(($aw - $meanW) / $meanW * 100, 1) : null;
+          }
+      } catch (Throwable $e) { $lapExtra = []; }
+      ?>
         <div class="card">
           <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 class="text-base font-semibold">Tableau détaillé des tours & intervalles</h3>
-              <p class="text-xs text-muted-foreground">Statistiques par bloc : puissance normalisée, intensité, réserve W'bal et allures</p>
+              <p class="text-xs text-muted-foreground">Statistiques par bloc : puissance (moy/max), NP, IF, régularité entre tours et écart vs plan (séance structurée liée)</p>
             </div>
             <div class="flex items-center gap-2">
               <span class="badge" data-variant="secondary"><?= h($lapLabelN) ?></span>
@@ -3773,6 +3817,7 @@ if ($p === 'activity') {
                     <th>Durée</th>
                     <th>Dist.</th>
                     <th>Puissance</th>
+                    <th>P Max</th>
                     <th>NP</th>
                     <th>IF</th>
                     <th>Zone</th>
@@ -3780,15 +3825,18 @@ if ($p === 'activity') {
                     <th>FC Moy.</th>
                     <th>FC Max</th>
                     <th>Cadence</th>
+                    <th>D+</th>
                     <th>W'bal min</th>
                     <th>EF</th>
                     <th>VI</th>
                     <th>kJ</th>
+                    <th title="Écart à la moyenne des tours de travail">Régul.</th>
+                    <?php if ($hasPlanPwr): ?><th title="Cible du plan lié et écart réalisé">Plan</th><?php endif; ?>
                     <?php if ($lapSource === 'manual'): ?><th></th><?php endif; ?>
                   </tr>
                 </thead>
                 <tbody>
-                  <?php foreach ($laps as $iv): ?>
+                  <?php foreach ($laps as $li => $iv): $lx = $lapExtra[$li] ?? []; ?>
                     <tr data-lap="<?= (int)($iv['id'] ?? 0) ?>" class="<?= !empty($iv['is_work']) ? 'bg-primary/5 font-medium' : '' ?>">
                       <td class="font-bold text-xs"><?= $iv['id'] ?? 1 ?></td>
                       <td>
@@ -3797,6 +3845,7 @@ if ($p === 'activity') {
                       <td class="tabular-nums text-xs font-semibold"><?= fmt_dur($iv['duration'] ?? 0) ?></td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['distance']) ? n($iv['distance'] / 1000, 2) . ' km' : '–' ?></td>
                       <td class="tabular-nums font-bold text-xs text-cyan-600 dark:text-cyan-400"><?= !empty($iv['avg_w']) ? n($iv['avg_w']) . ' W' : '–' ?></td>
+                      <td class="tabular-nums text-xs"><?= !empty($lx['pmax']) ? n($lx['pmax']) . ' W' : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['np']) ? n($iv['np']) . ' W' : '–' ?></td>
                       <td class="tabular-nums text-xs font-medium"><?= !empty($iv['if_']) ? n($iv['if_'], 2) : '–' ?></td>
                       <td><span class="badge" data-variant="outline"><?= h($iv['zone'] ?? 'Z1') ?></span></td>
@@ -3804,10 +3853,19 @@ if ($p === 'activity') {
                       <td class="tabular-nums text-xs"><?= !empty($iv['avg_hr']) ? round($iv['avg_hr']) : '–' ?> bpm</td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['max_hr']) ? round($iv['max_hr']) : '–' ?> bpm</td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['cadence']) ? round($iv['cadence']) : '–' ?> rpm</td>
+                      <td class="tabular-nums text-xs"><?= !empty($lx['dplus']) ? n($lx['dplus']) . ' m' : '–' ?></td>
                       <td class="tabular-nums text-xs text-purple-500 font-medium"><?= isset($iv['min_wbal']) ? $iv['min_wbal'] . ' kJ' : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['ef']) ? n($iv['ef'], 2) : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= !empty($iv['vi']) ? n($iv['vi'], 2) : '–' ?></td>
                       <td class="tabular-nums text-xs"><?= n($iv['kj'] ?? 0) ?></td>
+                      <?php if (isset($lx['reg'])): $ar = abs((float)$lx['reg']); ?>
+                      <td class="text-xs tabular-nums"><span class="badge <?= $ar <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ar <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>"><?= $lx['reg'] > 0 ? '+' : '' ?><?= n((float)$lx['reg'], 1) ?> %</span></td>
+                      <?php else: ?><td class="text-xs text-muted-foreground">–</td><?php endif; ?>
+                      <?php if ($hasPlanPwr): ?>
+                        <?php if (!empty($lx['plan_t'])): $pd = $lx['plan_d'] ?? null; $ad = $pd !== null ? abs((float)$pd) : null; ?>
+                        <td class="text-xs tabular-nums"><?= n((float)$lx['plan_t']) ?> W <?= $pd !== null ? '<span class="badge ' . ($ad <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ad <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400')) . '">' . ($pd > 0 ? '+' : '') . n((float)$pd, 1) . ' %</span>' : '' ?></td>
+                        <?php else: ?><td class="text-xs text-muted-foreground">–</td><?php endif; ?>
+                      <?php endif; ?>
                       <?php if ($lapSource === 'manual'): ?><td><button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="deleteLap(<?= (int)$iv['id'] ?>)"><?= ico('trash') ?></button></td><?php endif; ?>
                     </tr>
                   <?php endforeach; ?>
