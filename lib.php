@@ -1056,7 +1056,8 @@ function gear_analyze(array $S): ?array {
         }
         $segs = []; $inC = false; $s0 = 0; $gap = 0;
         for ($i = 0; $i <= $m; $i++) {
-            $up = $i < $m && $sm[$i] > 0.04;
+            /* le flux grade est en POUR CENT (FIT : raw/100, ICU grade_smooth idem) — seuil 4 = 4 % */
+            $up = $i < $m && $sm[$i] > 4;
             if ($up) { if (!$inC) { $inC = true; $s0 = $i; } $gap = 0; }
             elseif ($inC) {
                 $gap++;
@@ -1088,7 +1089,7 @@ function gear_analyze(array $S): ?array {
                 if ($i < count($w) && $w[$i] > 0) { $ws += $w[$i]; $wn++; }
             }
             $climbOut[] = [
-                't0' => $s0, 'dur' => $dur, 'grade' => round($gAvg * 100, 1),
+                't0' => $s0, 'dur' => $dur, 'grade' => round($gAvg, 1),
                 'dplus' => round($dp), 'f' => (int)$cf, 'r' => (int)$cr,
                 'cad' => $ccn ? round($cs / $ccn) : null,
                 'w' => $wn ? round($ws / $wn) : null,
@@ -1575,7 +1576,7 @@ function climb_sectors(array $S): array {
         for ($i = 0; $i < count($alt); $i++) {
             $p = max(0, $i - 5);
             $dd = (float)$dist[$i] - (float)$dist[$p];
-            $gr[$i] = $dd >= 10 ? ((float)$alt[$i] - (float)$alt[$p]) / $dd : 0.0;
+            $gr[$i] = $dd >= 10 ? ((float)$alt[$i] - (float)$alt[$p]) / $dd * 100 : 0.0;  /* en % */
         }
         $n = count($gr);
     }
@@ -1589,7 +1590,8 @@ function climb_sectors(array $S): array {
     /* segments montants continus (trous ≤ 15 s tolérés, ≥ 60 s retenus) */
     $segs = []; $inC = false; $s0 = 0; $gap = 0;
     for ($i = 0; $i <= $n; $i++) {
-        $up = $i < $n && $sm[$i] > 0.04;
+        /* le flux grade est en POUR CENT (FIT : raw/100, ICU grade_smooth idem) — seuil 4 = 4 % */
+        $up = $i < $n && $sm[$i] > 4;
         if ($up) { if (!$inC) { $inC = true; $s0 = $i; } $gap = 0; }
         elseif ($inC) {
             $gap++;
@@ -1615,7 +1617,7 @@ function climb_sectors(array $S): array {
         }
         $kj /= 1000;
         $out[] = [
-            't0' => $s0, 'dur' => $dur, 'grade' => round($gAvg * 100, 1), 'dplus' => round($dp),
+            't0' => $s0, 'dur' => $dur, 'grade' => round($gAvg, 1), 'dplus' => round($dp),
             'kj' => round($kj),
             'p' => $pn ? round($pw / $pn) : null,
             'hr' => $hn ? round($hw / $hn) : null,
