@@ -1413,6 +1413,148 @@ function pmc(?string $sport = null): array {
 }
 
 
+/* ---------- Score de forme /100 · Message du matin · Insights · Secteurs de côtes ---------- */
+
+/**
+ * Score de forme /100 : 60 % TSB normalisé (−30 → 0, +25 → 100, clampé) + 40 % readiness
+ * du Wellness (HRV, sommeil, RHR…) si une entrée existe — sinon 100 % TSB.
+ * Retourne ['score','label','cls','mix','tsb'] — cls = couleur (emerald/sky/amber/red).
+ */
+function fitness_score(array $pmEntry, ?array $well = null): array {
+    $tsb = (float)($pmEntry['tsb'] ?? 0);
+    $tsbPart = max(0.0, min(100.0, ($tsb + 30) / 55 * 100));
+    $readiness = isset($well['readiness']) && (float)$well['readiness'] > 0 ? (float)$well['readiness'] : null;
+    if ($readiness !== null) {
+        $score = round($tsbPart * 0.6 + min(100.0, $readiness) * 0.4);
+        $mix = true;
+    } else {
+        $score = round($tsbPart);
+        $mix = false;
+    }
+    $score = max(0, min(100, $score));
+    if ($score >= 75)      { $label = 'En pleine forme'; $cls = 'emerald'; }
+    elseif ($score >= 55)  { $label = 'Frais'; $cls = 'sky'; }
+    elseif ($score >= 35)  { $label = 'Neutre'; $cls = 'amber'; }
+    else                   { $label = ($score >= 20 ? 'Fatigué' : 'Épuisé'); $cls = 'red'; }
+    return ['score' => $score, 'label' => $label, 'cls' => $cls, 'mix' => $mix, 'tsb' => $tsb];
+}
+
+/** Message du matin : salutation selon l'heure + conseil selon le score + sommeil + jours sans séance. */
+function morning_message(array $fs, ?array $well = null, array $pm = []): string {
+    $h = (int)date('G');
+    $hi = $h < 5 ? 'Bonne fin de nuit' : ($h < 12 ? 'Bonjour' : ($h < 18 ? 'Bon après-midi' : 'Bonsoir'));
+    $msg = $hi . ' ! ';
+    $s = (int)$fs['score'];
+    if ($s >= 75)      $msg .= "Tu es en pleine forme : c'est le jour idéal pour une séance intense ou un test.";
+    elseif ($s >= 55)  $msg .= 'Tu es frais : bonne fenêtre pour du travail au seuil ou une sortie un peu longue.';
+    elseif ($s >= 35)  $msg .= "Forme neutre : une séance d'endurance sera parfaite, pas la peine de forcer.";
+    elseif ($s >= 20)  $msg .= "Tu sembles fatigué : reste sur de l'endurance facile, ou prends une journée de repos.";
+    else               $msg .= "Grosse fatigue : jour de repos mérité — la forme reviendra plus vite en t'épargnant le surmenage.";
+    if ($well) {
+        $sh = !empty($well['sleep_sec']) ? (float)$well['sleep_sec'] / 3600 : null;
+        if ($sh !== null && $sh > 0 && $sh < 6.5) $msg .= ' Nuit courte (' . round($sh, 1) . ' h) : ménage ta récup aujourd\'hui.';
+        $ss = isset($well['sleep_score']) && (float)$well['sleep_score'] > 0 ? (float)$well['sleep_score'] : null;
+        if ($ss !== null && $ss < 60) $msg .= ' Score de sommeil bas (' . round($ss) . '/100).';
+    }
+    if ($pm) {
+        $days = null; $c = 0;
+        foreach (array_reverse(array_keys($pm)) as $k) {
+            if ((float)$pm[$k]['tss'] > 0) { $days = $c; break; }
+            $c++;
+        }
+        if ($days !== null && $days >= 3) $msg .= ' Ça fait ' . $days . ' jours sans séance : reprise en douceur.';
+    }
+    return $msg;
+}
+
+/**
+ * Insights automatiques : petites observations calculées sur l'historique (charge, TSB, récup FC,
+ * découplage, chaîne croisée, sommeil, régularité, MMP 20 min). Retourne max ~6 entrées
+ * ['ico','text','tone'] avec tone ∈ good|warn|info — silencieux si les données manquent.
+ */
+function auto_insights(): array {
+    $out = [];
+    try {
+        $pdo = db();
+        $pm = pmc();
+        if (!$pm) return $out;
+        $keys = array_keys($pm);
+        $n = count($keys);
+        $last = $pm[$keys[$n - 1]];
+
+        /* 1) Charge 7 j vs moyenne des 4 semaines précédentes */
+        if ($n >= 14) {
+            $w7 = 0.0; for ($i = $n - 7; $i < $n; $i++) $w7 += (float)$pm[$keys[$i]]['tss'];
+            $w4 = 0.0; for ($i = max(0, $n - 35); $i < $n - 7; $i++) $w4 += (float)$pm[$keys[$i]]['tss'];
+            $w4 /= 4;
+            if ($w4 > 30) {
+                $d = ($w7 - $w4) / $w4 * 100;
+                if ($d >= 25)      $out[] = ['ico' => 'bolt', 'tone' => 'warn', 'text' => 'Ta charge a augmenté de ' . round($d) . ' % cette semaine vs la moyenne des 4 précédentes : bloc de construction en cours, ménage la récup.'];
+                elseif ($d <= -35) $out[] = ['ico' => 'moon', 'tone' => 'info', 'text' => 'Charge allégée cette semaine (−' . round(-$d) . ' % vs les 4 précédentes) : bien pour assimiler un gros bloc.'];
+                else               $out[] = ['ico' => 'check', 'tone' => 'good', 'text' => 'Charge de la semaine bien calée (±' . abs(round($d)) . ' % vs les 4 précédentes) : progression régulière.'];
+            }
+        }
+
+        /* 2) TSB extrêmes */
+        $tsb = (float)$last['tsb'];
+        if ($tsb < -30)     $out[] = ['ico' => 'alert', 'tone' => 'warn', 'text' => 'TSB à ' . n($tsb, 1) . ' : zone de surtension. Une ou deux journées très légères feraient du bien.'];
+        elseif ($tsb > 25)  $out[] = ['ico' => 'battery', 'tone' => 'info', 'text' => 'TSB à +' . n($tsb, 1) . ' : fraîcheur élevée, tu es prêt pour un gros effort ou une course.'];
+
+        /* 3) Tendance récupération cardiaque (2 dernières sorties vs 2 précédentes) */
+        $recs = [];
+        foreach ($pdo->query("SELECT date, wko_metrics FROM activities WHERE wko_metrics LIKE '%hr_recovery%' ORDER BY date DESC LIMIT 6") as $r) {
+            $mm = json_decode((string)$r['wko_metrics'], true);
+            $rt = $mm['hr_recovery']['rate'] ?? null;
+            if ($rt !== null && (float)$rt > 0) $recs[] = (float)$rt;
+            if (count($recs) >= 4) break;
+        }
+        if (count($recs) >= 4) {
+            $r2 = ($recs[0] + $recs[1]) / 2; $r1 = ($recs[2] + $recs[3]) / 2;
+            if ($r1 > 0) {
+                $d = ($r2 - $r1) / $r1 * 100;
+                if ($d >= 10)      $out[] = ['ico' => 'pulse', 'tone' => 'good', 'text' => 'Ta récup cardiaque s\'améliore : −' . n($r2, 1) . ' bpm/min en moyenne sur tes 2 dernières sorties (vs −' . n($r1, 1) . ' avant).'];
+                elseif ($d <= -10) $out[] = ['ico' => 'pulse', 'tone' => 'warn', 'text' => 'Ta récup cardiaque a baissé d\'environ ' . round(abs($d)) . ' % sur les 2 dernières sorties : fatigue possible ou chaleur.'];
+            }
+        }
+
+        /* 4) Découplage élevé sur la dernière sortie */
+        foreach ($pdo->query("SELECT date, decoupling FROM activities WHERE sport='ride' AND decoupling IS NOT NULL ORDER BY date DESC LIMIT 1") as $r) {
+            if ((float)$r['decoupling'] > 8) $out[] = ['ico' => 'trending-up', 'tone' => 'warn', 'text' => 'Découplage cardiaque de ' . n((float)$r['decoupling'], 1) . ' % sur ta dernière sortie : la FC dérive par rapport à la puissance (fatigue, chaleur ou hydratation).'];
+        }
+
+        /* 5) Chaîne croisée excessive */
+        foreach ($pdo->query("SELECT wko_metrics FROM activities WHERE wko_metrics LIKE '%cross_pct%' ORDER BY date DESC LIMIT 1") as $r) {
+            $mm = json_decode((string)$r['wko_metrics'], true);
+            $x = $mm['gear']['cross_pct'] ?? null;
+            if ($x !== null && (float)$x > 10) $out[] = ['ico' => 'gear', 'tone' => 'info', 'text' => 'Chaîne croisée ' . n((float)$x, 1) . ' % du temps sur ta dernière sortie : anticiper le passage de plateau ferait gagner en rendement et en usure.'];
+        }
+
+        /* 6) Sommeil faible deux jours de suite */
+        $sl = $pdo->query('SELECT sleep_score FROM wellness WHERE sleep_score IS NOT NULL ORDER BY date DESC LIMIT 2')->fetchAll();
+        if (count($sl) === 2 && (float)$sl[0]['sleep_score'] > 0 && (float)$sl[1]['sleep_score'] > 0
+            && (float)$sl[0]['sleep_score'] < 60 && (float)$sl[1]['sleep_score'] < 60) {
+            $out[] = ['ico' => 'moon', 'tone' => 'warn', 'text' => 'Sommeil sous 60/100 deux nuits de suite : ta récupération est en dessous du nécessaire, allège si tu peux.'];
+        }
+
+        /* 7) Progression MMP 20 min (90 j vs 90 j précédents) */
+        $bNew = 0.0; $bOld = 0.0;
+        foreach ($pdo->query("SELECT mmp FROM activities WHERE sport='ride' AND mmp IS NOT NULL AND date >= date('now','-90 days')") as $r) {
+            $mm = json_decode((string)$r['mmp'], true) ?: [];
+            $bNew = max($bNew, (float)($mm['1200'] ?? $mm[1200] ?? 0));
+        }
+        foreach ($pdo->query("SELECT mmp FROM activities WHERE sport='ride' AND mmp IS NOT NULL AND date >= date('now','-180 days') AND date < date('now','-90 days')") as $r) {
+            $mm = json_decode((string)$r['mmp'], true) ?: [];
+            $bOld = max($bOld, (float)($mm['1200'] ?? $mm[1200] ?? 0));
+        }
+        if ($bNew > 0 && $bOld > 0) {
+            $d = ($bNew - $bOld) / $bOld * 100;
+            if ($d >= 3)  $out[] = ['ico' => 'trending-up', 'tone' => 'good', 'text' => 'Ta puissance sur 20 min a progressé de ' . round($d) . ' % vs la période précédente (' . round($bOld) . ' → ' . round($bNew) . ' W).'];
+            elseif ($d <= -5) $out[] = ['ico' => 'trending-up', 'tone' => 'info', 'text' => 'Ta 20 min est ' . round(-$d) . ' % sous la période précédente : normal au creux d\'un bloc de charge, ça remonte à la fraîcheur.'];
+        }
+    } catch (Throwable $e) { }
+    return array_slice($out, 0, 6);
+}
+
 /* ---------- GPS / carte ---------- */
 
 /** Normalise le flux latlng d'intervals.icu (data = latitudes, data2 = longitudes, ou paires) en [[lat,lng],...] aligné sur le temps. */

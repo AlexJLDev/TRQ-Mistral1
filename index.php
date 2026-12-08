@@ -1661,6 +1661,67 @@ if ($p === 'dashboard') {
 </table>
 </div>
 
+    <?php /* Hero « forme du jour » : score /100 (60 % TSB + 40 % readiness) dans une jauge
+       circulaire SVG + message du matin. Insights automatiques juste en dessous.
+       Tout est calculé à l'affichage depuis le PMC et le Wellness — rien à synchroniser. */
+    if (!empty($pm)):
+        $fs = fitness_score($cur ?: end($pm), $todayWell ?: null);
+        $fsColor = ['emerald' => '#10b981', 'sky' => '#0ea5e9', 'amber' => '#f59e0b', 'red' => '#ef4444'][$fs['cls']] ?? '#0ea5e9';
+        $fsCirc = round(2 * M_PI * 54, 1);
+        $fsOff = round($fsCirc * (1 - $fs['score'] / 100), 1);
+        $fsMsg = morning_message($fs, $todayWell ?: null, $pm);
+        $fsInsights = auto_insights();
+        $fsIcoTone = ['good' => 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+                      'warn' => 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+                      'info' => 'bg-sky-500/15 text-sky-600 dark:text-sky-400'];
+    ?>
+    <div class="card p-4 sm:p-5">
+      <div class="flex flex-col items-center gap-5 sm:flex-row">
+        <div class="relative shrink-0" style="width:132px;height:132px">
+          <svg viewBox="0 0 120 120" width="132" height="132" role="img" aria-label="Score de forme <?= $fs['score'] ?> sur 100">
+            <circle cx="60" cy="60" r="54" fill="none" stroke="currentColor" class="text-muted" stroke-width="10"/>
+            <circle cx="60" cy="60" r="54" fill="none" stroke="<?= $fsColor ?>" stroke-width="10" stroke-linecap="round"
+                    stroke-dasharray="<?= $fsCirc ?>" stroke-dashoffset="<?= $fsOff ?>" transform="rotate(-90 60 60)"/>
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center">
+            <span class="text-3xl font-bold tabular-nums leading-none"><?= $fs['score'] ?></span>
+            <span class="mt-1 text-[10px] font-semibold uppercase tracking-wider" style="color:<?= $fsColor ?>"><?= h($fs['label']) ?></span>
+          </div>
+        </div>
+        <div class="min-w-0 flex-1 text-center sm:text-left">
+          <h3 class="flex items-center justify-center gap-2 text-base font-semibold sm:justify-start"><?= ico('gauge', 'inline-block size-4 text-muted-foreground') ?> Score de forme</h3>
+          <p class="mt-1.5 text-sm leading-relaxed text-muted-foreground"><?= h($fsMsg) ?></p>
+          <p class="mt-1 text-[11px] text-muted-foreground">
+            <?= $fs['mix'] ? '60 % fraîcheur (TSB ' . n($fs['tsb'], 1) . ') · 40 % readiness' : 'Fraîcheur (TSB ' . n($fs['tsb'], 1) . ') seule — enregistre ton Wellness pour affiner le score' ?>
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <?php if ($fsInsights): ?>
+    <div class="card">
+      <header class="flex items-center gap-2 border-b p-4">
+        <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400"><?= ico('trending-up', 'size-4') ?></span>
+        <div>
+          <h3 class="text-base font-semibold leading-tight">Insights automatiques</h3>
+          <p class="text-xs text-muted-foreground">Observations calculées sur ton historique (charge, fraîcheur, récup, pédalage)</p>
+        </div>
+      </header>
+      <section class="space-y-2 p-4">
+        <?php foreach ($fsInsights as $fi):
+            $fiTone = $fsIcoTone[$fi['tone']] ?? $fsIcoTone['info'];
+            $fiText = $fi['text'];
+        ?>
+        <div class="flex items-start gap-3 rounded-lg border p-3">
+          <span class="flex size-7 shrink-0 items-center justify-center rounded-md <?= $fiTone ?>"><?= ico($fi['ico'], 'size-4') ?></span>
+          <p class="text-sm leading-relaxed"><?= h($fiText) ?></p>
+        </div>
+        <?php endforeach; ?>
+      </section>
+    </div>
+    <?php endif; ?>
+    <?php endif; /* fin hero score de forme */ ?>
+
     <?php /* Séance du jour — séance(s) réalisée(s) ce jour ; si une séance structurée planifiée est appariée, son graphe est affiché comme au calendrier */
     $todayActs = [];
     try {
