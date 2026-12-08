@@ -633,6 +633,8 @@ dialog.dialog:not([open]) {
 }
 @keyframes lapflash { from { background: color-mix(in oklab, var(--primary) 25%, transparent); } to { background: transparent; } }
 tr.lap-flash { animation: lapflash 1.6s ease-out; }
+details.lap-details.lap-flash { animation: lapflash 1.6s ease-out; }
+details.lap-details[open] .lap-chev { transform: rotate(180deg); }
 .wo-flash { animation: lapflash 1.4s ease-out; }
 .wo-step { scroll-margin-top: 6rem; }
 /* Leaflet cohabite avec le preflight Tailwind (img { max-width:100% } casse les tuiles) */
@@ -3861,78 +3863,52 @@ if ($p === 'activity') {
         <div class="card">
           <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h3 class="text-base font-semibold">Tableau détaillé des tours & intervalles</h3>
-              <p class="text-xs text-muted-foreground">Statistiques par bloc : puissance (moy/max), NP, IF, régularité entre tours et écart vs plan (séance structurée liée)</p>
+              <h3 class="text-base font-semibold">Tours & intervalles</h3>
+              <p class="text-xs text-muted-foreground">L'essentiel par bloc — cliquez sur un tour pour déplier le détail (NP, FC, cadence, W'bal…)</p>
             </div>
             <div class="flex items-center gap-2">
+              <button type="button" class="btn" data-size="sm" data-variant="outline" onclick="toggleAllLaps(this)">Tout déplier</button>
               <span class="badge" data-variant="secondary"><?= h($lapLabelN) ?></span>
             </div>
           </header>
           <section class="p-0">
-            <div class="table-container border-0 rounded-none">
-              <table class="table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Type</th>
-                    <th>Durée</th>
-                    <th>Dist.</th>
-                    <th>Puissance</th>
-                    <th>P Max</th>
-                    <th>NP</th>
-                    <th>IF</th>
-                    <th>Zone</th>
-                    <th>Vitesse</th>
-                    <th>FC Moy.</th>
-                    <th>FC Max</th>
-                    <th>Cadence</th>
-                    <th>D+</th>
-                    <th>W'bal min</th>
-                    <th>EF</th>
-                    <th>VI</th>
-                    <th>kJ</th>
-                    <th title="Écart à la moyenne des tours de travail">Régul.</th>
-                    <?php if ($hasPlanPwr): ?><th title="Cible du plan lié et écart réalisé">Plan</th><?php endif; ?>
-                    <?php if ($lapSource === 'manual'): ?><th></th><?php endif; ?>
-                  </tr>
-                </thead>
-                <tbody>
-                  <?php foreach ($laps as $li => $iv): $lx = $lapExtra[$li] ?? []; ?>
-                    <tr data-lap="<?= (int)($iv['id'] ?? 0) ?>" class="<?= !empty($iv['is_work']) ? 'bg-primary/5 font-medium' : '' ?>">
-                      <td class="font-bold text-xs"><?= $iv['id'] ?? 1 ?></td>
-                      <td>
-                        <span class="badge <?= !empty($iv['is_work']) ? 'bg-primary/15 text-primary font-semibold' : '' ?>" data-variant="<?= !empty($iv['is_work']) ? 'outline' : 'secondary' ?>"><?= !empty($iv['label']) ? h($iv['label']) : (!empty($iv['is_work']) ? 'Effort' : 'Récup') ?></span>
-                      </td>
-                      <td class="tabular-nums text-xs font-semibold"><?= fmt_dur($iv['duration'] ?? 0) ?></td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['distance']) ? n($iv['distance'] / 1000, 2) . ' km' : '–' ?></td>
-                      <td class="tabular-nums font-bold text-xs text-cyan-600 dark:text-cyan-400"><?= !empty($iv['avg_w']) ? n($iv['avg_w']) . ' W' : '–' ?></td>
-                      <td class="tabular-nums text-xs"><?= !empty($lx['pmax']) ? n($lx['pmax']) . ' W' : '–' ?></td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['np']) ? n($iv['np']) . ' W' : '–' ?></td>
-                      <td class="tabular-nums text-xs font-medium"><?= !empty($iv['if_']) ? n($iv['if_'], 2) : '–' ?></td>
-                      <td><span class="badge" data-variant="outline"><?= h($iv['zone'] ?? 'Z1') ?></span></td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['avg_speed']) ? n($iv['avg_speed'], 1) . ' km/h' : '–' ?></td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['avg_hr']) ? round($iv['avg_hr']) : '–' ?> bpm</td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['max_hr']) ? round($iv['max_hr']) : '–' ?> bpm</td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['cadence']) ? round($iv['cadence']) : '–' ?> rpm</td>
-                      <td class="tabular-nums text-xs"><?= !empty($lx['dplus']) ? n($lx['dplus']) . ' m' : '–' ?></td>
-                      <td class="tabular-nums text-xs text-purple-500 font-medium"><?= isset($iv['min_wbal']) ? $iv['min_wbal'] . ' kJ' : '–' ?></td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['ef']) ? n($iv['ef'], 2) : '–' ?></td>
-                      <td class="tabular-nums text-xs"><?= !empty($iv['vi']) ? n($iv['vi'], 2) : '–' ?></td>
-                      <td class="tabular-nums text-xs"><?= n($iv['kj'] ?? 0) ?></td>
-                      <?php if (isset($lx['reg'])): $ar = abs((float)$lx['reg']); ?>
-                      <td class="text-xs tabular-nums"><span class="badge <?= $ar <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ar <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>"><?= $lx['reg'] > 0 ? '+' : '' ?><?= n((float)$lx['reg'], 1) ?> %</span></td>
-                      <?php else: ?><td class="text-xs text-muted-foreground">–</td><?php endif; ?>
-                      <?php if ($hasPlanPwr): ?>
-                        <?php if (!empty($lx['plan_t'])): $pd = $lx['plan_d'] ?? null; $ad = $pd !== null ? abs((float)$pd) : null; ?>
-                        <td class="text-xs tabular-nums"><?= n((float)$lx['plan_t']) ?> W <?= $pd !== null ? '<span class="badge ' . ($ad <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ad <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400')) . '">' . ($pd > 0 ? '+' : '') . n((float)$pd, 1) . ' %</span>' : '' ?></td>
-                        <?php else: ?><td class="text-xs text-muted-foreground">–</td><?php endif; ?>
-                      <?php endif; ?>
-                      <?php if ($lapSource === 'manual'): ?><td><button type="button" class="btn" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="deleteLap(<?= (int)$iv['id'] ?>)"><?= ico('trash') ?></button></td><?php endif; ?>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-              </table>
-            </div>
+            <?php foreach ($laps as $li => $iv): $lx = $lapExtra[$li] ?? []; $ivW = !empty($iv['is_work']); ?>
+            <details class="lap-details border-b last:border-0 <?= $ivW ? 'bg-primary/5' : '' ?>" data-lap="<?= (int)($iv['id'] ?? 0) ?>">
+              <summary class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 cursor-pointer select-none list-none hover:bg-muted/50 [&::-webkit-details-marker]:hidden">
+                <span class="w-7 shrink-0 text-xs font-bold tabular-nums text-muted-foreground"><?= $iv['id'] ?? 1 ?></span>
+                <span class="badge <?= $ivW ? 'bg-primary/15 text-primary font-semibold' : '' ?>" data-variant="<?= $ivW ? 'outline' : 'secondary' ?>"><?= !empty($iv['label']) ? h($iv['label']) : ($ivW ? 'Effort' : 'Récup') ?></span>
+                <span class="w-14 shrink-0 text-xs tabular-nums text-muted-foreground"><?= fmt_dur($iv['duration'] ?? 0) ?></span>
+                <span class="text-lg font-bold tabular-nums leading-none <?= $ivW ? 'text-cyan-600 dark:text-cyan-400' : 'text-muted-foreground' ?>"><?= !empty($iv['avg_w']) ? n($iv['avg_w']) . '<span class="ml-0.5 text-xs font-medium">W</span>' : '–' ?></span>
+                <span class="badge" data-variant="outline"><?= h($iv['zone'] ?? 'Z1') ?></span>
+                <?php if (!empty($lx['dplus'])): ?><span class="text-xs tabular-nums text-muted-foreground"><?= ico('mountain', 'size-3.5') ?> +<?= n((float)$lx['dplus']) ?> m</span><?php endif; ?>
+                <?php if (isset($lx['reg'])): $ar = abs((float)$lx['reg']); ?>
+                <span class="badge <?= $ar <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ar <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>" title="Écart à la moyenne des tours de travail"><?= $lx['reg'] > 0 ? '+' : '' ?><?= n((float)$lx['reg'], 1) ?> %</span>
+                <?php endif; ?>
+                <?php if ($hasPlanPwr && isset($lx['plan_d'])): $pd = (float)$lx['plan_d']; $ad = abs($pd); ?>
+                <span class="badge <?= $ad <= 3 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : ($ad <= 7 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-red-500/15 text-red-600 dark:text-red-400') ?>" title="Écart vs cible du plan lié">Plan <?= $pd > 0 ? '+' : '' ?><?= n($pd, 1) ?> %</span>
+                <?php endif; ?>
+                <?php if ($lapSource === 'manual'): ?><button type="button" class="btn ml-auto" data-size="icon-sm" data-variant="ghost" title="Supprimer ce tour" aria-label="Supprimer ce tour" onclick="event.preventDefault(); deleteLap(<?= (int)$iv['id'] ?>)"><?= ico('trash') ?></button><?php endif; ?>
+                <svg class="lap-chev ml-auto shrink-0 text-muted-foreground transition-transform" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </summary>
+              <div class="grid grid-cols-2 gap-2 border-t bg-muted/30 p-3 sm:grid-cols-4 lg:grid-cols-6">
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Distance</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['distance']) ? n($iv['distance'] / 1000, 2) . ' km' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">P Max</p><p class="text-sm font-semibold tabular-nums"><?= !empty($lx['pmax']) ? n($lx['pmax']) . ' W' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">NP</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['np']) ? n($iv['np']) . ' W' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">IF</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['if_']) ? n($iv['if_'], 2) : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">VI</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['vi']) ? n($iv['vi'], 2) : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">EF</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['ef']) ? n($iv['ef'], 2) : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">FC moy.</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['avg_hr']) ? round($iv['avg_hr']) . ' bpm' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">FC max</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['max_hr']) ? round($iv['max_hr']) . ' bpm' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Cadence</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['cadence']) ? round($iv['cadence']) . ' rpm' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Vitesse</p><p class="text-sm font-semibold tabular-nums"><?= !empty($iv['avg_speed']) ? n($iv['avg_speed'], 1) . ' km/h' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">W'bal min</p><p class="text-sm font-semibold tabular-nums text-purple-500"><?= isset($iv['min_wbal']) ? $iv['min_wbal'] . ' kJ' : '–' ?></p></div>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Énergie</p><p class="text-sm font-semibold tabular-nums"><?= n($iv['kj'] ?? 0) ?> kJ</p></div>
+                <?php if ($hasPlanPwr && !empty($lx['plan_t'])): ?>
+                <div class="rounded-lg border bg-background p-2"><p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Cible plan</p><p class="text-sm font-semibold tabular-nums"><?= n((float)$lx['plan_t']) ?> W</p></div>
+                <?php endif; ?>
+              </div>
+            </details>
+            <?php endforeach; ?>
           </section>
         </div>
       <?php endif; ?>
@@ -4891,6 +4867,12 @@ if ($p === 'activity') {
         if (!confirm('Supprimer les tours détectés (appareil / intervalles automatiques) ? Les tours personnalisés sont conservés. La page va se recharger.')) return;
         try { await call('lap_clear_detected', {id: ACTIVITY_ID}); location.reload(); } catch (e) { alert(e.message); }
     }
+    function toggleAllLaps(btn) {
+        const open = btn.dataset.mode !== '1';
+        document.querySelectorAll('details.lap-details').forEach(d => { d.open = open; });
+        btn.dataset.mode = open ? '1' : '0';
+        btn.textContent = open ? 'Tout replier' : 'Tout déplier';
+    }
 
     const chartInstance = new Chart('fullTelemetry', {
         type: 'line',
@@ -5574,8 +5556,8 @@ const IS_RUN_PAGE = <?= $isRun ? 'true' : 'false' ?>;
       g.addEventListener('mouseenter', () => window.mapHighlightLap && window.mapHighlightLap(l.start, l.end));
       g.onmouseleave = () => { tip.style.display = 'none'; window.mapHighlightLap && window.mapHighlightLap(null); };
       g.onclick = () => {
-        const tr = document.querySelector(`tr[data-lap="${l.id}"]`);
-        if (tr) { tr.scrollIntoView({block: 'center', behavior: 'smooth'}); tr.classList.remove('lap-flash'); void tr.offsetWidth; tr.classList.add('lap-flash'); }
+        const row = document.querySelector(`details[data-lap="${l.id}"]`);
+        if (row) { row.open = true; row.scrollIntoView({block: 'center', behavior: 'smooth'}); row.classList.remove('lap-flash'); void row.offsetWidth; row.classList.add('lap-flash'); }
       };
     });
   }
