@@ -214,12 +214,28 @@ try {
                 echo json_encode(['ok' => true]);
             }
         } else {
-            db()->prepare('UPDATE activities SET synced=0, streams=NULL, laps=NULL WHERE id=?')->execute([$rid]);
             $st = db()->prepare('SELECT * FROM activities WHERE id=?');
             $st->execute([$rid]);
             $r = $st->fetch();
             if (!$r) throw new RuntimeException(t('Activité introuvable.'));
-            process_activity($r);
+            if (!empty($r['streams'])) {
+                /* Courbes déjà stockées : NE JAMAIS les effacer. L'ancien code faisait streams=NULL
+                   puis re-téléchargeait les flux intervals.icu — or les flux ICU ne portent JAMAIS
+                   les canaux Di2 (front_gear/rear_gear), ni la temp FIT, ni l'altitude fine Garmin :
+                   toute séance venue du FIT Garmin perdait sa card Transmission (et la qualité de ses
+                   courbes) à chaque « Synchroniser ». C'est d'autant plus sournois que l'anti-doublon
+                   de la synchro globale renomme parfois l'id g-… vers l'id ICU : la séance passe alors
+                   dans cette branche « ICU » alors que ses courbes viennent du FIT. Un simple
+                   process_activity local re-analyse tout (wko, tours, intervalles, D+) depuis les
+                   courbes existantes, sans rien détruire. */
+                process_activity($r);
+            } else {
+                db()->prepare('UPDATE activities SET synced=0, laps=NULL WHERE id=?')->execute([$rid]);
+                $st = db()->prepare('SELECT * FROM activities WHERE id=?');
+                $st->execute([$rid]);
+                $r = $st->fetch();
+                process_activity($r);
+            }
             $chk = db()->prepare('SELECT streams IS NOT NULL AND synced=1 FROM activities WHERE id=?');
             $chk->execute([$rid]);
             if (!$chk->fetchColumn()) throw new RuntimeException(t('Aucun flux récupéré depuis intervals.icu pour cette séance (séance sans données, clé API ou ID athlète invalide). Vérifie les réglages puis réessaie.'));
