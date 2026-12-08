@@ -877,6 +877,170 @@ function hr_lag_seconds(array $w, array $hr, int $maxLag = 120): ?int {
     return $bestLag;
 }
 
+/* ---------- Transmission Di2 (canaux front_gear/rear_gear du FIT Garmin) ----------
+   Analyse des braquets engagés seconde par seconde : temps par combo, passages de vitesse,
+   chaîne croisée, cadence par pignon, pignons probablement jamais utilisés, et côtes
+   (pente moy > 4 % pendant >= 1 min) avec braquet dominant + habitudes historiques.
+   Les valeurs FIT sont des DENTS (gear_change_data bits front/rear) ; par prudence on
+   bascule en mode « index » si toutes les valeurs avant sont <= 3. */
+function gear_analyze(array $S): ?array {
+    $fgRaw = isset($S['front_gear']) && is_array($S['front_gear']) ? $S['front_gear'] : [];
+    $rgRaw = isset($S['rear_gear']) && is_array($S['rear_gear']) ? $S['rear_gear'] : [];
+    if (!$fgRaw && !$rgRaw) return null;
+    $n = max(count($fgRaw), count($rgRaw));
+    if ($n < 60) return null;
+    $cad = clean($S['cadence'] ?? []);
+    $w   = clean($S['watts'] ?? []);
+    $gr  = clean($S['grade'] ?? []);
+    $alt = clean($S['altitude'] ?? []);
+
+    /* état engagé : le braquet reste engagé jusqu'au prochain changement (le parser comble déjà
+       les trous, on prolonge par sécurité) */
+    $fArr = []; $rArr = []; $lf = 0.0; $lr = 0.0;
+    for ($i = 0; $i < $n; $i++) {
+        if ($i < count($fgRaw) && $fgRaw[$i] > 0) $lf = (float)$fgRaw[$i];
+        if ($i < count($rgRaw) && $rgRaw[$i] > 0) $lr = (float)$rgRaw[$i];
+        $fArr[$i] = $lf; $rArr[$i] = $lr;
+    }
+    if ($lf <= 0 && $lr <= 0) return null;
+
+    $frontVals = array_values(array_unique(array_filter($fArr, fn($v) => $v > 0)));
+    $rearVals  = array_values(array_unique(array_filter($rArr, fn($v) => $v > 0)));
+    sort($frontVals); sort($rearVals);
+    $mode = ($frontVals && max($frontVals) <= 3) ? 'index' : 'teeth';
+
+    /* temps engagé par combo (plateau x pignon) */
+    $comboSec = []; $totalSec = 0;
+    for ($i = 0; $i < $n; $i++) {
+        if ($fArr[$i] <= 0 || $rArr[$i] <= 0) continue;
+        $k = (int)$fArr[$i] . 'x' . (int)$rArr[$i];
+        $comboSec[$k] = ($comboSec[$k] ?? 0) + 1;
+        $totalSec++;
+    }
+    arsort($comboSec);
+    $combos = [];
+    foreach (array_slice($comboSec, 0, 8, true) as $k => $s) {
+        [$f, $r] = explode('x', (string)$k);
+        $combos[] = ['f' => (int)$f, 'r' => (int)$r, 'sec' => $s, 'pct' => $totalSec ? round($s / $totalSec * 100, 1) : 0];
+    }
+
+    /* passages de vitesse + passages sous la cadence habituelle (médiane des cadences > 40) */
+    $cadVals = array_values(array_filter($cad, fn($v) => $v > 40));
+    sort($cadVals);
+    $habitCad = $cadVals ? (float)$cadVals[intdiv(count($cadVals), 2)] : 0.0;
+    $shiftF = 0; $shiftR = 0; $lowCad = 0; $prevF = null; $prevR = null;
+    for ($i = 0; $i < $n; $i++) {
+        $f = $fArr[$i]; $r = $rArr[$i];
+        $sf = ($prevF !== null && $f > 0 && $f != $prevF);
+        $sr = ($prevR !== null && $r > 0 && $r != $prevR);
+        if ($sf) $shiftF++;
+        if ($sr) $shiftR++;
+        if (($sf || $sr) && $habitCad > 0 && $i < count($cad) && $cad[$i] > 0 && $cad[$i] < $habitCad - 5) $lowCad++;
+        if ($f > 0) $prevF = $f;
+        if ($r > 0) $prevR = $r;
+    }
+
+    /* chaîne croisée : grand plateau sur les 2 plus grands pignons, ou petit plateau sur
+       les 2 plus petits (nécessite >= 2 plateaux et >= 3 pignons vus) */
+    $crossSec = 0;
+    if (count($frontVals) >= 2 && count($rearVals) >= 3) {
+        $bigF = end($frontVals); $smallF = $frontVals[0];
+        $bigR2 = $rearVals[count($rearVals) - 2]; $smallR2 = $rearVals[1];
+        for ($i = 0; $i < $n; $i++) {
+            $f = $fArr[$i]; $r = $rArr[$i];
+            if ($f <= 0 || $r <= 0) continue;
+            if (($f == $bigF && $r >= $bigR2) || ($f == $smallF && $r <= $smallR2)) $crossSec++;
+        }
+    }
+
+    /* cadence moyenne par pignon engagé */
+    $cadSum = []; $cadCnt = [];
+    for ($i = 0; $i < $n; $i++) {
+        $r = $rArr[$i];
+        if ($r <= 0 || $i >= count($cad) || $cad[$i] <= 30) continue;
+        $cadSum[(int)$r] = ($cadSum[(int)$r] ?? 0) + $cad[$i];
+        $cadCnt[(int)$r] = ($cadCnt[(int)$r] ?? 0) + 1;
+    }
+    $cadByRear = [];
+    foreach ($cadSum as $r => $s) $cadByRear[(string)$r] = round($s / max(1, $cadCnt[$r]));
+    ksort($cadByRear);
+
+    /* pignons probablement jamais utilisés : trous entre les dents min et max vues (mode dents) */
+    $gaps = [];
+    if ($mode === 'teeth' && count($rearVals) >= 2) {
+        $seen = array_map('intval', $rearVals);
+        for ($v = (int)$rearVals[0]; $v <= (int)end($rearVals); $v++) {
+            if (!in_array($v, $seen, true)) $gaps[] = $v;
+        }
+    }
+
+    /* côtes : lissage 5 s de la pente, segment continu > 4 % d'au moins 60 s (trous <= 15 s tolérés) */
+    $climbOut = [];
+    $m = min(count($gr), $n);
+    if ($m >= 120) {
+        $sm = [];
+        for ($i = 0; $i < $m; $i++) {
+            $a0 = max(0, $i - 2); $a1 = min($m - 1, $i + 2);
+            $sm[$i] = array_sum(array_slice($gr, $a0, $a1 - $a0 + 1)) / ($a1 - $a0 + 1);
+        }
+        $segs = []; $inC = false; $s0 = 0; $gap = 0;
+        for ($i = 0; $i <= $m; $i++) {
+            $up = $i < $m && $sm[$i] > 0.04;
+            if ($up) { if (!$inC) { $inC = true; $s0 = $i; } $gap = 0; }
+            elseif ($inC) {
+                $gap++;
+                if ($i >= $m || $gap > 15) {
+                    $e = $i - $gap;
+                    if ($e - $s0 + 1 >= 60) $segs[] = [$s0, $e];
+                    $inC = false; $gap = 0;
+                }
+            }
+        }
+        foreach (array_slice($segs, 0, 12) as [$s0, $e]) {
+            $dur = $e - $s0 + 1;
+            if ($dur < 60) continue;
+            $gAvg = array_sum(array_slice($sm, $s0, $dur)) / $dur;
+            /* D+ local : somme des diffs positifs sur fenêtre 5 s à l'intérieur de la côte */
+            $dp = 0.0;
+            for ($i = $s0 + 5; $i <= $e && $i < count($alt); $i += 5) { $dz = $alt[$i] - $alt[$i - 5]; if ($dz > 0) $dp += $dz; }
+            /* combo dominant de la côte */
+            $cc = [];
+            for ($i = $s0; $i <= $e; $i++) {
+                if ($fArr[$i] > 0 && $rArr[$i] > 0) { $k = (int)$fArr[$i] . 'x' . (int)$rArr[$i]; $cc[$k] = ($cc[$k] ?? 0) + 1; }
+            }
+            arsort($cc);
+            $top = array_key_first($cc);
+            [$cf, $cr] = $top ? explode('x', (string)$top) : [0, 0];
+            $cs = 0; $ccn = 0; $ws = 0; $wn = 0;
+            for ($i = $s0; $i <= $e; $i++) {
+                if ($i < count($cad) && $cad[$i] > 30) { $cs += $cad[$i]; $ccn++; }
+                if ($i < count($w) && $w[$i] > 0) { $ws += $w[$i]; $wn++; }
+            }
+            $climbOut[] = [
+                't0' => $s0, 'dur' => $dur, 'grade' => round($gAvg * 100, 1),
+                'dplus' => round($dp), 'f' => (int)$cf, 'r' => (int)$cr,
+                'cad' => $ccn ? round($cs / $ccn) : null,
+                'w' => $wn ? round($ws / $wn) : null,
+            ];
+        }
+    }
+
+    return [
+        'mode' => $mode,
+        'front' => array_map('intval', $frontVals),
+        'rear' => array_map('intval', $rearVals),
+        'combos' => $combos, 'total_sec' => $totalSec,
+        'shifts_front' => $shiftF, 'shifts_rear' => $shiftR,
+        'cross_pct' => $totalSec ? round($crossSec / $totalSec * 100, 1) : 0.0,
+        'cross_sec' => $crossSec,
+        'habit_cad' => $habitCad ? round($habitCad) : null,
+        'shifts_low_cad' => $lowCad,
+        'cad_by_rear' => $cadByRear,
+        'gaps' => $gaps,
+        'climbs' => $climbOut,
+    ];
+}
+
 function analyze(array $a, array $S): array {
     $ftp = (float)cfg('ftp', 250);
     $lthr = (float)cfg('lthr', 170);
@@ -1111,6 +1275,12 @@ function analyze(array $a, array $S): array {
     $o['elev_gain'] = round($elevGain, 0);
     $o['elev_loss'] = round($elevLoss, 0);
     $o['vam'] = $vam;
+    /* Transmission Di2 : stats braquets dès que le FIT porte les canaux front/rear gear —
+       stockées dans wko_metrics (JSON), jamais bloquantes. */
+    if (!empty($S['front_gear']) || !empty($S['rear_gear'])) {
+        try { if ($gStats = gear_analyze($S)) $wko['gear'] = $gStats; } catch (Throwable $e) { }
+    }
+
     $o['wko_metrics'] = json_encode($wko);
     return $o;
 }

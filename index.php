@@ -3044,6 +3044,105 @@ if ($p === 'activity') {
         </section>
       </div>
 
+      <?php if (!empty($wko['gear'])): $G = $wko['gear'];
+        /* Habitudes historiques : combos dominants et cadence moyenne sur les côtes de pente
+           similaire (± 1,2 %) des 30 dernières sorties avec canaux gear — pour lire chaque côte
+           de cette sortie face à ce que tu fais d'habitude. */
+        $gearHabit = [];
+        try {
+            $stH = db()->prepare("SELECT wko_metrics FROM activities WHERE id != ? AND sport = 'ride' AND wko_metrics LIKE '%\"gear\"%' ORDER BY date DESC LIMIT 30");
+            $stH->execute([$a['id']]);
+            $histClimbs = [];
+            foreach ($stH->fetchAll(PDO::FETCH_COLUMN) as $jm) {
+                foreach ((array)(json_decode((string)$jm, true)['gear']['climbs'] ?? []) as $hc) {
+                    if (!empty($hc['grade'])) $histClimbs[] = $hc;
+                }
+            }
+            foreach (($G['climbs'] ?? []) as $gi => $gc) {
+                $sim = array_values(array_filter($histClimbs, fn($h) => abs((float)$h['grade'] - (float)$gc['grade']) <= 1.2));
+                if (count($sim) < 2) { $gearHabit[$gi] = null; continue; }
+                $cnt = []; $cs = 0; $cn = 0;
+                foreach ($sim as $h) {
+                    $k = (int)($h['f'] ?? 0) . 'x' . (int)($h['r'] ?? 0);
+                    $cnt[$k] = ($cnt[$k] ?? 0) + 1;
+                    if (!empty($h['cad'])) { $cs += (float)$h['cad']; $cn++; }
+                }
+                arsort($cnt);
+                [$hf, $hr2] = explode('x', (string)array_key_first($cnt));
+                $gearHabit[$gi] = ['f' => (int)$hf, 'r' => (int)$hr2, 'cad' => $cn ? round($cs / $cn) : null];
+            }
+        } catch (Throwable $e) { }
+      ?>
+      <div class="card" id="gearCard" aria-label="Transmission">
+        <header class="p-4 border-b flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-semibold flex items-center gap-1.5"><?= ico('gear') ?> Transmission</h3>
+            <p class="text-xs text-muted-foreground">Braquets Di2 lus dans le fichier FIT — temps engagé, chaîne croisée, côtes</p>
+          </div>
+          <span class="badge bg-lime-500/15 text-lime-600 dark:text-lime-400 border border-lime-500/25"><?= $G['mode'] === 'teeth' ? 'dents' : 'index' ?></span>
+        </header>
+        <section class="p-4 grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div>
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Changements</p>
+            <p class="mt-0.5 text-lg font-semibold tabular-nums"><?= (int)($G['shifts_front'] ?? 0) + (int)($G['shifts_rear'] ?? 0) ?></p>
+            <p class="text-[11px] text-muted-foreground"><?= $G['mode'] === 'teeth' && !empty($G['front']) ? h((string)min($G['front']) . '–' . max($G['front']) . ' × ' . min($G['rear']) . '–' . max($G['rear']) . ' dents · ') : '' ?>avant <?= (int)($G['shifts_front'] ?? 0) ?> · arrière <?= (int)($G['shifts_rear'] ?? 0) ?></p>
+          </div>
+          <div>
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Chaîne croisée</p>
+            <p class="mt-0.5 text-lg font-semibold tabular-nums <?= ($G['cross_pct'] ?? 0) > 10 ? 'text-amber-600 dark:text-amber-400' : '' ?>"><?= n((float)($G['cross_pct'] ?? 0), 1) ?> %</p>
+            <p class="text-[11px] text-muted-foreground"><?= fmt_dur_full((int)($G['cross_sec'] ?? 0)) ?> en combos extrêmes</p>
+          </div>
+          <div>
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Cadence habituelle</p>
+            <p class="mt-0.5 text-lg font-semibold tabular-nums"><?= !empty($G['habit_cad']) ? (int)$G['habit_cad'] . ' rpm' : '–' ?></p>
+            <p class="text-[11px] text-muted-foreground"><?= (int)($G['shifts_low_cad'] ?? 0) ?> passages sous cette cadence</p>
+          </div>
+          <div>
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Pignons peu servis</p>
+            <p class="mt-0.5 text-lg font-semibold tabular-nums"><?= !empty($G['gaps']) ? h(implode(' · ', array_map('strval', $G['gaps']))) : '–' ?></p>
+            <p class="text-[11px] text-muted-foreground"><?= !empty($G['gaps']) ? 'dents jamais engagées (probable)' : 'cassette bien couverte' ?></p>
+          </div>
+        </section>
+        <?php if (!empty($G['combos'])): ?>
+        <section class="px-4 pb-4">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Temps engagé par braquet (top <?= min(5, count($G['combos'])) ?>)</p>
+          <?php foreach (array_slice($G['combos'], 0, 5) as $c): ?>
+            <div class="flex items-center gap-2 mb-1.5 text-xs">
+              <span class="w-14 shrink-0 font-semibold tabular-nums"><?= (int)$c['f'] ?>×<?= (int)$c['r'] ?></span>
+              <div class="flex-1 h-2 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full bg-lime-500" style="width:<?= min(100, (float)$c['pct'] * 2.5) ?>%"></div></div>
+              <span class="w-28 shrink-0 text-right text-muted-foreground tabular-nums"><?= n((float)$c['pct'], 1) ?> % · <?= fmt_dur_full((int)$c['sec']) ?></span>
+            </div>
+          <?php endforeach; ?>
+        </section>
+        <?php endif; ?>
+        <?php if (!empty($G['climbs'])): ?>
+        <section class="px-4 pb-4">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Côtes (pente moy &gt; 4 % pendant ≥ 1 min)</p>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs">
+              <thead><tr class="text-left text-muted-foreground border-b">
+                <th class="py-1 pr-3 font-medium">À</th><th class="py-1 pr-3 font-medium">Durée</th><th class="py-1 pr-3 font-medium">Pente</th><th class="py-1 pr-3 font-medium">D+</th><th class="py-1 pr-3 font-medium">Braquet</th><th class="py-1 pr-3 font-medium">Cadence</th><th class="py-1 font-medium">Tes habitudes</th>
+              </tr></thead>
+              <tbody>
+              <?php foreach ($G['climbs'] as $gi2 => $c): $hb = $gearHabit[$gi2] ?? null; ?>
+                <tr class="border-b last:border-0 tabular-nums">
+                  <td class="py-1 pr-3"><?= sprintf('%02d:%02d', intdiv((int)$c['t0'], 3600), intdiv((int)$c['t0'] % 3600, 60)) ?></td>
+                  <td class="py-1 pr-3"><?= fmt_dur_full((int)$c['dur']) ?></td>
+                  <td class="py-1 pr-3"><?= n((float)$c['grade'], 1) ?> %</td>
+                  <td class="py-1 pr-3"><?= (int)$c['dplus'] ?> m</td>
+                  <td class="py-1 pr-3 font-semibold"><?= (int)$c['f'] ?>×<?= (int)$c['r'] ?></td>
+                  <td class="py-1 pr-3"><?= !empty($c['cad']) ? (int)$c['cad'] . ' rpm' : '–' ?><?= !empty($c['w']) ? ' · ' . (int)$c['w'] . ' W' : '' ?></td>
+                  <td class="py-1 text-muted-foreground"><?= $hb ? ((int)$hb['f'] . '×' . (int)$hb['r'] . (!empty($hb['cad']) ? ' · ' . (int)$hb['cad'] . ' rpm' : '')) : '–' ?></td>
+                </tr>
+              <?php endforeach; ?>
+              </tbody>
+            </table>
+          </div>
+          <p class="mt-2 text-[11px] text-muted-foreground">« Tes habitudes » : braquet le plus fréquent et cadence moyenne sur les côtes de pente similaire de tes 30 dernières sorties.</p>
+        </section>
+        <?php endif; ?>
+      </div>
+
 
 
 
@@ -3422,6 +3521,16 @@ if ($p === 'activity') {
               <?php if (!empty($torqueSeries)): ?>
                 <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/60 cursor-pointer text-fuchsia-600 dark:text-fuchsia-400 font-semibold border border-fuchsia-500/20 text-[11px]">
                   <input type="checkbox" id="chk-torque" checked onchange="toggleDataset(<?= 6 + ($wb ? 1 : 0) + (!empty($gradeSeries) ? 1 : 0) + (!empty($tempSeries) ? 1 : 0) ?>, this.checked)"> Couple
+                </label>
+              <?php endif; ?>
+              <?php if (!empty($frontGearSeries) && !empty($rearGearSeries) && !empty($cadSeries)): ?>
+                <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/60 cursor-pointer text-purple-600 dark:text-purple-400 font-semibold border border-purple-500/20 text-[11px]">
+                  <input type="checkbox" id="chk-theo" onchange="toggleDataset(<?= 6 + ($wb ? 1 : 0) + (!empty($gradeSeries) ? 1 : 0) + (!empty($tempSeries) ? 1 : 0) + (!empty($torqueSeries) ? 1 : 0) ?>, this.checked)"> Vitesse théo.
+                </label>
+              <?php endif; ?>
+              <?php if (!empty($frontGearSeries)): ?>
+                <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/60 cursor-pointer text-lime-600 dark:text-lime-400 font-semibold border border-lime-500/20 text-[11px]">
+                  <input type="checkbox" id="chk-gearcolor" onchange="toggleGearColor(this.checked)"> Plateaux
                 </label>
               <?php endif; ?>
             </div>
@@ -4229,6 +4338,14 @@ if ($p === 'activity') {
     const torqueData = <?= json_encode($torqueSeries ?? []) ?>;
     const gearFrontData = <?= json_encode($frontGearSeries ?? []) ?>;
     const gearRearData = <?= json_encode($rearGearSeries ?? []) ?>;
+    /* Vitesse théorique (km/h) = (dents avant / dents arrière) × circonférence roue (m) × cadence (rpm) × 60/1000.
+       Comparée à la vitesse réelle (dataset « Vitesse ») : le fossé entre les deux montre quand tu mouline
+       en chaîne croisée, roues libres, ou quand le capteur vitesse diverge du braquet engagé. */
+    const wheelCirc = <?= json_encode((float)(cfg('wheel_circ', 2.105) ?: 2.105)) ?>;
+    const theoSpeedData = (gearFrontData.length && gearRearData.length) ? gearFrontData.map((f, i) => {
+        const r = gearRearData[i] ?? 0, c = cadData[i] ?? 0;
+        return (f > 0 && r > 0 && c > 0) ? +(f / r * wheelCirc * c * 0.06).toFixed(1) : null;
+    }) : [];
     const step = <?= $step ?>;
     const ftpValue = <?= (float)$ftp ?>;
 
@@ -4304,6 +4421,7 @@ if ($p === 'activity') {
         ...(gradeData.length ? [{ label: 'Pente (%)', data: gradeData, borderColor: '#14b8a6', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y6', metric: 'grade' }] : []),
         ...(tempData.length ? [{ label: 'Température (°C)', data: tempData, borderColor: '#f97316', borderWidth: 1.3, pointRadius: 0, yAxisID: 'y7', metric: 'temp' }] : []),
         ...(torqueData.length ? [{ label: 'Couple (N·m)', data: torqueData, borderColor: '#d946ef', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y8', metric: 'torque' }] : []),
+        ...(theoSpeedData.length ? [{ label: 'Vitesse théorique (braquets)', data: theoSpeedData, borderColor: '#a855f7', borderDash: [5, 3], borderWidth: 1.2, pointRadius: 0, yAxisID: 'y2', metric: 'theo', hidden: true }] : []),
         ...planBand(planPwrLo, planPwrHi, 'y'),
         ...planBand(planHrLo, planHrHi, 'y1'),
     ];
@@ -4668,6 +4786,19 @@ if ($p === 'activity') {
                 if (pan) pan.classList.toggle('hidden', !visible);
             }
         }
+    }
+
+    /* Overlay « Plateaux » : colore chaque segment de la courbe Puissance selon le plateau engagé
+       (canal front_gear du FIT Di2) — petit plateau ambre, grand bleu, 3e violet. Simple lecture
+       visuelle : on voit d'un coup d'œil quand on change de plateau, sans même lire le graphe empilé. */
+    function toggleGearColor(on) {
+        if (!chartInstance) return;
+        const ds = chartInstance.data.datasets[0];   // Puissance
+        if (!on || !gearFrontData.length) { delete ds.segment; chartInstance.update(); return; }
+        const vals = [...new Set(gearFrontData.filter(v => v > 0))].sort((a, b) => a - b);
+        const cols = ['#f59e0b', '#0ea5e9', '#a855f7'];   // petit, grand, 3e plateau
+        ds.segment = { borderColor: ctx => { const v = gearFrontData[ctx.p0DataIndex]; const idx = vals.indexOf(v); return idx < 0 ? undefined : cols[Math.min(idx, cols.length - 1)]; } };
+        chartInstance.update();
     }
 
     // -------------------------------------------------------------
