@@ -877,6 +877,37 @@ function hr_lag_seconds(array $w, array $hr, int $maxLag = 120): ?int {
     return $bestLag;
 }
 
+/** Récupération cardiaque : chute de FC (bpm/min) après le DERNIER vrai effort (fin de sortie).
+    Requiert un enregistrement qui continue après l'effort (refroidissement) — sinon null.
+    Retourne ['bpm' => chute absolue, 'rate' => bpm/min, 'fc_end' => FC de fin d'effort,
+    'after' => fenêtre utilisée (60 s voulu, repli 30 s ×2)] ou null.
+    Repères : >= 18 bpm/min à 1 min = bon signe ; < 10 = récup lente (fatigue, déshydratation). */
+function hr_recovery(array $w, array $hr, float $ftp): ?array {
+    $n = min(count($w), count($hr));
+    if ($n < 60) return null;
+    $thr = $ftp > 0 ? $ftp * 0.6 : 150.0;                 // seuil « vrai effort »
+    $endEff = -1;
+    for ($i = $n - 1; $i >= 0; $i--) {
+        if ($w[$i] > 0 && $w[$i] >= $thr) { $endEff = $i; break; }
+    }
+    if ($endEff < 0 || $endEff > $n - 16) return null;    // pas de données après l'effort
+    $fcAt = function (int $t) use ($hr, $n): ?float {
+        $v = array_values(array_filter(array_slice($hr, max(0, $t - 2), 5), fn($x) => $x > 30));
+        return $v ? array_sum($v) / count($v) : null;
+    };
+    $fcEnd = $fcAt($endEff);
+    if ($fcEnd === null) return null;
+    foreach ([60, 30] as $win) {
+        if ($endEff + $win + 2 >= $n) continue;
+        $fcAfter = $fcAt($endEff + $win);
+        if ($fcAfter === null) continue;
+        $drop = $fcEnd - $fcAfter;
+        if ($drop <= 0) return ['bpm' => 0, 'rate' => 0.0, 'fc_end' => round($fcEnd), 'after' => $win];
+        return ['bpm' => round($drop), 'rate' => round($drop / $win * 60, 1), 'fc_end' => round($fcEnd), 'after' => $win];
+    }
+    return null;
+}
+
 /* ---------- Transmission Di2 (canaux front_gear/rear_gear du FIT Garmin) ----------
    Analyse des braquets engagés seconde par seconde : temps par combo, passages de vitesse,
    chaîne croisée, cadence par pignon, pignons probablement jamais utilisés, et côtes
@@ -1268,7 +1299,14 @@ function analyze(array $a, array $S): array {
         $polarization['high'] = round((($zArr[4] + $zArr[5] + $zArr[6]) / $totSec) * 100, 1);
     }
 
+    /* Récupération cardiaque (ride/run) : chute de FC bpm/min après le dernier vrai effort.
+       Marche pour les deux sports — on n'a besoin que de watts (ou de l'absence d'effort en
+       course : seuil 60 % FTP identique) et d'une FC qui continue après. */
+    $hrRec = null;
+    try { $hrRec = hr_recovery($w, $hr, $ftp); } catch (Throwable $e) { }
+
     $wko = [
+        'hr_recovery' => $hrRec,
         'pmax_1s' => $w ? round(max($w), 0) : null,
         'pmax_5s' => !empty($mmpArray[5]) ? round($mmpArray[5], 0) : null,
         'pmax_1m' => !empty($mmpArray[60]) ? round($mmpArray[60], 0) : null,

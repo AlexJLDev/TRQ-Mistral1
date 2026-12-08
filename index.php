@@ -4004,6 +4004,11 @@ if ($p === 'activity') {
           $pfcDecoupling = $a['decoupling'] !== null ? number_format((float)$a['decoupling'], 1, '.', '') : null;
           $pfcLag = $wko['hr_lag'] ?? null;
           $pfcZ2 = $wko['z2_ratio'] ?? null;
+          /* Récupération cardiaque : chute bpm/min après le dernier vrai effort (fin de sortie).
+             Repères : >= 18 bpm/min bon signe (vert), 10–18 correct (ambre), < 10 lent (rouge). */
+          $pfcRec = $wko['hr_recovery'] ?? null;
+          $pfcRecRate = is_array($pfcRec) ? (float)($pfcRec['rate'] ?? 0) : null;
+          $pfcRecCls = $pfcRecRate === null ? '' : ($pfcRecRate >= 18 ? 'text-emerald-600 dark:text-emerald-400' : ($pfcRecRate >= 10 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400'));
       ?>
       <div class="grid lg:grid-cols-2 gap-6" id="pfcAnalyticsSection">
         <!-- 1. Puissance / FC dans le temps -->
@@ -4019,6 +4024,9 @@ if ($p === 'activity') {
               <?php endif; ?>
               <?php if ($pfcLag !== null): ?>
                 <span>Retard de FC <strong class="text-foreground tabular-nums"><?= (int)$pfcLag ?>s</strong></span>
+              <?php endif; ?>
+              <?php if ($pfcRecRate !== null): ?>
+                <span>Récup FC <strong class="tabular-nums <?= $pfcRecCls ?>"><?= $pfcRecRate > 0 ? '−' . n($pfcRecRate, 1) : '0' ?> bpm/min</strong><?php if ($pfcRecRate > 0 && !empty($pfcRec['fc_end'])): ?> <span class="text-muted-foreground">(FC <?= (int)$pfcRec['fc_end'] ?>→<?= (int)$pfcRec['fc_end'] - (int)$pfcRec['bpm'] ?> en <?= (int)$pfcRec['after'] ?> s)</span><?php elseif ($pfcRecRate <= 0): ?> <span class="text-muted-foreground">(FC ne redescend pas — enregistre 2-3 min de refroidissement)</span><?php endif; ?></span>
               <?php endif; ?>
             </div>
             <?php if ($pfcZ2 !== null): ?>
