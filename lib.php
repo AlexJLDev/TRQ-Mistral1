@@ -1599,21 +1599,27 @@ function auto_insights(): array {
  * recalculée depuis altitude + distance. Par secteur : position, durée, pente, D+ (fenêtre
  * 5 s), énergie kJ, P moy, FC moy et « yield » = D+/kJ (m par kJ dépensé).
  */
-function climb_sectors(array $S): array {
+function climb_sectors(array $S, float $thr = 4.0, int $minDur = 60): array {
     $gr = clean($S['grade'] ?? []);
     $alt = clean($S['altitude'] ?? []);
     $w = clean($S['watts'] ?? []);
     $hr = clean($S['heartrate'] ?? []);
     $n = count($gr);
     if ($n < 120) {
-        /* repli : pente depuis altitude + distance (FIT sans champ grade) */
+        /* repli : pente depuis altitude + distance (FIT sans champ grade) — fenêtre adaptative :
+           on remonte jusqu'à 15 s pour trouver au moins 8 m parcourus. La fenêtre fixe 5 s donnait
+           pente = 0 dès que la vitesse passait sous ~7 km/h (dd < 10 m), ce qui coupait les
+           segments continus EN PLEINE MONTÉE raide (le cycliste ralentit justement là). */
         $dist = clean($S['distance'] ?? []);
         if (count($alt) < 120 || count($dist) < 120) return [];
         $gr = [];
         for ($i = 0; $i < count($alt); $i++) {
-            $p = max(0, $i - 5);
-            $dd = (float)$dist[$i] - (float)$dist[$p];
-            $gr[$i] = $dd >= 10 ? ((float)$alt[$i] - (float)$alt[$p]) / $dd * 100 : 0.0;  /* en % */
+            $p = $i; $dd = 0.0;
+            for ($k = 1; $k <= 15 && $i - $k >= 0; $k++) {
+                $dd = (float)$dist[$i] - (float)$dist[$i - $k];
+                if ($dd >= 8) { $p = $i - $k; break; }
+            }
+            $gr[$i] = $dd >= 8 ? ((float)$alt[$i] - (float)$alt[$p]) / $dd * 100 : 0.0;  /* en % */
         }
         $n = count($gr);
     }
@@ -1624,17 +1630,20 @@ function climb_sectors(array $S): array {
         $a0 = max(0, $i - 2); $a1 = min($n - 1, $i + 2);
         $sm[$i] = array_sum(array_slice($gr, $a0, $a1 - $a0 + 1)) / ($a1 - $a0 + 1);
     }
-    /* segments montants continus (trous ≤ 15 s tolérés, ≥ 60 s retenus) */
+    /* segments montants continus (trous ≤ 15 s tolérés, durée min = $minDur, seuil = $thr %).
+       Le couple strict (4 %, 60 s) ne détectait RIEN sur terrain vallonné doux (rouleurs 2,5-3,5 %
+       typiques du Nord de la Somme) : la card disparaissait entièrement alors que la séance
+       montait quand même 500 m. L'appelant peut relâcher (3 %, 45 s) en repli. */
     $segs = []; $inC = false; $s0 = 0; $gap = 0;
     for ($i = 0; $i <= $n; $i++) {
-        /* le flux grade est en POUR CENT (FIT : raw/100, ICU grade_smooth idem) — seuil 4 = 4 % */
-        $up = $i < $n && $sm[$i] > 4;
+        /* le flux grade est en POUR CENT (FIT : raw/100, ICU grade_smooth idem) — seuil $thr = $thr % */
+        $up = $i < $n && $sm[$i] > $thr;
         if ($up) { if (!$inC) { $inC = true; $s0 = $i; } $gap = 0; }
         elseif ($inC) {
             $gap++;
             if ($i >= $n || $gap > 15) {
                 $e = $i - $gap;
-                if ($e - $s0 + 1 >= 60) $segs[] = [$s0, $e];
+                if ($e - $s0 + 1 >= $minDur) $segs[] = [$s0, $e];
                 $inC = false; $gap = 0;
             }
         }
@@ -1642,7 +1651,7 @@ function climb_sectors(array $S): array {
     $out = [];
     foreach (array_slice($segs, 0, 20) as [$s0, $e]) {
         $dur = $e - $s0 + 1;
-        if ($dur < 60) continue;
+        if ($dur < $minDur) continue;
         $gAvg = array_sum(array_slice($sm, $s0, $dur)) / $dur;
         /* D+ local : somme des diffs positifs sur fenêtre 5 s */
         $dp = 0.0;

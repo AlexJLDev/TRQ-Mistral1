@@ -3925,12 +3925,18 @@ if ($p === 'activity') {
       <?php /* Secteurs de côtes (V3) : détection à l'affichage depuis les courbes (pente lissée
          > 4 %, ≥ 60 s) — rien à synchroniser. Yield = D+ / énergie (m par kJ dépensé). */
       try { $climbSectors = (!empty($S['grade']) || !empty($S['altitude'])) ? climb_sectors($S) : []; } catch (Throwable $e) { $climbSectors = []; }
+      /* Terrain vallonné doux (rouleurs 2,5-3,5 %) : rien à 4 %/60 s → on élargit à 3 %/45 s,
+         sinon la card disparaissait complètement sur des séances qui montent pourtant 500 m. */
+      $climbThr = 4; $climbMin = 60;
+      if (!$climbSectors && !empty($S['altitude'])) {
+          try { $climbSectors = climb_sectors($S, 3.0, 45); $climbThr = 3; $climbMin = 45; } catch (Throwable $e) { $climbSectors = []; }
+      }
       if ($climbSectors): ?>
         <div class="card">
           <header class="p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 class="text-base font-semibold"><?= ico('mountain') ?> Secteurs de côtes</h3>
-              <p class="text-xs text-muted-foreground"><?= count($climbSectors) ?> montée(s) de plus de 60 s à plus de 4 % détectée(s) automatiquement · yield = D+ ÷ énergie (m/kJ)</p>
+              <p class="text-xs text-muted-foreground"><?= count($climbSectors) ?> montée(s) de plus de <?= $climbMin ?> s à plus de <?= $climbThr ?> % détectée(s) automatiquement · yield = D+ ÷ énergie (m/kJ)</p>
             </div>
             <span class="badge" data-variant="secondary">Détection auto</span>
           </header>
