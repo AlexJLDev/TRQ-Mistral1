@@ -2155,7 +2155,7 @@ function process_activity(array $row): void {
 
     db()->prepare('UPDATE activities SET
         avg_w=?, np=?, if_=?, tss=?, tss_type=?, vi=?, ef=?, decoupling=?, kj=?, cadence=?,
-        mmp=?, zones=?, hr_zones=?, intervals=?, wko_metrics=?, laps=?, custom_laps=?, streams=?, elev=?, synced=1 WHERE id=?')
+        mmp=?, zones=?, hr_zones=?, intervals=?, wko_metrics=?, laps=?, custom_laps=?, streams=?, elev=?, synced=? WHERE id=?')
         ->execute([
             $m['avg_w'], $m['np'], $m['if_'], $m['tss'], $m['tss_type'], $m['vi'], $m['ef'],
             $m['decoupling'], $m['kj'], $m['cadence'], $m['mmp'], $m['zones'], $m['hr_zones'],
