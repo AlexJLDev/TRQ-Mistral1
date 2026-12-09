@@ -6555,7 +6555,7 @@ if ($p === 'atp') {
         <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-base font-semibold">Vue annuelle <?= $atpYear ?></h3>
-            <p class="text-xs text-muted-foreground">Barres hebdomadaires — hauteur = TSS (réalisé sur les semaines passées, planifié sur les à venir), couleur = phase ; pointillés = cible de la phase</p>
+            <p class="text-xs text-muted-foreground">Barres hebdomadaires empilées par sport — pleines = réalisé (passé), contour = planifié (à venir) — bandeau coloré : phases de l'année</p>
           </div>
           <div class="flex items-center gap-4 text-xs text-muted-foreground">
             <span>Prévu <b class="text-foreground tabular-nums"><?= n($sumPlan) ?></b> TSS</span>
@@ -6564,44 +6564,89 @@ if ($p === 'atp') {
         </header>
         <section class="p-4">
           <?php
-          /* Données du bar chart : une barre par semaine, hauteur = TSS (réalisé sur les
-             semaines passées / planifié sur les à venir), couleur = couleur de la phase.
-             La cible hebdo de la phase est tracée en pointillés par-dessus les barres. */
-          $bars = ['l' => [], 'v' => [], 'c' => [], 't' => []];
+          /* Bandeau de phases au-dessus du graphique (façon TrainingPeaks) : blocs colorés
+             positionnés en % de l'année, alignés sur les mois du graphique. */
           $legend = [];
+          $yEnd = $atpYear . '-12-31';
+          foreach ($A['phases'] as $ph) {
+              $ps = max(substr((string)$ph['start_date'], 0, 10), $yStart);
+              $pe = min(substr((string)$ph['end_date'], 0, 10), $yEnd);
+              if ($pe < $yStart || $ps > $yEnd) continue;
+              $legend[(string)$ph['name']] = $phaseColor((string)$ph['name']);
+          }
+          /* Données du bar chart empilé : une barre par semaine, TSS réparti par sport.
+             Passé/semaine en cours = barres PLEINES (réalisé, PMC ride/run/other) ;
+             à venir = barres EN CONTOUR (planifié, même répartition par sport) — style TP. */
+          $bars = ['l' => [], 'pRide' => [], 'pRun' => [], 'pOther' => [], 'fRide' => [], 'fRun' => [], 'fOther' => []];
           foreach ($A['weeks'] as $wk) {
+              $past = $wk['past'] || $wk['current'];
               $bars['l'][] = date('d/m', strtotime($wk['ws']));
-              $bars['v'][] = round(($wk['past'] || $wk['current']) ? (float)$wk['real'] : (float)$wk['planned']);
-              $col = $wk['phase'] ? $phaseColor((string)$wk['phase']) : '#cbd5e1';
-              $bars['c'][] = $col;
-              $bars['t'][] = $wk['target'];
-              if ($wk['phase']) $legend[(string)$wk['phase']] = $col;
+              $bars['pRide'][] = $past ? (float)$wk['realS']['ride'] : null;
+              $bars['pRun'][] = $past ? (float)$wk['realS']['run'] : null;
+              $bars['pOther'][] = $past ? (float)$wk['realS']['other'] : null;
+              $bars['fRide'][] = !$past ? (float)$wk['planS']['ride'] : null;
+              $bars['fRun'][] = !$past ? (float)$wk['planS']['run'] : null;
+              $bars['fOther'][] = !$past ? (float)$wk['planS']['other'] : null;
           }
           ?>
+          <?php if ($legend): ?>
+          <div class="relative mb-3 h-6 overflow-hidden rounded-md border bg-muted/40">
+            <?php foreach ($A['phases'] as $ph):
+                $ps = max(substr((string)$ph['start_date'], 0, 10), $yStart);
+                $pe = min(substr((string)$ph['end_date'], 0, 10), $yEnd);
+                if ($pe < $yStart || $ps > $yEnd) continue;
+                $left = (new DateTime($yStart))->diff(new DateTime($ps))->days / $yDays * 100;
+                $width = ((new DateTime($ps))->diff(new DateTime($pe))->days + 1) / $yDays * 100;
+                $pc = $phaseColor((string)$ph['name']);
+            ?>
+            <div class="absolute inset-y-0 flex items-center overflow-hidden" style="left:<?= $left ?>%;width:<?= $width ?>%;background:<?= $pc ?>e6" title="<?= h((string)$ph['name']) ?> : <?= date('d/m', strtotime($ps)) ?> → <?= date('d/m', strtotime($pe)) ?> · <?= n((float)$ph['weekly_tss']) ?> TSS/sem">
+              <span class="px-1.5 text-[10px] font-semibold text-white truncate"><?= h((string)$ph['name']) ?></span>
+            </div>
+            <?php endforeach; ?>
+            <?php for ($m = 1; $m < 12; $m++):
+                $mx = (new DateTime($yStart))->diff(new DateTime($atpYear . '-' . str_pad((string)($m + 1), 2, '0', STR_PAD_LEFT) . '-01'))->days / $yDays * 100; ?>
+            <div class="absolute inset-y-0 w-px bg-background/60" style="left:<?= $mx ?>%"></div>
+            <?php endfor; ?>
+          </div>
+          <?php endif; ?>
           <div style="height:300px"><canvas id="atpBars"></canvas></div>
           <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-2.5 w-4 rounded-sm bg-muted-foreground/30"></span>barre = TSS réalisé (passé) / planifié (à venir)</span>
-            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-0 w-4 border-t-2 border-dashed border-muted-foreground"></span>cible de la phase</span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:#0ea5e9"></span>Vélo</span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:#10b981"></span>Course à pied</span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:#a78bfa"></span>Autre</span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-2.5 w-4 rounded-sm border border-muted-foreground"></span>contour = planifié (à venir)</span>
             <?php foreach ($legend as $ln => $lc): ?>
             <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:<?= $lc ?>"></span><?= h((string)$ln) ?></span>
             <?php endforeach; ?>
-            <?php if (empty($A['phases'])): ?><span>— aucune phase définie : génère un plan ou crée des blocs en bas de page pour colorer les barres</span><?php endif; ?>
+            <?php if (empty($A['phases'])): ?><span>— aucune phase définie : génère un plan ou crée des blocs en bas de page pour le bandeau</span><?php endif; ?>
           </div>
           <script>
           (function () {
             var B = <?= json_encode($bars) ?>;
             if (!window.Chart || !B.l.length) return;
+            /* Barres empilées : 3 datasets pleins (réalisé) + 3 datasets contour (prévu).
+               Les nulls rendent chaque semaine soit pleine soit en contour, jamais les deux. */
+            var ds = function (label, data, col, hollow) {
+              return { label: label, data: data, stack: 'tss', borderRadius: 1,
+                       backgroundColor: hollow ? 'transparent' : col,
+                       borderColor: hollow ? col : undefined, borderWidth: hollow ? 1.5 : 0,
+                       barPercentage: 0.9, categoryPercentage: 0.9 };
+            };
             new Chart(document.getElementById('atpBars'), {
               type: 'bar',
               data: { labels: B.l, datasets: [
-                { label: 'TSS', data: B.v, backgroundColor: B.c, borderRadius: 2, barPercentage: 0.9 },
-                { type: 'line', label: 'Cible', data: B.t, borderColor: '#64748b', borderDash: [5, 4], borderWidth: 1.4, pointRadius: 0, stepped: true, spanGaps: true, fill: false }
+                ds('Vélo réalisé', B.pRide, '#0ea5e9', false),
+                ds('Course réalisé', B.pRun, '#10b981', false),
+                ds('Autre réalisé', B.pOther, '#a78bfa', false),
+                ds('Vélo prévu', B.fRide, '#0ea5e9', true),
+                ds('Course prévu', B.fRun, '#10b981', true),
+                ds('Autre prévu', B.fOther, '#a78bfa', true)
               ]},
               options: { responsive: true, maintainAspectRatio: false,
                 interaction: { mode: 'index', intersect: false },
                 plugins: { legend: { display: false } },
-                scales: { x: { ticks: { maxTicksLimit: 12, autoSkip: true }, grid: { display: false } },
-                          y: { beginAtZero: true, title: { display: true, text: 'TSS / semaine' } } }
+                scales: { x: { stacked: true, ticks: { maxTicksLimit: 12, autoSkip: true }, grid: { display: false } },
+                          y: { stacked: true, beginAtZero: true, title: { display: true, text: 'TSS / semaine' } } }
               }
             });
           })();

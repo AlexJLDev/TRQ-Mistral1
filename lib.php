@@ -1480,11 +1480,17 @@ function atp_data(int $year): array {
     $cur = $pm ? end($pm) : ['ctl' => 0.0, 'atl' => 0.0, 'tsb' => 0.0];
     $ctl = (float)$cur['ctl']; $atl = (float)$cur['atl'];
 
-    /* TSS planifié par jour (toutes les séances planifiées de l'année — le réalisé est compté à part) */
+    /* TSS planifié par jour (toutes les séances planifiées de l'année — le réalisé est compté à part),
+       + répartition par sport (ride/run/other) pour le graphique annuel empilé façon TrainingPeaks. */
     $planByDay = [];
-    $st = $pdo->prepare('SELECT substr(date,1,10) d, SUM(COALESCE(tss,0)) t FROM planned_workouts WHERE substr(date,1,10) BETWEEN ? AND ? GROUP BY d');
+    $planBySport = [];
+    $st = $pdo->prepare('SELECT substr(date,1,10) d, sport, SUM(COALESCE(tss,0)) t FROM planned_workouts WHERE substr(date,1,10) BETWEEN ? AND ? GROUP BY d, sport');
     $st->execute([$yStart, $yEnd]);
-    foreach ($st->fetchAll() as $r) $planByDay[$r['d']] = (float)$r['t'];
+    foreach ($st->fetchAll() as $r) {
+        $planByDay[$r['d']] = ($planByDay[$r['d']] ?? 0) + (float)$r['t'];
+        $sp = ($r['sport'] === 'ride' || $r['sport'] === 'run') ? $r['sport'] : 'other';   // même mapping que pmc()
+        $planBySport[$r['d']][$sp] = ($planBySport[$r['d']][$sp] ?? 0) + (float)$r['t'];
+    }
 
     /* Courses de l'année (table races du calendrier) + séances cochées « course ».
        distance est utilisée par atp_suggestion() pour caler l'affûtage (course longue). */
@@ -1530,10 +1536,18 @@ function atp_data(int $year): array {
         if ($we < $yStart) { $w->modify('+7 days'); continue; }
 
         $real = 0.0; $planned = 0.0;
+        $realS = ['ride' => 0.0, 'run' => 0.0, 'other' => 0.0];
+        $planS = ['ride' => 0.0, 'run' => 0.0, 'other' => 0.0];
         for ($i = 0; $i < 7; $i++) {
             $k = (clone $w)->modify("+$i days")->format('Y-m-d');
-            if (isset($pm[$k])) $real += (float)$pm[$k]['tss'];
+            if (isset($pm[$k])) {
+                $real += (float)$pm[$k]['tss'];
+                $realS['ride'] += (float)($pm[$k]['ride_tss'] ?? 0);
+                $realS['run'] += (float)($pm[$k]['run_tss'] ?? 0);
+                $realS['other'] += (float)($pm[$k]['other_tss'] ?? 0);
+            }
             $planned += $planByDay[$k] ?? 0.0;
+            foreach ($planBySport[$k] ?? [] as $sp => $t) $planS[$sp] += $t;
         }
 
         /* CTL/ATL/TSB de FIN de semaine : réel si la semaine est passée, projeté sinon */
@@ -1561,6 +1575,8 @@ function atp_data(int $year): array {
         $weeks[] = [
             'ws' => $ws, 'we' => $we, 'isoweek' => (int)$w->format('W'),
             'real' => round($real), 'planned' => round($planned),
+            'realS' => ['ride' => round($realS['ride']), 'run' => round($realS['run']), 'other' => round($realS['other'])],
+            'planS' => ['ride' => round($planS['ride']), 'run' => round($planS['run']), 'other' => round($planS['other'])],
             'target' => $phase && (float)$phase['weekly_tss'] > 0 ? round((float)$phase['weekly_tss']) : null,
             'phase' => $phase ? $phase['name'] : null, 'phaseSrc' => $phaseSrc,
             'ctl' => round($c, 1), 'atl' => round($a, 1), 'tsb' => round($b, 1),
