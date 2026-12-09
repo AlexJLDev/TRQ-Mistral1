@@ -139,6 +139,17 @@ function db(): PDO {
         );
         CREATE INDEX IF NOT EXISTS idx_races_date ON races(date);
 
+        /* Plan annuel (ATP) — phases de périodisation avec cible de charge hebdo (V2).
+           weekly_tss : TSS visé par SEMAINE pendant la phase (le reste se déduit du plan). */
+        CREATE TABLE IF NOT EXISTS atp_phases(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT,
+            start_date TEXT,
+            end_date TEXT,
+            weekly_tss REAL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_atp_phases_start ON atp_phases(start_date);
+
         /* Phase d'entraînement choisie pour chaque semaine du calendrier (une ligne par lundi) */
         CREATE TABLE IF NOT EXISTS calendar_weeks(
             week_start TEXT PRIMARY KEY,
@@ -1448,6 +1459,141 @@ function pmc(?string $sport = null): array {
         ];
     }
     return $memo[$key] = $res;
+}
+
+/* ---------- Plan annuel (ATP, style TrainingPeaks) ----------
+   V0 : TSS prévu vs réalisé par semaine ; V1 : projection CTL/ATL/TSB depuis les
+   séances PLANIFIÉES (mêmes constantes exponentielles que pmc : CTL /42, ATL /7)
+   + ramp rate hebdo ; V2 : phases de périodisation avec cible de TSS hebdo.
+   Retour : ['weeks' => [...], 'chart' => [...], 'races' => [...], 'phases' => [...],
+             'now' => ['ctl','atl','tsb'], 'nextRace' => [...|null], 'weekTss7' => float] */
+function atp_data(int $year): array {
+    $pdo = db();
+    $today = date('Y-m-d');
+    $yStart = $year . '-01-01';
+    $yEnd = $year . '-12-31';
+    $pm = pmc();                                   // réel jusqu'à aujourd'hui
+    $cur = $pm ? end($pm) : ['ctl' => 0.0, 'atl' => 0.0, 'tsb' => 0.0];
+    $ctl = (float)$cur['ctl']; $atl = (float)$cur['atl'];
+
+    /* TSS planifié par jour (toutes les séances planifiées de l'année — le réalisé est compté à part) */
+    $planByDay = [];
+    $st = $pdo->prepare('SELECT substr(date,1,10) d, SUM(COALESCE(tss,0)) t FROM planned_workouts WHERE substr(date,1,10) BETWEEN ? AND ? GROUP BY d');
+    $st->execute([$yStart, $yEnd]);
+    foreach ($st->fetchAll() as $r) $planByDay[$r['d']] = (float)$r['t'];
+
+    /* Courses de l'année (table races du calendrier) + séances cochées « course » */
+    $races = $pdo->query("SELECT date, name, priority FROM races WHERE substr(date,1,4) = '" . (int)$year . "' ORDER BY date")->fetchAll();
+    $st = $pdo->prepare("SELECT substr(date,1,10) d, name FROM planned_workouts WHERE is_race=1 AND substr(date,1,10) BETWEEN ? AND ? ORDER BY d");
+    $st->execute([$yStart, $yEnd]);
+    foreach ($st->fetchAll() as $r) $races[] = ['date' => $r['d'], 'name' => $r['name'], 'priority' => '-'];
+    usort($races, fn($a, $b) => strcmp((string)$a['date'], (string)$b['date']));
+
+    /* Phases de périodisation (V2) */
+    $phases = $pdo->query('SELECT * FROM atp_phases ORDER BY start_date')->fetchAll();
+
+    /* Projection jour par jour depuis l'état réel d'aujourd'hui jusqu'au 31/12 (V1) :
+       chaque séance planifiée « entraîne » le CTL/ATL projeté exactement comme un réel. */
+    $proj = [];
+    if ($year >= (int)date('Y')) {
+        $d = new DateTime($today);
+        $end = new DateTime($yEnd);
+        for ($d->modify('+1 day'); $d <= $end; $d->modify('+1 day')) {
+            $k = $d->format('Y-m-d');
+            $t = $planByDay[$k] ?? 0.0;
+            $ctl += ($t - $ctl) / 42;
+            $atl += ($t - $atl) / 7;
+            $proj[$k] = ['ctl' => $ctl, 'atl' => $atl, 'tsb' => round($ctl - $atl, 1)];
+        }
+    }
+
+    /* Grille hebdo : lunes de l'année (ISO) */
+    $weeks = [];
+    $w = new DateTime($yStart);
+    if ((int)$w->format('N') > 1) $w->modify('-' . ((int)$w->format('N') - 1) . ' days');
+    $prevCtl = null;
+    while ($w->format('Y') <= $year) {
+        $ws = $w->format('Y-m-d');
+        $we = (clone $w)->modify('+6 days')->format('Y-m-d');
+        if ($we < $yStart) { $w->modify('+7 days'); continue; }
+
+        $real = 0.0; $planned = 0.0;
+        for ($i = 0; $i < 7; $i++) {
+            $k = (clone $w)->modify("+$i days")->format('Y-m-d');
+            if (isset($pm[$k])) $real += (float)$pm[$k]['tss'];
+            $planned += $planByDay[$k] ?? 0.0;
+        }
+
+        /* CTL/ATL/TSB de FIN de semaine : réel si la semaine est passée, projeté sinon */
+        $refDay = min($we, $today);
+        if (isset($pm[$refDay])) { $c = (float)$pm[$refDay]['ctl']; $a = (float)$pm[$refDay]['atl']; $b = (float)$pm[$refDay]['tsb']; $isProj = false; }
+        elseif (isset($proj[$we])) { $c = $proj[$we]['ctl']; $a = $proj[$we]['atl']; $b = $proj[$we]['tsb']; $isProj = true; }
+        else { $c = $ctl; $a = $atl; $b = round($ctl - $atl, 1); $isProj = false; }
+        $ramp = $prevCtl !== null ? round($c - $prevCtl, 1) : null;
+        $prevCtl = $c;
+
+        /* Phase contenant le lundi de la semaine (V2) */
+        $phase = null;
+        foreach ($phases as $ph) {
+            if ($ws >= (string)$ph['start_date'] && $ws <= (string)$ph['end_date']) { $phase = $ph; break; }
+        }
+
+        /* Courses de la semaine */
+        $wkRaces = array_values(array_filter($races, fn($r) => (string)$r['date'] >= $ws && (string)$r['date'] <= $we));
+
+        $weeks[] = [
+            'ws' => $ws, 'we' => $we, 'isoweek' => (int)$w->format('W'),
+            'real' => round($real), 'planned' => round($planned),
+            'target' => $phase && (float)$phase['weekly_tss'] > 0 ? round((float)$phase['weekly_tss']) : null,
+            'phase' => $phase ? $phase['name'] : null,
+            'ctl' => round($c, 1), 'atl' => round($a, 1), 'tsb' => round($b, 1),
+            'ramp' => $ramp, 'proj' => $isProj,
+            'races' => $wkRaces,
+            'past' => $we <= $today, 'current' => $ws <= $today && $we >= $today,
+        ];
+        $w->modify('+7 days');
+    }
+
+    /* Série du graphique (jour) : réel solide + projection pointillée */
+    $chart = ['d' => [], 'ctlReal' => [], 'atlReal' => [], 'tsbReal' => [], 'ctlProj' => [], 'atlProj' => [], 'tsbProj' => []];
+    foreach ($pm as $k => $e) {
+        if ($k < $yStart || $k > $yEnd) continue;
+        $chart['d'][] = $k; $chart['ctlReal'][] = (float)$e['ctl']; $chart['atlReal'][] = (float)$e['atl']; $chart['tsbReal'][] = (float)$e['tsb'];
+        $chart['ctlProj'][] = null; $chart['atlProj'][] = null; $chart['tsbProj'][] = null;
+    }
+    if ($proj) {
+        /* raccord : la projection démarre de la dernière valeur réelle (aujourd'hui) —
+           la série projetée vaut null sur tout le passé, puis reprend à la date du jour */
+        $n = count($chart['d']);
+        if ($n) { $chart['ctlProj'][$n - 1] = (float)$cur['ctl']; $chart['atlProj'][$n - 1] = (float)$cur['atl']; $chart['tsbProj'][$n - 1] = (float)$cur['tsb']; }
+        foreach ($proj as $k => $e) {
+            if ($k <= $today) continue;
+            $chart['d'][] = $k; $chart['ctlProj'][] = (float)$e['ctl']; $chart['atlProj'][] = (float)$e['atl']; $chart['tsbProj'][] = (float)$e['tsb'];
+        }
+    }
+
+    /* Prochaine course + TSB projeté à J-7 (affûtage) */
+    $nextRace = null;
+    foreach ($races as $r) {
+        if ((string)$r['date'] >= $today) { $nextRace = $r; break; }
+    }
+    if ($nextRace) {
+        $days = (new DateTime($today))->diff(new DateTime((string)$nextRace['date']))->days;
+        $j7 = (new DateTime((string)$nextRace['date']))->modify('-7 days')->format('Y-m-d');
+        $nextRace['days'] = $days;
+        $nextRace['tsb_j7'] = isset($proj[$j7]) ? $proj[$j7]['tsb'] : (isset($pm[$j7]) ? (float)$pm[$j7]['tsb'] : null);
+    }
+
+    /* TSS planifié sur les 7 prochains jours */
+    $weekTss7 = 0.0;
+    for ($i = 0; $i < 7; $i++) {
+        $k = date('Y-m-d', strtotime("+$i days"));
+        $weekTss7 += $planByDay[$k] ?? 0.0;
+    }
+
+    return ['weeks' => $weeks, 'chart' => $chart, 'races' => $races, 'phases' => $phases,
+            'now' => ['ctl' => round($ctl, 1), 'atl' => round($atl, 1), 'tsb' => round($ctl - $atl, 1)],
+            'nextRace' => $nextRace, 'weekTss7' => round($weekTss7)];
 }
 
 

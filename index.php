@@ -357,6 +357,27 @@ if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     exit;
 }
 
+if ($p === 'atp' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    /* Plan annuel (ATP, V2) : phases de périodisation avec cible de TSS hebdo.
+       Formulaires standard POST + redirect (même pattern que le calendrier). */
+    if (!empty($_POST['phase_del'])) {
+        db()->prepare('DELETE FROM atp_phases WHERE id = ?')->execute([(int)$_POST['phase_del']]);
+    } else {
+        $phName = trim($_POST['name'] ?? '');
+        $phS = trim($_POST['start_date'] ?? '');
+        $phE = trim($_POST['end_date'] ?? '');
+        $phW = (float)($_POST['weekly_tss'] ?? 0);
+        if ($phName === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $phS) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $phE)) {
+            header('Location: ?p=atp&err=1'); exit;
+        }
+        $phId = (int)($_POST['id'] ?? 0);
+        if ($phId > 0) db()->prepare('UPDATE atp_phases SET name=?, start_date=?, end_date=?, weekly_tss=? WHERE id=?')->execute([$phName, $phS, $phE, $phW, $phId]);
+        else db()->prepare('INSERT INTO atp_phases (name, start_date, end_date, weekly_tss) VALUES (?,?,?,?)')->execute([$phName, $phS, $phE, $phW]);
+    }
+    header('Location: ?p=atp&saved=1');
+    exit;
+}
+
 /* ---------- Helpers d'affichage & Basecoat UI ---------- */
 function stat_card(string $label, string $value, string $sub = '', string $iconSvg = ''): void {
     echo '<div class="card p-3 md:p-4 transition-all hover:border-foreground/30 min-w-0">';
@@ -471,6 +492,7 @@ function head(string $title, string $active): void {
         'dashboard' => [t('Tableau de bord'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>'],
         'activities' => [t('Activités'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>'],
         'calendar' => [t('Calendrier'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>'],
+        'atp' => [t('Plan annuel'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>'],
         'records' => [t('Records'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>'],
         'power' => [t('Courbes de puissance'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>'],
         'workouts' => [t('Entraînements'), '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h.01M3 12h.01M3 17h.01"/><path d="M8 7h13M8 12h13M8 17h13"/></svg>'],
@@ -6408,6 +6430,185 @@ if ($p === 'wellness') {
 /* ========================================================
    CALENDRIER D'ENTRAÎNEMENT STYLE TRAININGPEAKS
    ======================================================== */
+if ($p === 'atp') {
+    /* ---------- Plan annuel (ATP, style TrainingPeaks) ----------
+       V0 : grille hebdo prévu vs réalisé ; V1 : projection CTL/ATL/TSB depuis les séances
+       planifiées + ramp rate ; V2 : phases de périodisation avec cible de TSS hebdo.
+       Tout est calculé à l'affichage (atp_data, lib.php) — rien à synchroniser. */
+    head(t('Plan annuel (ATP)'), 'atp');
+    $atpYear = (int)($_GET['y'] ?? date('Y'));
+    if ($atpYear < 2000 || $atpYear > (int)date('Y') + 2) $atpYear = (int)date('Y');
+    $A = atp_data($atpYear);
+    $nextRace = $A['nextRace'];
+    $tsbCls = function (float $t): string {
+        if ($t >= 5) return 'text-emerald-600 dark:text-emerald-400';
+        if ($t >= -10) return '';
+        if ($t >= -25) return 'text-amber-600 dark:text-amber-400';
+        return 'text-red-600 dark:text-red-400';
+    };
+    $rampCls = function (?float $r): string {
+        if ($r === null) return 'text-muted-foreground';
+        if ($r > 8) return 'text-red-600 dark:text-red-400 font-semibold';
+        if ($r > 4) return 'text-amber-600 dark:text-amber-400';
+        return 'text-muted-foreground';
+    };
+    $ecCls = function (?float $e): string {
+        if ($e === null) return 'text-muted-foreground';
+        $a = abs($e);
+        if ($a <= 5) return 'text-emerald-600 dark:text-emerald-400';
+        if ($a <= 15) return 'text-amber-600 dark:text-amber-400';
+        return 'text-red-600 dark:text-red-400';
+    };
+?>
+    <div class="space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h1 class="text-2xl font-bold tracking-tight">Plan annuel (ATP)</h1>
+          <p class="text-sm text-muted-foreground">Charge planifiée vs réalisée par semaine, projection de forme et périodisation</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <a class="btn" data-variant="outline" data-size="sm" href="?p=atp&y=<?= $atpYear - 1 ?>" aria-label="Année précédente">←</a>
+          <span class="text-lg font-semibold tabular-nums px-1"><?= $atpYear ?></span>
+          <a class="btn" data-variant="outline" data-size="sm" href="?p=atp&y=<?= $atpYear + 1 ?>" aria-label="Année suivante">→</a>
+          <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar"><?= ico('calendar') ?> Calendrier</a>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <?php
+        stat_card('CTL (forme)', n($A['now']['ctl'], 1), 'fitness actuelle');
+        stat_card('TSB (fraîcheur)', n($A['now']['tsb'], 1), $A['now']['tsb'] >= 5 ? 'frais' : ($A['now']['tsb'] >= -10 ? 'neutre' : ($A['now']['tsb'] >= -25 ? 'fatigué' : 'épuisé')));
+        stat_card('TSS prévu 7 j', n($A['weekTss7']), 'séances planifiées à venir');
+        stat_card('Prochaine course', $nextRace ? date('d/m/y', strtotime((string)$nextRace['date'])) : '–',
+            $nextRace ? h((string)$nextRace['name']) . ' · J+' . (int)$nextRace['days'] . ($nextRace['tsb_j7'] !== null ? ' · TSB J-7 : ' . n((float)$nextRace['tsb_j7'], 1) : '') : 'aucune course planifiée');
+        ?>
+      </div>
+
+      <div class="card">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Forme réelle & projetée <?= $atpYear ?></h3>
+          <p class="text-xs text-muted-foreground">Trait plein = réalisé · pointillé = projection depuis tes séances planifiées (mêmes constantes que le PMC : CTL /42 j, ATL /7 j) — déplace ou ajoute des séances au calendrier pour voir la projection bouger</p>
+        </header>
+        <section class="p-4"><div style="height:320px"><canvas id="atpChart"></canvas></div></section>
+      </div>
+
+      <div class="card">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Grille hebdomadaire <?= $atpYear ?></h3>
+          <p class="text-xs text-muted-foreground">Écart = réalisé vs prévu (semaines passées) ou prévu vs cible (semaines à venir) · Rampe = variation hebdomadaire du CTL — au-delà de +5/sem la progression est difficile à tenir, au-delà de +8 le risque de surmenage grimpe</p>
+        </header>
+        <section class="p-0 overflow-x-auto">
+          <table class="w-full text-sm tabular-nums min-w-[880px]">
+            <thead>
+              <tr class="text-[11px] uppercase tracking-wider text-muted-foreground border-b">
+                <th class="text-left font-medium px-3 py-2">Semaine</th>
+                <th class="text-left font-medium px-3 py-2">Phase</th>
+                <th class="text-right font-medium px-3 py-2">Cible</th>
+                <th class="text-right font-medium px-3 py-2">Prévu</th>
+                <th class="text-right font-medium px-3 py-2">Réalisé</th>
+                <th class="text-right font-medium px-3 py-2">Écart</th>
+                <th class="text-right font-medium px-3 py-2">CTL</th>
+                <th class="text-right font-medium px-3 py-2">TSB</th>
+                <th class="text-right font-medium px-3 py-2">Rampe</th>
+                <th class="text-left font-medium px-3 py-2">Courses</th>
+              </tr>
+            </thead>
+            <tbody>
+            <?php foreach ($A['weeks'] as $wk):
+                $ec = null;
+                if ($wk['past'] || $wk['current']) { if ($wk['planned'] > 0) $ec = ($wk['real'] - $wk['planned']) / $wk['planned'] * 100; }
+                elseif ($wk['target']) { $ec = ($wk['planned'] - $wk['target']) / $wk['target'] * 100; }
+            ?>
+              <tr class="border-b last:border-0 <?= $wk['current'] ? 'bg-primary/5' : '' ?>">
+                <td class="px-3 py-1.5 whitespace-nowrap">
+                  <span class="font-medium">S<?= str_pad((string)$wk['isoweek'], 2, '0', STR_PAD_LEFT) ?></span>
+                  <span class="text-[11px] text-muted-foreground ml-1"><?= date('d/m', strtotime($wk['ws'])) ?>–<?= date('d/m', strtotime($wk['we'])) ?></span>
+                </td>
+                <td class="px-3 py-1.5 whitespace-nowrap"><?= $wk['phase'] ? '<span class="badge text-[10px]" data-variant="outline">' . h($wk['phase']) . '</span>' : '<span class="text-muted-foreground/50">—</span>' ?></td>
+                <td class="px-3 py-1.5 text-right"><?= $wk['target'] !== null ? n($wk['target']) : '—' ?></td>
+                <td class="px-3 py-1.5 text-right font-medium"><?= $wk['planned'] > 0 ? n($wk['planned']) : '—' ?></td>
+                <td class="px-3 py-1.5 text-right font-medium"><?= ($wk['past'] || $wk['current']) ? n($wk['real']) : '—' ?></td>
+                <td class="px-3 py-1.5 text-right <?= $ecCls($ec) ?>"><?= $ec !== null ? ($ec > 0 ? '+' : '') . n($ec) . ' %' : '—' ?></td>
+                <td class="px-3 py-1.5 text-right <?= $wk['proj'] ? 'italic text-muted-foreground' : '' ?>"><?= n($wk['ctl'], 1) ?></td>
+                <td class="px-3 py-1.5 text-right font-medium <?= $tsbCls((float)$wk['tsb']) ?>"><?= n($wk['tsb'], 1) ?></td>
+                <td class="px-3 py-1.5 text-right <?= $rampCls($wk['ramp'] !== null ? (float)$wk['ramp'] : null) ?>"><?= $wk['ramp'] !== null ? ($wk['ramp'] > 0 ? '+' : '') . n($wk['ramp'], 1) : '—' ?></td>
+                <td class="px-3 py-1.5 whitespace-nowrap">
+                  <?php foreach ($wk['races'] as $rc): ?>
+                    <span class="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 dark:text-red-400" title="Course priorité <?= h((string)$rc['priority']) ?>"><?= ico('flag', 'size-3') ?> <?= h((string)$rc['name']) ?></span>
+                  <?php endforeach; ?>
+                  <?php if (!$wk['races']): ?><span class="text-muted-foreground/50">—</span><?php endif; ?>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+            </tbody>
+          </table>
+        </section>
+      </div>
+
+      <div class="card">
+        <header class="p-4 border-b">
+          <h3 class="text-base font-semibold">Phases de périodisation</h3>
+          <p class="text-xs text-muted-foreground">Découpe l'année en blocs avec une cible de charge hebdo (ex. Base 6 sem à 400 TSS, Développement 8 sem à 500, Affûtage 2 sem à 250) — la cible s'affiche dans la grille et sert de repère au plan</p>
+        </header>
+        <section class="p-4 space-y-2">
+          <?php if (empty($A['phases'])): ?><p class="text-sm text-muted-foreground">Aucune phase pour l'instant — ajoute ta première ci-dessous, ou planifie simplement tes semaines au calendrier : la projection fonctionne déjà.</p><?php endif; ?>
+          <?php foreach ($A['phases'] as $ph): ?>
+          <form method="post" action="?p=atp" class="flex flex-wrap items-center gap-2 rounded-lg border p-2">
+            <input type="hidden" name="id" value="<?= (int)$ph['id'] ?>">
+            <input class="input text-sm w-44" name="name" value="<?= h((string)$ph['name']) ?>" placeholder="Nom de la phase" aria-label="Nom de la phase">
+            <input class="input text-sm" type="date" name="start_date" value="<?= h((string)$ph['start_date']) ?>" aria-label="Début">
+            <span class="text-muted-foreground text-sm">→</span>
+            <input class="input text-sm" type="date" name="end_date" value="<?= h((string)$ph['end_date']) ?>" aria-label="Fin">
+            <label class="text-xs text-muted-foreground">Cible TSS/sem</label>
+            <input class="input text-sm w-20" type="number" name="weekly_tss" value="<?= n((float)$ph['weekly_tss']) ?>" step="10" min="0" aria-label="Cible TSS par semaine">
+            <button class="btn" data-size="sm">Enregistrer</button>
+            <button class="btn" data-size="sm" data-variant="ghost" name="phase_del" value="<?= (int)$ph['id'] ?>" onclick="return confirm('Supprimer cette phase ?')"><?= ico('trash', 'size-4') ?></button>
+          </form>
+          <?php endforeach; ?>
+          <form method="post" action="?p=atp" class="flex flex-wrap items-center gap-2 rounded-lg border border-dashed p-2">
+            <input class="input text-sm w-44" name="name" placeholder="Nouvelle phase (ex. Base)" aria-label="Nom de la nouvelle phase">
+            <input class="input text-sm" type="date" name="start_date" aria-label="Début">
+            <span class="text-muted-foreground text-sm">→</span>
+            <input class="input text-sm" type="date" name="end_date" aria-label="Fin">
+            <label class="text-xs text-muted-foreground">Cible TSS/sem</label>
+            <input class="input text-sm w-20" type="number" name="weekly_tss" placeholder="400" step="10" min="0" aria-label="Cible TSS par semaine">
+            <button class="btn" data-size="sm">Ajouter</button>
+          </form>
+        </section>
+      </div>
+
+      <script>
+      (function () {
+        var D = <?= json_encode($A['chart']) ?>;
+        if (!window.Chart || !D.d || !D.d.length) return;
+        var fmtTick = function (v) { var l = this.getLabelForValue(v); return l ? String(l).slice(5) : ''; };
+        var ds = function (label, data, color, dashed) {
+          return { label: label, data: data, borderColor: color, backgroundColor: color,
+                   borderWidth: dashed ? 2 : 1.6, borderDash: dashed ? [6, 4] : undefined,
+                   pointRadius: 0, pointHitRadius: 8, tension: .3, spanGaps: true };
+        };
+        new Chart(document.getElementById('atpChart'), {
+          type: 'line',
+          data: { labels: D.d, datasets: [
+            ds('CTL réel', D.ctlReal, '#0ea5e9', false),
+            ds('ATL réel', D.atlReal, '#f59e0b', false),
+            ds('TSB réel', D.tsbReal, '#10b981', false),
+            ds('CTL projeté', D.ctlProj, '#0ea5e9', true),
+            ds('ATL projeté', D.atlProj, '#f59e0b', true),
+            ds('TSB projeté', D.tsbProj, '#10b981', true)
+          ]},
+          options: { responsive: true, maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: { legend: { labels: { boxWidth: 12 } } },
+            scales: { x: { ticks: { maxTicksLimit: 12, callback: fmtTick }, grid: { display: false } } }
+          }
+        });
+      })();
+      </script>
+    </div>
+    <?php foot(); exit;
+}
+
 if ($p === 'calendar') {
     head(t('Calendrier d’entraînement'), 'calendar');
 
