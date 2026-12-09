@@ -6459,6 +6459,45 @@ if ($p === 'atp') {
         if ($a <= 15) return 'text-amber-600 dark:text-amber-400';
         return 'text-red-600 dark:text-red-400';
     };
+    /* Palette de phases inspirée de TrainingPeaks : Prépa bleu-gris, Base bleu,
+       Build/Développement vert, Peak/Affûtage jaune, Course rouge, Transition gris.
+       Détection par mots-clés dans le nom de la phase (l'utilisateur nomme librement). */
+    $phaseColor = function (string $name): string {
+        $n = mb_strtolower($name);
+        if (preg_match('/transition|r[ée]cup|off|repos|hiver/', $n)) return '#94a3b8';
+        if (preg_match('/pr[ée]pa/', $n)) return '#64748b';
+        if (preg_match('/aff[ûu]t|peak|sp[ée]cifique|pole|fin/', $n)) return '#f59e0b';
+        if (preg_match('/course|race|comp[ée]tition/', $n)) return '#ef4444';
+        if (preg_match('/build|d[ée]velopp|construction|progress|intens/', $n)) return '#10b981';
+        if (preg_match('/base|fond|endurance/', $n)) return '#0ea5e9';
+        return '#6366f1';
+    };
+    /* Phase contenant le lundi de la semaine + n° de semaine dans la phase (ex. « 2/4 ») */
+    $phaseOf = function (string $ws) use ($A): ?array {
+        foreach ($A['phases'] as $ph) {
+            $s = substr((string)$ph['start_date'], 0, 10);
+            $e = substr((string)$ph['end_date'], 0, 10);
+            if ($ws >= $s && $ws <= $e) {
+                $sd = new DateTime($s);
+                $total = max(1, (int)ceil($sd->diff(new DateTime($e))->days / 7));
+                $num = (int)floor($sd->diff(new DateTime($ws))->days / 7) + 1;
+                return ['name' => (string)$ph['name'], 'num' => $num, 'total' => $total];
+            }
+        }
+        return null;
+    };
+    /* Prochaine course à partir du lundi de la semaine (compte à rebours style TP) */
+    $nextRaceFor = function (string $ws) use ($A): ?array {
+        foreach ($A['races'] as $rc) if ((string)$rc['date'] >= $ws) return $rc;
+        return null;
+    };
+    $yStart = $atpYear . '-01-01';
+    $yDays = (new DateTime($yStart))->diff(new DateTime(($atpYear + 1) . '-01-01'))->days;
+    $sumPlan = 0.0; $sumReal = 0.0;
+    foreach ($A['weeks'] as $wk) {
+        $sumPlan += (float)$wk['planned'];
+        if ($wk['past'] || $wk['current']) $sumReal += (float)$wk['real'];
+    }
 ?>
     <div class="space-y-6">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -6485,6 +6524,54 @@ if ($p === 'atp') {
       </div>
 
       <div class="card">
+        <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-semibold">Vue annuelle <?= $atpYear ?></h3>
+            <p class="text-xs text-muted-foreground">Bandeau de périodisation — chaque bloc est une phase définie en bas de page (couleur selon le type : base, développement, affûtage…)</p>
+          </div>
+          <div class="flex items-center gap-4 text-xs text-muted-foreground">
+            <span>Prévu <b class="text-foreground tabular-nums"><?= n($sumPlan) ?></b> TSS</span>
+            <span>Réalisé <b class="text-foreground tabular-nums"><?= n($sumReal) ?></b> TSS</span>
+          </div>
+        </header>
+        <section class="p-4">
+          <?php if (empty($A['phases'])): ?><p class="text-sm text-muted-foreground mb-2">Aucune phase — définis tes blocs en bas de page pour colorer l'année.</p><?php endif; ?>
+          <div class="relative h-8 rounded-md overflow-hidden border bg-muted/40">
+          <?php
+          $legend = [];
+          $yEnd = $atpYear . '-12-31';
+          foreach ($A['phases'] as $ph):
+              $ps = max(substr((string)$ph['start_date'], 0, 10), $yStart);
+              $pe = min(substr((string)$ph['end_date'], 0, 10), $yEnd);
+              if ($pe < $yStart || $ps > $yEnd) continue;
+              $left = (new DateTime($yStart))->diff(new DateTime($ps))->days / $yDays * 100;
+              $width = ((new DateTime($ps))->diff(new DateTime($pe))->days + 1) / $yDays * 100;
+              $pc = $phaseColor((string)$ph['name']);
+              $legend[(string)$ph['name']] = $pc;
+          ?>
+          <div class="absolute inset-y-0 flex items-center overflow-hidden" style="left:<?= $left ?>%;width:<?= $width ?>%;background:<?= $pc ?>e6" title="<?= h((string)$ph['name']) ?> : <?= date('d/m', strtotime($ps)) ?> → <?= date('d/m', strtotime($pe)) ?> · <?= n((float)$ph['weekly_tss']) ?> TSS/sem">
+            <span class="px-1.5 text-[10px] font-semibold text-white truncate"><?= h((string)$ph['name']) ?></span>
+          </div>
+          <?php endforeach; ?>
+          <?php for ($m = 1; $m < 12; $m++):
+              $mx = (new DateTime($yStart))->diff(new DateTime($atpYear . '-' . str_pad((string)($m + 1), 2, '0', STR_PAD_LEFT) . '-01'))->days / $yDays * 100; ?>
+          <div class="absolute inset-y-0 w-px bg-background/60" style="left:<?= $mx ?>%"></div>
+          <?php endfor; ?>
+          </div>
+          <div class="mt-1 flex text-[10px] text-muted-foreground tabular-nums">
+            <?php foreach (['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Aoû', 'Sep', 'Oct', 'Nov', 'Déc'] as $ml): ?><span class="flex-1 text-center"><?= $ml ?></span><?php endforeach; ?>
+          </div>
+          <?php if ($legend): ?>
+          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+            <?php foreach ($legend as $ln => $lc): ?>
+              <span class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"><span class="inline-block size-2.5 rounded-sm" style="background:<?= $lc ?>"></span><?= h((string)$ln) ?></span>
+            <?php endforeach; ?>
+          </div>
+          <?php endif; ?>
+        </section>
+      </div>
+
+      <div class="card">
         <header class="p-4 border-b">
           <h3 class="text-base font-semibold">Forme réelle & projetée <?= $atpYear ?></h3>
           <p class="text-xs text-muted-foreground">Trait plein = réalisé · pointillé = projection depuis tes séances planifiées (mêmes constantes que le PMC : CTL /42 j, ATL /7 j) — déplace ou ajoute des séances au calendrier pour voir la projection bouger</p>
@@ -6498,19 +6585,21 @@ if ($p === 'atp') {
           <p class="text-xs text-muted-foreground">Écart = réalisé vs prévu (semaines passées) ou prévu vs cible (semaines à venir) · Rampe = variation hebdomadaire du CTL — au-delà de +5/sem la progression est difficile à tenir, au-delà de +8 le risque de surmenage grimpe</p>
         </header>
         <section class="p-0 overflow-x-auto">
-          <table class="w-full text-sm tabular-nums min-w-[880px]">
+          <table class="w-full text-sm tabular-nums min-w-[1080px]">
             <thead>
               <tr class="text-[11px] uppercase tracking-wider text-muted-foreground border-b">
                 <th class="text-left font-medium px-3 py-2">Semaine</th>
-                <th class="text-left font-medium px-3 py-2">Phase</th>
+                <th class="text-left font-medium px-3 py-2">Période</th>
+                <th class="text-right font-medium px-3 py-2">Avant course</th>
+                <th class="text-left font-medium px-3 py-2">Course</th>
                 <th class="text-right font-medium px-3 py-2">Cible</th>
                 <th class="text-right font-medium px-3 py-2">Prévu</th>
                 <th class="text-right font-medium px-3 py-2">Réalisé</th>
                 <th class="text-right font-medium px-3 py-2">Écart</th>
                 <th class="text-right font-medium px-3 py-2">CTL</th>
+                <th class="text-right font-medium px-3 py-2">ATL</th>
                 <th class="text-right font-medium px-3 py-2">TSB</th>
                 <th class="text-right font-medium px-3 py-2">Rampe</th>
-                <th class="text-left font-medium px-3 py-2">Courses</th>
               </tr>
             </thead>
             <tbody>
@@ -6524,20 +6613,18 @@ if ($p === 'atp') {
                   <span class="font-medium">S<?= str_pad((string)$wk['isoweek'], 2, '0', STR_PAD_LEFT) ?></span>
                   <span class="text-[11px] text-muted-foreground ml-1"><?= date('d/m', strtotime($wk['ws'])) ?>–<?= date('d/m', strtotime($wk['we'])) ?></span>
                 </td>
-                <td class="px-3 py-1.5 whitespace-nowrap"><?= $wk['phase'] ? '<span class="badge text-[10px]" data-variant="outline">' . h($wk['phase']) . '</span>' : '<span class="text-muted-foreground/50">—</span>' ?></td>
+                <?php $pw = $phaseOf($wk['ws']); $nr = $nextRaceFor($wk['ws']); $pc2 = $pw ? $phaseColor($pw['name']) : null; ?>
+                <td class="px-3 py-1.5 whitespace-nowrap"><?php if ($pw): ?><span class="badge text-[10px] font-semibold" style="background:<?= $pc2 ?>22;color:<?= $pc2 ?>;border:1px solid <?= $pc2 ?>55" title="Semaine <?= $pw['num'] ?> sur <?= $pw['total'] ?>"><?= h($pw['name']) ?> <span class="font-normal opacity-75"><?= $pw['num'] ?>/<?= $pw['total'] ?></span></span><?php else: ?><span class="text-muted-foreground/50">—</span><?php endif; ?></td>
+                <td class="px-3 py-1.5 text-right whitespace-nowrap"><?php if ($nr): $wa = (int)floor((strtotime((string)$nr['date']) - strtotime($wk['ws'])) / 86400 / 7); ?><span class="<?= $wa <= 8 ? 'font-semibold text-red-600 dark:text-red-400' : 'text-muted-foreground' ?>"><?= $wa <= 0 ? 'sem. J' : $wa . ' sem' ?></span><?php else: ?><span class="text-muted-foreground/50">—</span><?php endif; ?></td>
+                <td class="px-3 py-1.5 whitespace-nowrap"><?php if ($nr): $pr = (string)($nr['priority'] ?? '-'); ?><span class="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 dark:text-red-400"><?= ico('flag', 'size-3') ?> <?= h((string)$nr['name']) ?></span><span class="badge text-[9px] ml-1 <?= $pr === 'A' ? 'bg-red-500/15 text-red-600 dark:text-red-400' : ($pr === 'B' ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-muted text-muted-foreground') ?>"><?= h($pr) ?></span><?php else: ?><span class="text-muted-foreground/50">—</span><?php endif; ?></td>
                 <td class="px-3 py-1.5 text-right"><?= $wk['target'] !== null ? n($wk['target']) : '—' ?></td>
                 <td class="px-3 py-1.5 text-right font-medium"><?= $wk['planned'] > 0 ? n($wk['planned']) : '—' ?></td>
                 <td class="px-3 py-1.5 text-right font-medium"><?= ($wk['past'] || $wk['current']) ? n($wk['real']) : '—' ?></td>
                 <td class="px-3 py-1.5 text-right <?= $ecCls($ec) ?>"><?= $ec !== null ? ($ec > 0 ? '+' : '') . n($ec) . ' %' : '—' ?></td>
                 <td class="px-3 py-1.5 text-right <?= $wk['proj'] ? 'italic text-muted-foreground' : '' ?>"><?= n($wk['ctl'], 1) ?></td>
+                <td class="px-3 py-1.5 text-right text-muted-foreground <?= $wk['proj'] ? 'italic' : '' ?>"><?= n($wk['atl'], 1) ?></td>
                 <td class="px-3 py-1.5 text-right font-medium <?= $tsbCls((float)$wk['tsb']) ?>"><?= n($wk['tsb'], 1) ?></td>
                 <td class="px-3 py-1.5 text-right <?= $rampCls($wk['ramp'] !== null ? (float)$wk['ramp'] : null) ?>"><?= $wk['ramp'] !== null ? ($wk['ramp'] > 0 ? '+' : '') . n($wk['ramp'], 1) : '—' ?></td>
-                <td class="px-3 py-1.5 whitespace-nowrap">
-                  <?php foreach ($wk['races'] as $rc): ?>
-                    <span class="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 dark:text-red-400" title="Course priorité <?= h((string)$rc['priority']) ?>"><?= ico('flag', 'size-3') ?> <?= h((string)$rc['name']) ?></span>
-                  <?php endforeach; ?>
-                  <?php if (!$wk['races']): ?><span class="text-muted-foreground/50">—</span><?php endif; ?>
-                </td>
               </tr>
             <?php endforeach; ?>
             </tbody>
