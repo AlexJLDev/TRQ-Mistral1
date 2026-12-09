@@ -360,6 +360,22 @@ if ($p === 'calendar' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 if ($p === 'atp' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     /* Plan annuel (ATP, V2) : phases de périodisation avec cible de TSS hebdo.
        Formulaires standard POST + redirect (même pattern que le calendrier). */
+    if (!empty($_POST['atp_generate'])) {
+        /* Génération automatique : insère les phases suggérées par atp_suggestion()
+           (séquence Prépa → Base → Développement → Affûtage → Course depuis la
+           prochaine course priorité A, TSS/sem déduits de la charge réelle). */
+        $atpYear = (int)($_POST['y'] ?? $_GET['y'] ?? date('Y'));
+        if ($atpYear < 2000 || $atpYear > (int)date('Y') + 2) $atpYear = (int)date('Y');
+        $sug = atp_suggestion($atpYear);
+        if ($sug) {
+            $ins = db()->prepare('INSERT INTO atp_phases (name, start_date, end_date, weekly_tss) VALUES (?,?,?,?)');
+            foreach ($sug['blocks'] as $b) $ins->execute([$b['name'], $b['start'], $b['end'], $b['weekly_tss']]);
+            header('Location: ?p=atp&y=' . $atpYear . '&generated=' . count($sug['blocks']));
+        } else {
+            header('Location: ?p=atp&y=' . $atpYear . '&nogen=1');
+        }
+        exit;
+    }
     if (!empty($_POST['phase_del'])) {
         db()->prepare('DELETE FROM atp_phases WHERE id = ?')->execute([(int)$_POST['phase_del']]);
     } else {
@@ -6472,17 +6488,19 @@ if ($p === 'atp') {
         if (preg_match('/base|fond|endurance/', $n)) return '#0ea5e9';
         return '#6366f1';
     };
-    /* Phase contenant le lundi de la semaine + n° de semaine dans la phase (ex. « 2/4 ») */
+    /* Phase de la semaine (atp_phases OU calendrier) + n° de semaine dans la phase.
+       On lit la grille $A['weeks'] (qui fusionne déjà les deux sources) et on compte
+       les semaines consécutives de même nom pour obtenir « 2/4 ». */
     $phaseOf = function (string $ws) use ($A): ?array {
-        foreach ($A['phases'] as $ph) {
-            $s = substr((string)$ph['start_date'], 0, 10);
-            $e = substr((string)$ph['end_date'], 0, 10);
-            if ($ws >= $s && $ws <= $e) {
-                $sd = new DateTime($s);
-                $total = max(1, (int)ceil($sd->diff(new DateTime($e))->days / 7));
-                $num = (int)floor($sd->diff(new DateTime($ws))->days / 7) + 1;
-                return ['name' => (string)$ph['name'], 'num' => $num, 'total' => $total];
-            }
+        $nbW = count($A['weeks']);
+        foreach ($A['weeks'] as $i => $wk) {
+            if ($wk['ws'] !== $ws) continue;
+            if (empty($wk['phase'])) return null;
+            $b = 0;
+            for ($j = $i; $j > 0 && ($A['weeks'][$j - 1]['phase'] ?? null) === $wk['phase']; $j--) $b++;
+            $a = 0;
+            for ($j = $i + 1; $j < $nbW && ($A['weeks'][$j]['phase'] ?? null) === $wk['phase']; $j++) $a++;
+            return ['name' => (string)$wk['phase'], 'num' => $b + 1, 'total' => $b + 1 + $a, 'src' => $wk['phaseSrc'] ?? null];
         }
         return null;
     };
@@ -6512,6 +6530,12 @@ if ($p === 'atp') {
           <a class="btn" data-variant="outline" data-size="sm" href="?p=calendar"><?= ico('calendar') ?> Calendrier</a>
         </div>
       </div>
+
+      <?php if (isset($_GET['generated'])): ?>
+      <div class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-400"><?= (int)$_GET['generated'] ?> phases générées depuis ta prochaine course — ajuste les cibles si besoin dans « Phases de périodisation ».</div>
+      <?php elseif (!empty($_GET['nogen'])): ?>
+      <div class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">Aucune course à venir dans le calendrier — ajoute d'abord une course (table « races » ou séance cochée « course ») pour générer un plan.</div>
+      <?php endif; ?>
 
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <?php
@@ -6614,7 +6638,7 @@ if ($p === 'atp') {
                   <span class="text-[11px] text-muted-foreground ml-1"><?= date('d/m', strtotime($wk['ws'])) ?>–<?= date('d/m', strtotime($wk['we'])) ?></span>
                 </td>
                 <?php $pw = $phaseOf($wk['ws']); $nr = $nextRaceFor($wk['ws']); $pc2 = $pw ? $phaseColor($pw['name']) : null; ?>
-                <td class="px-3 py-1.5 whitespace-nowrap"><?php if ($pw): ?><span class="badge text-[10px] font-semibold" style="background:<?= $pc2 ?>22;color:<?= $pc2 ?>;border:1px solid <?= $pc2 ?>55" title="Semaine <?= $pw['num'] ?> sur <?= $pw['total'] ?>"><?= h($pw['name']) ?> <span class="font-normal opacity-75"><?= $pw['num'] ?>/<?= $pw['total'] ?></span></span><?php else: ?><span class="text-muted-foreground/50">—</span><?php endif; ?></td>
+                <td class="px-3 py-1.5 whitespace-nowrap"><?php if ($pw): ?><?php if (($pw['src'] ?? '') === 'calendar'): ?><span class="badge text-[10px] font-semibold" data-variant="outline" title="Phase saisie dans le calendrier (pas de cible TSS)"><?= h($pw['name']) ?> <span class="font-normal opacity-75"><?= $pw['num'] ?>/<?= $pw['total'] ?></span></span><?php else: ?><span class="badge text-[10px] font-semibold" style="background:<?= $pc2 ?>22;color:<?= $pc2 ?>;border:1px solid <?= $pc2 ?>55" title="Semaine <?= $pw['num'] ?> sur <?= $pw['total'] ?>"><?= h($pw['name']) ?> <span class="font-normal opacity-75"><?= $pw['num'] ?>/<?= $pw['total'] ?></span></span><?php endif; ?><?php else: ?><span class="text-muted-foreground/50">—</span><?php endif; ?></td>
                 <td class="px-3 py-1.5 text-right whitespace-nowrap"><?php if ($nr): $wa = (int)floor((strtotime((string)$nr['date']) - strtotime($wk['ws'])) / 86400 / 7); ?><span class="<?= $wa <= 8 ? 'font-semibold text-red-600 dark:text-red-400' : 'text-muted-foreground' ?>"><?= $wa <= 0 ? 'sem. J' : $wa . ' sem' ?></span><?php else: ?><span class="text-muted-foreground/50">—</span><?php endif; ?></td>
                 <td class="px-3 py-1.5 whitespace-nowrap"><?php if ($nr): $pr = (string)($nr['priority'] ?? '-'); ?><span class="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 dark:text-red-400"><?= ico('flag', 'size-3') ?> <?= h((string)$nr['name']) ?></span><span class="badge text-[9px] ml-1 <?= $pr === 'A' ? 'bg-red-500/15 text-red-600 dark:text-red-400' : ($pr === 'B' ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-muted text-muted-foreground') ?>"><?= h($pr) ?></span><?php else: ?><span class="text-muted-foreground/50">—</span><?php endif; ?></td>
                 <td class="px-3 py-1.5 text-right"><?= $wk['target'] !== null ? n($wk['target']) : '—' ?></td>
@@ -6633,12 +6657,43 @@ if ($p === 'atp') {
       </div>
 
       <div class="card">
-        <header class="p-4 border-b">
-          <h3 class="text-base font-semibold">Phases de périodisation</h3>
-          <p class="text-xs text-muted-foreground">Découpe l'année en blocs avec une cible de charge hebdo (ex. Base 6 sem à 400 TSS, Développement 8 sem à 500, Affûtage 2 sem à 250) — la cible s'affiche dans la grille et sert de repère au plan</p>
+        <header class="p-4 border-b flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 class="text-base font-semibold">Phases de périodisation</h3>
+            <p class="text-xs text-muted-foreground">Découpe l'année en blocs avec une cible de charge hebdo (ex. Base 6 sem à 400 TSS, Développement 8 sem à 500, Affûtage 2 sem à 250) — la cible s'affiche dans la grille et sert de repère au plan</p>
+          </div>
+          <a class="btn shrink-0" data-variant="outline" data-size="sm" href="?p=atp&y=<?= $atpYear ?>&suggest=1">✨ Générer depuis ma prochaine course</a>
         </header>
         <section class="p-4 space-y-2">
-          <?php if (empty($A['phases'])): ?><p class="text-sm text-muted-foreground">Aucune phase pour l'instant — ajoute ta première ci-dessous, ou planifie simplement tes semaines au calendrier : la projection fonctionne déjà.</p><?php endif; ?>
+          <?php if (!empty($_GET['suggest'])): $sug = atp_suggestion($atpYear); ?>
+            <?php if ($sug): ?>
+            <div class="rounded-lg border bg-muted/30 p-3 space-y-2">
+              <p class="text-sm">Plan suggéré pour <b><?= h($sug['race']['name']) ?></b> (<?= date('d/m/y', strtotime($sug['race']['date'])) ?>, priorité <?= h($sug['race']['priority']) ?><?= $sug['race']['distance'] > 0 ? ' · ' . n($sug['race']['distance']) . ' km' : '' ?>) — charge de référence : <b class="tabular-nums"><?= $sug['base'] ?> TSS/sem</b> (moyenne réelle des 4 dernières semaines, modulée par phase)</p>
+              <table class="w-full text-sm tabular-nums">
+                <thead><tr class="text-[11px] uppercase tracking-wider text-muted-foreground border-b"><th class="text-left py-1 font-medium">Phase</th><th class="text-left py-1 font-medium">Dates</th><th class="text-left py-1 font-medium">Durée</th><th class="text-right py-1 font-medium">TSS/sem</th></tr></thead>
+                <tbody>
+                <?php foreach ($sug['blocks'] as $b): $nbD = (new DateTime($b['start']))->diff(new DateTime($b['end']))->days + 1; $nbW = (int)ceil($nbD / 7); ?>
+                  <tr class="border-b last:border-0">
+                    <td class="py-1 font-medium"><?= h($b['name']) ?></td>
+                    <td class="py-1 text-muted-foreground"><?= date('d/m', strtotime($b['start'])) ?> → <?= date('d/m', strtotime($b['end'])) ?></td>
+                    <td class="py-1 text-muted-foreground"><?= $nbW ?> sem</td>
+                    <td class="py-1 text-right font-medium"><?= $b['weekly_tss'] ?></td>
+                  </tr>
+                <?php endforeach; ?>
+                </tbody>
+              </table>
+              <form method="post" action="?p=atp" class="flex flex-wrap items-center gap-2">
+                <input type="hidden" name="atp_generate" value="1">
+                <input type="hidden" name="y" value="<?= $atpYear ?>">
+                <button class="btn" data-size="sm">Appliquer ce plan (<?= count($sug['blocks']) ?> phases)</button>
+                <a class="btn" data-variant="ghost" data-size="sm" href="?p=atp&y=<?= $atpYear ?>">Annuler</a>
+              </form>
+            </div>
+            <?php else: ?>
+            <div class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">Aucune course à venir dans le calendrier — ajoute une course (table « races » ou séance cochée « course ») puis relance la génération.</div>
+            <?php endif; ?>
+          <?php endif; ?>
+          <?php if (empty($A['phases'])): ?><p class="text-sm text-muted-foreground">Aucune phase pour l'instant — ajoute ta première ci-dessous, génère un plan depuis ta prochaine course, ou planifie simplement tes semaines au calendrier : la projection fonctionne déjà.</p><?php endif; ?>
           <?php foreach ($A['phases'] as $ph): ?>
           <form method="post" action="?p=atp" class="flex flex-wrap items-center gap-2 rounded-lg border p-2">
             <input type="hidden" name="id" value="<?= (int)$ph['id'] ?>">

@@ -1482,18 +1482,23 @@ function atp_data(int $year): array {
     $st->execute([$yStart, $yEnd]);
     foreach ($st->fetchAll() as $r) $planByDay[$r['d']] = (float)$r['t'];
 
-    /* Courses de l'année (table races du calendrier) + séances cochées « course » */
-    $races = $pdo->query("SELECT date, name, priority FROM races WHERE substr(date,1,4) = '" . (int)$year . "' ORDER BY date")->fetchAll();
+    /* Courses de l'année (table races du calendrier) + séances cochées « course ».
+       distance est utilisée par atp_suggestion() pour caler l'affûtage (course longue). */
+    $races = $pdo->query("SELECT date, name, priority, distance FROM races WHERE substr(date,1,4) = '" . (int)$year . "' ORDER BY date")->fetchAll();
     /* NB : planned_workouts a une colonne TITLE (pas « name », qui est sur activities) —
        la première version de cette requête sélectionnait « name » → PDOException
        « no such column: name » (lib.php, atp_data) à l'ouverture de la page ATP. */
-    $st = $pdo->prepare("SELECT substr(date,1,10) d, title AS name FROM planned_workouts WHERE is_race=1 AND substr(date,1,10) BETWEEN ? AND ? ORDER BY d");
+    $st = $pdo->prepare("SELECT substr(date,1,10) d, title AS name, distance FROM planned_workouts WHERE is_race=1 AND substr(date,1,10) BETWEEN ? AND ? ORDER BY d");
     $st->execute([$yStart, $yEnd]);
-    foreach ($st->fetchAll() as $r) $races[] = ['date' => $r['d'], 'name' => $r['name'], 'priority' => '-'];
+    foreach ($st->fetchAll() as $r) $races[] = ['date' => $r['d'], 'name' => $r['name'], 'priority' => '-', 'distance' => $r['distance']];
     usort($races, fn($a, $b) => strcmp((string)$a['date'], (string)$b['date']));
 
     /* Phases de périodisation (V2) */
     $phases = $pdo->query('SELECT * FROM atp_phases ORDER BY start_date')->fetchAll();
+    /* Phases semaine par semaine déjà saisies dans le CALENDRIER (calendar_weeks) :
+       utilisées en repli quand aucune phase ATP ne couvre la semaine. */
+    try { $cwPhases = $pdo->query("SELECT week_start, phase FROM calendar_weeks WHERE phase <> ''")->fetchAll(PDO::FETCH_KEY_PAIR); }
+    catch (Throwable $e) { $cwPhases = []; }
 
     /* Projection jour par jour depuis l'état réel d'aujourd'hui jusqu'au 31/12 (V1) :
        chaque séance planifiée « entraîne » le CTL/ATL projeté exactement comme un réel. */
@@ -1535,10 +1540,15 @@ function atp_data(int $year): array {
         $ramp = $prevCtl !== null ? round($c - $prevCtl, 1) : null;
         $prevCtl = $c;
 
-        /* Phase contenant le lundi de la semaine (V2) */
-        $phase = null;
+        /* Phase contenant le lundi de la semaine (V2) — atp_phases d'abord, sinon
+           la phase saisie semaine par semaine dans le calendrier (calendar_weeks) */
+        $phase = null; $phaseSrc = null;
         foreach ($phases as $ph) {
-            if ($ws >= (string)$ph['start_date'] && $ws <= (string)$ph['end_date']) { $phase = $ph; break; }
+            if ($ws >= (string)$ph['start_date'] && $ws <= (string)$ph['end_date']) { $phase = $ph; $phaseSrc = 'atp'; break; }
+        }
+        if (!$phase && isset($cwPhases[$ws]) && $cwPhases[$ws] !== '') {
+            $phase = ['name' => $cwPhases[$ws], 'weekly_tss' => 0];
+            $phaseSrc = 'calendar';
         }
 
         /* Courses de la semaine */
@@ -1548,7 +1558,7 @@ function atp_data(int $year): array {
             'ws' => $ws, 'we' => $we, 'isoweek' => (int)$w->format('W'),
             'real' => round($real), 'planned' => round($planned),
             'target' => $phase && (float)$phase['weekly_tss'] > 0 ? round((float)$phase['weekly_tss']) : null,
-            'phase' => $phase ? $phase['name'] : null,
+            'phase' => $phase ? $phase['name'] : null, 'phaseSrc' => $phaseSrc,
             'ctl' => round($c, 1), 'atl' => round($a, 1), 'tsb' => round($b, 1),
             'ramp' => $ramp, 'proj' => $isProj,
             'races' => $wkRaces,
@@ -1597,6 +1607,86 @@ function atp_data(int $year): array {
     return ['weeks' => $weeks, 'chart' => $chart, 'races' => $races, 'phases' => $phases,
             'now' => ['ctl' => round($ctl, 1), 'atl' => round($atl, 1), 'tsb' => round($ctl - $atl, 1)],
             'nextRace' => $nextRace, 'weekTss7' => round($weekTss7)];
+}
+
+/* Plan de périodisation suggéré (séquence classique style TrainingPeaks) :
+   on part de la prochaine course PRIORITÉ A (à défaut, la prochaine course future)
+   et on remonte le temps : Course → Affûtage → Build 2 → Build 1 → Base 3 → Base 2 →
+   Base 1 → Prépa, plus une Transition de récupération après la course.
+   La charge de référence est le TSS hebdo RÉEL moyen des 4 dernières semaines (PMC),
+   modulé par phase ; l'affûtage est raccourci à 1 sem pour une course longue (>= 140 km).
+   Les blocs ne démarrent qu'à la semaine en cours (pas de phases écrites dans le passé).
+   Retour null s'il n'y a aucune course à venir. */
+function atp_suggestion(int $year): ?array {
+    $A = atp_data($year);
+    $today = date('Y-m-d');
+    $target = null;
+    foreach ($A['races'] as $r) {
+        if ((string)$r['date'] < $today) continue;
+        if (($r['priority'] ?? '-') === 'A') { $target = $r; break; }   // priorité A gagne
+        if (!$target) $target = $r;                                     // sinon première future course
+    }
+    if (!$target) return null;
+
+    /* TSS hebdo de référence : moyenne des 28 derniers jours (jours avec données) × 7 */
+    $pm = pmc();
+    $sum = 0.0; $n = 0;
+    for ($i = 1; $i <= 28; $i++) {
+        $k = date('Y-m-d', strtotime("-$i days"));
+        if (isset($pm[$k])) { $sum += (float)$pm[$k]['tss']; $n++; }
+    }
+    $base = $n ? $sum / $n * 7 : 0.0;
+    $base = max(120, (int)(round($base / 10) * 10));   // plancher raisonnable, arrondi à 10
+
+    /* Course longue (>= 140 km) : affûtage réduit à 1 semaine (le volume fait le travail) */
+    $long = (float)($target['distance'] ?? 0) >= 140;
+
+    /* Séquence inverse : [nom, semaines, multiplicateur du TSS de référence]
+       Les noms collent aux mots-clés de $phaseColor côté page (Base/Développement/Affûtage/Course/Prépa/Transition). */
+    $seq = [
+        ['Course', 1, 0.40],
+        ['Affûtage', $long ? 1 : 2, 0.55],
+        ['Développement 2', 3, 1.15],
+        ['Développement 1', 3, 1.10],
+        ['Base 3', 4, 1.05],
+        ['Base 2', 4, 0.95],
+        ['Base 1', 4, 0.85],
+        ['Préparation', 3, 0.75],
+    ];
+
+    /* Semaines alignées sur les lundis, en remontant depuis la semaine de la course.
+       Les blocs entièrement passés sont ignorés ; un bloc à cheval démarre au lundi de la semaine en cours. */
+    $raceDay = new DateTime((string)$target['date']);
+    $cursor = clone $raceDay;
+    if ((int)$cursor->format('N') > 1) $cursor->modify('-' . ((int)$cursor->format('N') - 1) . ' days');
+    $todayWs = new DateTime($today);
+    if ((int)$todayWs->format('N') > 1) $todayWs->modify('-' . ((int)$todayWs->format('N') - 1) . ' days');
+
+    $blocks = [];
+    foreach ($seq as [$name, $wks, $mult]) {
+        $start = (clone $cursor)->modify('-' . (($wks - 1) * 7) . ' days');
+        $end = (clone $cursor)->modify('+6 days');
+        if ($end >= $todayWs) {
+            $blocks[] = [
+                'name' => $name,
+                'start' => ($start < $todayWs ? clone $todayWs : $start)->format('Y-m-d'),
+                'end' => $end->format('Y-m-d'),
+                'weekly_tss' => max(60, (int)(round($base * $mult / 10) * 10)),
+            ];
+        }
+        $cursor = (clone $start)->modify('-7 days');
+    }
+    /* Transition de récupération juste après la course (2 semaines allégées) */
+    $tStart = (clone $raceDay);
+    if ((int)$tStart->format('N') > 1) $tStart->modify('+' . (8 - (int)$tStart->format('N')) . ' days');
+    $blocks[] = ['name' => 'Transition', 'start' => $tStart->format('Y-m-d'),
+                 'end' => (clone $tStart)->modify('+13 days')->format('Y-m-d'),
+                 'weekly_tss' => max(60, (int)(round($base * 0.40 / 10) * 10))];
+
+    return ['race' => ['date' => (string)$target['date'], 'name' => (string)$target['name'],
+                       'priority' => (string)($target['priority'] ?? '-'),
+                       'distance' => (float)($target['distance'] ?? 0)],
+            'base' => $base, 'blocks' => $blocks];
 }
 
 
