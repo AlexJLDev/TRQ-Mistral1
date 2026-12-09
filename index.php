@@ -362,13 +362,17 @@ if ($p === 'atp' && $_SERVER['REQUEST_METHOD'] === 'POST') {
        Formulaires standard POST + redirect (même pattern que le calendrier). */
     if (!empty($_POST['atp_generate'])) {
         /* Génération automatique : insère les phases suggérées par atp_suggestion()
-           (séquence Prépa → Base → Développement → Affûtage → Course depuis la
-           prochaine course priorité A, TSS/sem déduits de la charge réelle). */
+           (cycle par course depuis TOUTES les courses à venir, TSS/sem déduits de la
+           charge réelle). Les phases auto=1 d'une génération précédente sont REMPLACÉES
+           — il suffit de re-cliquer après avoir ajouté une course ; les phases manuelles
+           (auto=0) ne sont jamais touchées. */
         $atpYear = (int)($_POST['y'] ?? $_GET['y'] ?? date('Y'));
         if ($atpYear < 2000 || $atpYear > (int)date('Y') + 2) $atpYear = (int)date('Y');
         $sug = atp_suggestion($atpYear);
         if ($sug) {
-            $ins = db()->prepare('INSERT INTO atp_phases (name, start_date, end_date, weekly_tss) VALUES (?,?,?,?)');
+            $pdo = db();
+            $pdo->exec('DELETE FROM atp_phases WHERE auto = 1');
+            $ins = $pdo->prepare('INSERT INTO atp_phases (name, start_date, end_date, weekly_tss, auto) VALUES (?,?,?,?,1)');
             foreach ($sug['blocks'] as $b) $ins->execute([$b['name'], $b['start'], $b['end'], $b['weekly_tss']]);
             header('Location: ?p=atp&y=' . $atpYear . '&generated=' . count($sug['blocks']));
         } else {
@@ -6551,7 +6555,7 @@ if ($p === 'atp') {
         <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-base font-semibold">Vue annuelle <?= $atpYear ?></h3>
-            <p class="text-xs text-muted-foreground">Bandeau de périodisation — chaque bloc est une phase définie en bas de page (couleur selon le type : base, développement, affûtage…)</p>
+            <p class="text-xs text-muted-foreground">Barres hebdomadaires — hauteur = TSS (réalisé sur les semaines passées, planifié sur les à venir), couleur = phase ; pointillés = cible de la phase</p>
           </div>
           <div class="flex items-center gap-4 text-xs text-muted-foreground">
             <span>Prévu <b class="text-foreground tabular-nums"><?= n($sumPlan) ?></b> TSS</span>
@@ -6559,39 +6563,49 @@ if ($p === 'atp') {
           </div>
         </header>
         <section class="p-4">
-          <?php if (empty($A['phases'])): ?><p class="text-sm text-muted-foreground mb-2">Aucune phase — définis tes blocs en bas de page pour colorer l'année.</p><?php endif; ?>
-          <div class="relative h-8 rounded-md overflow-hidden border bg-muted/40">
           <?php
+          /* Données du bar chart : une barre par semaine, hauteur = TSS (réalisé sur les
+             semaines passées / planifié sur les à venir), couleur = couleur de la phase.
+             La cible hebdo de la phase est tracée en pointillés par-dessus les barres. */
+          $bars = ['l' => [], 'v' => [], 'c' => [], 't' => []];
           $legend = [];
-          $yEnd = $atpYear . '-12-31';
-          foreach ($A['phases'] as $ph):
-              $ps = max(substr((string)$ph['start_date'], 0, 10), $yStart);
-              $pe = min(substr((string)$ph['end_date'], 0, 10), $yEnd);
-              if ($pe < $yStart || $ps > $yEnd) continue;
-              $left = (new DateTime($yStart))->diff(new DateTime($ps))->days / $yDays * 100;
-              $width = ((new DateTime($ps))->diff(new DateTime($pe))->days + 1) / $yDays * 100;
-              $pc = $phaseColor((string)$ph['name']);
-              $legend[(string)$ph['name']] = $pc;
+          foreach ($A['weeks'] as $wk) {
+              $bars['l'][] = date('d/m', strtotime($wk['ws']));
+              $bars['v'][] = round(($wk['past'] || $wk['current']) ? (float)$wk['real'] : (float)$wk['planned']);
+              $col = $wk['phase'] ? $phaseColor((string)$wk['phase']) : '#cbd5e1';
+              $bars['c'][] = $col;
+              $bars['t'][] = $wk['target'];
+              if ($wk['phase']) $legend[(string)$wk['phase']] = $col;
+          }
           ?>
-          <div class="absolute inset-y-0 flex items-center overflow-hidden" style="left:<?= $left ?>%;width:<?= $width ?>%;background:<?= $pc ?>e6" title="<?= h((string)$ph['name']) ?> : <?= date('d/m', strtotime($ps)) ?> → <?= date('d/m', strtotime($pe)) ?> · <?= n((float)$ph['weekly_tss']) ?> TSS/sem">
-            <span class="px-1.5 text-[10px] font-semibold text-white truncate"><?= h((string)$ph['name']) ?></span>
-          </div>
-          <?php endforeach; ?>
-          <?php for ($m = 1; $m < 12; $m++):
-              $mx = (new DateTime($yStart))->diff(new DateTime($atpYear . '-' . str_pad((string)($m + 1), 2, '0', STR_PAD_LEFT) . '-01'))->days / $yDays * 100; ?>
-          <div class="absolute inset-y-0 w-px bg-background/60" style="left:<?= $mx ?>%"></div>
-          <?php endfor; ?>
-          </div>
-          <div class="mt-1 flex text-[10px] text-muted-foreground tabular-nums">
-            <?php foreach (['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Aoû', 'Sep', 'Oct', 'Nov', 'Déc'] as $ml): ?><span class="flex-1 text-center"><?= $ml ?></span><?php endforeach; ?>
-          </div>
-          <?php if ($legend): ?>
-          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+          <div style="height:300px"><canvas id="atpBars"></canvas></div>
+          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-2.5 w-4 rounded-sm bg-muted-foreground/30"></span>barre = TSS réalisé (passé) / planifié (à venir)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-0 w-4 border-t-2 border-dashed border-muted-foreground"></span>cible de la phase</span>
             <?php foreach ($legend as $ln => $lc): ?>
-              <span class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"><span class="inline-block size-2.5 rounded-sm" style="background:<?= $lc ?>"></span><?= h((string)$ln) ?></span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:<?= $lc ?>"></span><?= h((string)$ln) ?></span>
             <?php endforeach; ?>
+            <?php if (empty($A['phases'])): ?><span>— aucune phase définie : génère un plan ou crée des blocs en bas de page pour colorer les barres</span><?php endif; ?>
           </div>
-          <?php endif; ?>
+          <script>
+          (function () {
+            var B = <?= json_encode($bars) ?>;
+            if (!window.Chart || !B.l.length) return;
+            new Chart(document.getElementById('atpBars'), {
+              type: 'bar',
+              data: { labels: B.l, datasets: [
+                { label: 'TSS', data: B.v, backgroundColor: B.c, borderRadius: 2, barPercentage: 0.9 },
+                { type: 'line', label: 'Cible', data: B.t, borderColor: '#64748b', borderDash: [5, 4], borderWidth: 1.4, pointRadius: 0, stepped: true, spanGaps: true, fill: false }
+              ]},
+              options: { responsive: true, maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: { legend: { display: false } },
+                scales: { x: { ticks: { maxTicksLimit: 12, autoSkip: true }, grid: { display: false } },
+                          y: { beginAtZero: true, title: { display: true, text: 'TSS / semaine' } } }
+              }
+            });
+          })();
+          </script>
         </section>
       </div>
 
@@ -6668,7 +6682,8 @@ if ($p === 'atp') {
           <?php if (!empty($_GET['suggest'])): $sug = atp_suggestion($atpYear); ?>
             <?php if ($sug): ?>
             <div class="rounded-lg border bg-muted/30 p-3 space-y-2">
-              <p class="text-sm">Plan suggéré pour <b><?= h($sug['race']['name']) ?></b> (<?= date('d/m/y', strtotime($sug['race']['date'])) ?>, priorité <?= h($sug['race']['priority']) ?><?= $sug['race']['distance'] > 0 ? ' · ' . n($sug['race']['distance']) . ' km' : '' ?>) — charge de référence : <b class="tabular-nums"><?= $sug['base'] ?> TSS/sem</b> (moyenne réelle des 4 dernières semaines, modulée par phase)</p>
+              <p class="text-sm">Plan suggéré sur l'année pour <b><?= count($sug['races']) ?> course<?= count($sug['races']) > 1 ? 's' : '' ?></b> : <?= implode(' · ', array_map(fn($r) => h($r['name']) . ' (' . date('d/m', strtotime($r['date'])) . ($r['priority'] !== '-' ? ', ' . h($r['priority']) : '') . ($r['distance'] > 0 ? ', ' . n($r['distance']) . ' km' : '') . ')', $sug['races'])) ?> — charge de référence : <b class="tabular-nums"><?= $sug['base'] ?> TSS/sem</b> (moyenne réelle des 4 dernières semaines, modulée par phase)</p>
+              <p class="text-xs text-muted-foreground">Appliquer REMPLACE les phases générées précédemment (elles sont marquées automatiques) — tes phases créées à la main sont conservées. Re-clique après avoir ajouté une course pour mettre le plan à jour.</p>
               <table class="w-full text-sm tabular-nums">
                 <thead><tr class="text-[11px] uppercase tracking-wider text-muted-foreground border-b"><th class="text-left py-1 font-medium">Phase</th><th class="text-left py-1 font-medium">Dates</th><th class="text-left py-1 font-medium">Durée</th><th class="text-right py-1 font-medium">TSS/sem</th></tr></thead>
                 <tbody>

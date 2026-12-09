@@ -213,6 +213,10 @@ function db(): PDO {
         $wcols = array_column($pdo->query("PRAGMA table_info(workouts)")->fetchAll(), 'name');
         foreach (['category' => 'TEXT'] as $c => $t)
             if (!in_array($c, $wcols, true)) $pdo->exec("ALTER TABLE workouts ADD COLUMN $c $t");
+        /* atp_phases.auto = 1 pour les phases créées par le générateur (atp_suggestion) :
+           permet de les REMPLACER à chaque régénération sans toucher aux phases manuelles. */
+        $acols = array_column($pdo->query("PRAGMA table_info(atp_phases)")->fetchAll(), 'name');
+        if (!in_array('auto', $acols, true)) $pdo->exec("ALTER TABLE atp_phases ADD COLUMN auto INTEGER DEFAULT 0");
         $pdos[$path] = $pdo;
     }
     return $pdos[$path];
@@ -1610,9 +1614,12 @@ function atp_data(int $year): array {
 }
 
 /* Plan de périodisation suggéré (séquence classique style TrainingPeaks) :
-   on part de la prochaine course PRIORITÉ A (à défaut, la prochaine course future)
-   et on remonte le temps : Course → Affûtage → Build 2 → Build 1 → Base 3 → Base 2 →
-   Base 1 → Prépa, plus une Transition de récupération après la course.
+   couvre TOUTE l'année à partir de TOUTES les courses à venir (triées) — chaque course
+   génère son cycle en remontant le temps : Course → Affûtage → Développement 2 → 1 →
+   Base 3 → Base 2 → Base 1 → Prépa, plus une Transition de récupération après la course.
+   Les cycles ne se chevauchent pas : un cycle ne démarre qu'après la Transition de la
+   course précédente, et un trou de couverture (avant le premier cycle ou entre deux
+   cycles éloignés) est comblé par un bloc « Préparation » de maintien.
    La charge de référence est le TSS hebdo RÉEL moyen des 4 dernières semaines (PMC),
    modulé par phase ; l'affûtage est raccourci à 1 sem pour une course longue (>= 140 km).
    Les blocs ne démarrent qu'à la semaine en cours (pas de phases écrites dans le passé).
@@ -1620,13 +1627,10 @@ function atp_data(int $year): array {
 function atp_suggestion(int $year): ?array {
     $A = atp_data($year);
     $today = date('Y-m-d');
-    $target = null;
-    foreach ($A['races'] as $r) {
-        if ((string)$r['date'] < $today) continue;
-        if (($r['priority'] ?? '-') === 'A') { $target = $r; break; }   // priorité A gagne
-        if (!$target) $target = $r;                                     // sinon première future course
-    }
-    if (!$target) return null;
+    $todayWs = new DateTime($today);
+    if ((int)$todayWs->format('N') > 1) $todayWs->modify('-' . ((int)$todayWs->format('N') - 1) . ' days');
+    $future = array_values(array_filter($A['races'], fn($r) => (string)$r['date'] >= $today));
+    if (!$future) return null;
 
     /* TSS hebdo de référence : moyenne des 28 derniers jours (jours avec données) × 7 */
     $pm = pmc();
@@ -1638,55 +1642,72 @@ function atp_suggestion(int $year): ?array {
     $base = $n ? $sum / $n * 7 : 0.0;
     $base = max(120, (int)(round($base / 10) * 10));   // plancher raisonnable, arrondi à 10
 
-    /* Course longue (>= 140 km) : affûtage réduit à 1 semaine (le volume fait le travail) */
-    $long = (float)($target['distance'] ?? 0) >= 140;
-
-    /* Séquence inverse : [nom, semaines, multiplicateur du TSS de référence]
+    /* Séquence inverse par course : [nom, semaines, multiplicateur du TSS de référence].
        Les noms collent aux mots-clés de $phaseColor côté page (Base/Développement/Affûtage/Course/Prépa/Transition). */
-    $seq = [
-        ['Course', 1, 0.40],
-        ['Affûtage', $long ? 1 : 2, 0.55],
-        ['Développement 2', 3, 1.15],
-        ['Développement 1', 3, 1.10],
-        ['Base 3', 4, 1.05],
-        ['Base 2', 4, 0.95],
-        ['Base 1', 4, 0.85],
-        ['Préparation', 3, 0.75],
-    ];
+    $seqFor = function (float $dist): array {
+        return [
+            ['Course', 1, 0.40],
+            ['Affûtage', $dist >= 140 ? 1 : 2, 0.55],   // course longue : affûtage réduit
+            ['Développement 2', 3, 1.15],
+            ['Développement 1', 3, 1.10],
+            ['Base 3', 4, 1.05],
+            ['Base 2', 4, 0.95],
+            ['Base 1', 4, 0.85],
+            ['Préparation', 3, 0.75],
+        ];
+    };
 
-    /* Semaines alignées sur les lundis, en remontant depuis la semaine de la course.
-       Les blocs entièrement passés sont ignorés ; un bloc à cheval démarre au lundi de la semaine en cours. */
-    $raceDay = new DateTime((string)$target['date']);
-    $cursor = clone $raceDay;
-    if ((int)$cursor->format('N') > 1) $cursor->modify('-' . ((int)$cursor->format('N') - 1) . ' days');
-    $todayWs = new DateTime($today);
-    if ((int)$todayWs->format('N') > 1) $todayWs->modify('-' . ((int)$todayWs->format('N') - 1) . ' days');
-
+    /* Un cycle par course, en remontant depuis sa semaine ; $limit = début le plus tôt
+       autorisé (fin de la Transition de la course précédente, et jamais avant cette semaine). */
     $blocks = [];
-    foreach ($seq as [$name, $wks, $mult]) {
-        $start = (clone $cursor)->modify('-' . (($wks - 1) * 7) . ' days');
-        $end = (clone $cursor)->modify('+6 days');
-        if ($end >= $todayWs) {
-            $blocks[] = [
-                'name' => $name,
-                'start' => ($start < $todayWs ? clone $todayWs : $start)->format('Y-m-d'),
-                'end' => $end->format('Y-m-d'),
-                'weekly_tss' => max(60, (int)(round($base * $mult / 10) * 10)),
-            ];
-        }
-        $cursor = (clone $start)->modify('-7 days');
-    }
-    /* Transition de récupération juste après la course (2 semaines allégées) */
-    $tStart = (clone $raceDay);
-    if ((int)$tStart->format('N') > 1) $tStart->modify('+' . (8 - (int)$tStart->format('N')) . ' days');
-    $blocks[] = ['name' => 'Transition', 'start' => $tStart->format('Y-m-d'),
-                 'end' => (clone $tStart)->modify('+13 days')->format('Y-m-d'),
-                 'weekly_tss' => max(60, (int)(round($base * 0.40 / 10) * 10))];
+    $limit = null;
+    foreach ($future as $r) {
+        $raceDay = new DateTime((string)$r['date']);
+        $cursor = clone $raceDay;
+        if ((int)$cursor->format('N') > 1) $cursor->modify('-' . ((int)$cursor->format('N') - 1) . ' days');
 
-    return ['race' => ['date' => (string)$target['date'], 'name' => (string)$target['name'],
-                       'priority' => (string)($target['priority'] ?? '-'),
-                       'distance' => (float)($target['distance'] ?? 0)],
-            'base' => $base, 'blocks' => $blocks];
+        foreach ($seqFor((float)($r['distance'] ?? 0)) as [$name, $wks, $mult]) {
+            $start = (clone $cursor)->modify('-' . (($wks - 1) * 7) . ' days');
+            $end = (clone $cursor)->modify('+6 days');
+            if ($limit !== null && $end < $limit) break;        // on empiète sur le cycle précédent
+            if ($end < $todayWs) continue;                      // bloc entièrement passé
+            $from = $start;
+            if ($limit !== null && $from < $limit) $from = clone $limit;
+            if ($from < $todayWs) $from = clone $todayWs;
+            $blocks[] = ['name' => $name, 'start' => $from->format('Y-m-d'), 'end' => $end->format('Y-m-d'),
+                         'weekly_tss' => max(60, (int)(round($base * $mult / 10) * 10))];
+            $cursor = (clone $start)->modify('-7 days');
+        }
+
+        /* Transition de récupération juste après la course (2 semaines allégées) */
+        $tStart = (clone $raceDay);
+        if ((int)$tStart->format('N') > 1) $tStart->modify('+' . (8 - (int)$tStart->format('N')) . ' days');
+        $blocks[] = ['name' => 'Transition', 'start' => $tStart->format('Y-m-d'),
+                     'end' => (clone $tStart)->modify('+13 days')->format('Y-m-d'),
+                     'weekly_tss' => max(60, (int)(round($base * 0.40 / 10) * 10))];
+        $limit = (clone $tStart)->modify('+14 days');           // lundi suivant la fin de la Transition
+    }
+
+    /* Comblement des trous de couverture (avant le premier cycle ou entre deux cycles
+       éloignés) par un bloc « Préparation » de maintien à 85 % de la charge de référence. */
+    usort($blocks, fn($a, $b) => strcmp($a['start'], $b['start']));
+    $filled = [];
+    $prevEnd = null;
+    foreach ($blocks as $b) {
+        $gapStart = $prevEnd ? (clone $prevEnd)->modify('+1 day') : null;
+        if ($gapStart && $gapStart < $todayWs) $gapStart = clone $todayWs;
+        $gapEnd = (new DateTime($b['start']))->modify('-1 day');
+        if ($gapStart && $gapEnd >= $gapStart)
+            $filled[] = ['name' => 'Préparation', 'start' => $gapStart->format('Y-m-d'), 'end' => $gapEnd->format('Y-m-d'),
+                         'weekly_tss' => max(60, (int)(round($base * 0.85 / 10) * 10))];
+        $filled[] = $b;
+        $prevEnd = new DateTime($b['end']);
+    }
+
+    return ['races' => array_map(fn($r) => ['date' => (string)$r['date'], 'name' => (string)$r['name'],
+                                            'priority' => (string)($r['priority'] ?? '-'),
+                                            'distance' => (float)($r['distance'] ?? 0)], $future),
+            'base' => $base, 'blocks' => $filled];
 }
 
 
