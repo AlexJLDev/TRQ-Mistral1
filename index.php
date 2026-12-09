@@ -6555,7 +6555,7 @@ if ($p === 'atp') {
         <header class="p-4 border-b flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-base font-semibold">Vue annuelle <?= $atpYear ?></h3>
-            <p class="text-xs text-muted-foreground">Barres hebdomadaires empilées par sport — pleines = réalisé (passé), contour = planifié (à venir) — bandeau coloré : phases de l'année</p>
+            <p class="text-xs text-muted-foreground">Barres hebdomadaires empilées par sport — pleines = réalisé (passé), contour = planifié (à venir), contour gris = cible de la phase quand rien n'est planifié — bandeau : phases de l'année</p>
           </div>
           <div class="flex items-center gap-4 text-xs text-muted-foreground">
             <span>Prévu <b class="text-foreground tabular-nums"><?= n($sumPlan) ?></b> TSS</span>
@@ -6577,7 +6577,7 @@ if ($p === 'atp') {
           /* Données du bar chart empilé : une barre par semaine, TSS réparti par sport.
              Passé/semaine en cours = barres PLEINES (réalisé, PMC ride/run/other) ;
              à venir = barres EN CONTOUR (planifié, même répartition par sport) — style TP. */
-          $bars = ['l' => [], 'pRide' => [], 'pRun' => [], 'pOther' => [], 'fRide' => [], 'fRun' => [], 'fOther' => []];
+          $bars = ['l' => [], 'pRide' => [], 'pRun' => [], 'pOther' => [], 'fRide' => [], 'fRun' => [], 'fOther' => [], 'tgt' => []];
           foreach ($A['weeks'] as $wk) {
               $past = $wk['past'] || $wk['current'];
               $bars['l'][] = date('d/m', strtotime($wk['ws']));
@@ -6587,6 +6587,10 @@ if ($p === 'atp') {
               $bars['fRide'][] = !$past ? (float)$wk['planS']['ride'] : null;
               $bars['fRun'][] = !$past ? (float)$wk['planS']['run'] : null;
               $bars['fOther'][] = !$past ? (float)$wk['planS']['other'] : null;
+              /* Semaine future SANS rien de planifié mais avec une phase cible : barre
+                 contour grise à la hauteur de la cible (sinon le graphique paraît vide
+                 tant qu'aucune séance n'a été posée au calendrier — ex. année 2027). */
+              $bars['tgt'][] = (!$past && $wk['planned'] == 0 && $wk['target'] !== null) ? (float)$wk['target'] : null;
           }
           ?>
           <?php if ($legend): ?>
@@ -6615,6 +6619,7 @@ if ($p === 'atp') {
             <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:#10b981"></span>Course à pied</span>
             <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:#a78bfa"></span>Autre</span>
             <span class="inline-flex items-center gap-1.5"><span class="inline-block h-2.5 w-4 rounded-sm border border-muted-foreground"></span>contour = planifié (à venir)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-2.5 w-4 rounded-sm border border-dashed border-muted-foreground/70"></span>contour gris = cible de la phase (si rien de planifié)</span>
             <?php foreach ($legend as $ln => $lc): ?>
             <span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm" style="background:<?= $lc ?>"></span><?= h((string)$ln) ?></span>
             <?php endforeach; ?>
@@ -6640,7 +6645,8 @@ if ($p === 'atp') {
                 ds('Autre réalisé', B.pOther, '#a78bfa', false),
                 ds('Vélo prévu', B.fRide, '#0ea5e9', true),
                 ds('Course prévu', B.fRun, '#10b981', true),
-                ds('Autre prévu', B.fOther, '#a78bfa', true)
+                ds('Autre prévu', B.fOther, '#a78bfa', true),
+                ds('Cible phase', B.tgt, '#94a3b8', true)
               ]},
               options: { responsive: true, maintainAspectRatio: false,
                 interaction: { mode: 'index', intersect: false },
