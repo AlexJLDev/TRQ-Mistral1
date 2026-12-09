@@ -809,7 +809,7 @@ details.lap-details[open] .lap-chev { transform: rotate(180deg); }
 </script>
 <?php
 $groups = [
-    t('Analyse')     => ['dashboard', 'activities', 'calendar'],
+    t('Analyse')     => ['dashboard', 'activities', 'calendar', 'atp'],
     t('Performance') => ['records', 'power', 'workouts', 'zones', 'progress'],
     t('Santé')       => ['wellness', 'nutrition'],
     t('Compte')      => array_merge(['settings'], (auth_enabled() && is_admin()) ? ['admin'] : [], (!auth_enabled() || is_admin()) ? ['diag'] : []),

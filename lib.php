@@ -1484,7 +1484,10 @@ function atp_data(int $year): array {
 
     /* Courses de l'année (table races du calendrier) + séances cochées « course » */
     $races = $pdo->query("SELECT date, name, priority FROM races WHERE substr(date,1,4) = '" . (int)$year . "' ORDER BY date")->fetchAll();
-    $st = $pdo->prepare("SELECT substr(date,1,10) d, name FROM planned_workouts WHERE is_race=1 AND substr(date,1,10) BETWEEN ? AND ? ORDER BY d");
+    /* NB : planned_workouts a une colonne TITLE (pas « name », qui est sur activities) —
+       la première version de cette requête sélectionnait « name » → PDOException
+       « no such column: name » (lib.php, atp_data) à l'ouverture de la page ATP. */
+    $st = $pdo->prepare("SELECT substr(date,1,10) d, title AS name FROM planned_workouts WHERE is_race=1 AND substr(date,1,10) BETWEEN ? AND ? ORDER BY d");
     $st->execute([$yStart, $yEnd]);
     foreach ($st->fetchAll() as $r) $races[] = ['date' => $r['d'], 'name' => $r['name'], 'priority' => '-'];
     usort($races, fn($a, $b) => strcmp((string)$a['date'], (string)$b['date']));
